@@ -141,6 +141,8 @@ export interface AppInfo {
   /** 被控端看到的本控制端名称（桌面版是计算机名） */
   hostname: string;
   lang: Lang;
+  /** 连接后自动进入全屏（桌面版从 config.toml 读取） */
+  autoFullscreen?: boolean;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
 }
@@ -450,6 +452,10 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
+  /** 切换"连接后自动全屏"（桌面版同步托盘菜单并写入 config.toml） */
+  setAutoFullscreen(on: boolean): Promise<void>;
+  /** "连接后自动全屏"被切换（包括在托盘菜单里切换） */
+  onAutoFullscreenChanged(cb: (on: boolean) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */

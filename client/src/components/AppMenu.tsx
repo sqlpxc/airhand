@@ -6,7 +6,7 @@
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { focusActive, requestToHost } from "../lib/actions";
+import { focusActive, requestToHost, setAutoFullscreen } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { serverStatus, useStore } from "../lib/store";
@@ -53,8 +53,10 @@ export function SettingsButton() {
 function AppMenu({ onClose }: { onClose: () => void }) {
   const t = useT();
   const app = useStore((s) => s.app);
+  const autoFullscreen = useStore((s) => s.autoFullscreen);
   const web = api.kind === "web";
   const [keys, setKeys] = useState(false);
+  const autoFsId = useId();
 
   return (
     <Popover className="app-menu" onClose={onClose}>
@@ -77,6 +79,20 @@ function AppMenu({ onClose }: { onClose: () => void }) {
           <span className="am-label">{t("menu.language")}</span>
           <LangSwitch />
         </div>
+        {!web && (
+          <div className="am-row" title={t("menu.autoFullscreenHint")}>
+            <label className="am-label" htmlFor={autoFsId}>
+              {t("menu.autoFullscreen")}
+            </label>
+            <input
+              id={autoFsId}
+              type="checkbox"
+              className="switch"
+              checked={autoFullscreen}
+              onChange={(e) => setAutoFullscreen(e.target.checked)}
+            />
+          </div>
+        )}
         {/* 设置、本机的控制码、我的设备都在这个文件里 */}
         {app?.configPath && (
           <div className="am-row am-stack" title={t("menu.configHint")}>

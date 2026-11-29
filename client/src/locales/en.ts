@@ -42,6 +42,8 @@ const en: Record<MsgKey, Msg> = {
   "menu.name": "This computer",
   "menu.nameHintWeb": "The name remote computers see for this console (AIRHAND_NAME)",
   "menu.language": "Language",
+  "menu.autoFullscreen": "Full screen on connect",
+  "menu.autoFullscreenHint": "Enter full screen automatically when connected to a computer",
   "menu.config": "Config file",
   "menu.configHint": "Settings and My devices are saved in this file",
   "menu.copy": "Copy",

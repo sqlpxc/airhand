@@ -54,9 +54,11 @@ function Console() {
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
+    const unAutoFs = api.onAutoFullscreenChanged(store.setAutoFullscreen);
     void api.appInfo().then((info) => {
       store.setApp(info);
       setLang(info.lang);
+      if (typeof info.autoFullscreen === "boolean") store.setAutoFullscreen(info.autoFullscreen);
     });
     void api.serverStatus().then(store.setServer);
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
@@ -99,6 +101,7 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unAutoFs();
       unUpdate?.();
       unClose?.();
       unWinFs();

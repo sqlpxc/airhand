@@ -89,6 +89,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }
 
+  setAutoFullscreen(on: boolean) {
+    return invoke<void>("set_auto_fullscreen", { on });
+  }
+
+  onAutoFullscreenChanged(cb: (on: boolean) => void) {
+    return unlistenLater(listen<boolean>("auto-fullscreen-changed", (e) => cb(e.payload)));
+  }
+
   // 换成物理像素交给 Rust：各系统怎么移、移不了时报错，见 src-tauri/src/pointer.rs
   readonly warpPointer = (x: number, y: number) => {
     const dpr = devicePixelRatio || 1;

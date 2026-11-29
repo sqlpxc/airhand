@@ -101,6 +101,10 @@ pub enum ToAgent {
         channel: crate::update::Channel,
         check: bool,
     },
+    /// 托盘菜单、控制台设置里选的"连接后自动全屏"：写进 config.toml
+    SetAutoFullscreen {
+        on: bool,
+    },
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -290,6 +294,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't save the update settings: {e}"),
             }
         }
+        ToAgent::SetAutoFullscreen { on } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_auto_fullscreen(on)).await;
+            match r {
+                Ok(Ok(())) => info!(on, "auto-fullscreen setting saved"),
+                Ok(Err(e)) => warn!("can't save the auto-fullscreen setting: {e:#}"),
+                Err(e) => warn!("can't save the auto-fullscreen setting: {e}"),
+            }
+        }
         ToAgent::SetAutostart { on } => {
             let r = tokio::task::spawn_blocking(move || {
                 super::choose_autostart(on)?;
@@ -354,13 +367,14 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面语言、更新的设置、连接后自动全屏：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut update = None;
+    let mut auto_fullscreen = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
-                let first = [lang.take(), update.take()];
+                let first = [lang.take(), update.take(), auto_fullscreen.take()];
                 if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
                     debug!("lost the connection to the host: {e:#}");
                 }
@@ -377,11 +391,12 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、更新的设置除外（只留最后一次）
+        // 断开期间的命令作废，选的界面语言、更新的设置、连接后自动全屏除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
+                ToAgent::SetAutoFullscreen { .. } => auto_fullscreen = Some(msg),
                 _ => {}
             }
         }
@@ -469,7 +484,7 @@ async fn talk(
     hub: &StatusHub,
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 2],
+    first: [Option<ToAgent>; 3],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();

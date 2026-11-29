@@ -12,6 +12,7 @@
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
+//!   托盘菜单、控制台里切换的连接后自动全屏（`auto_fullscreen`），
 //!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
@@ -121,6 +122,9 @@ pub struct Settings {
     /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
+    /// 连上电脑后自动进入全屏（`auto_fullscreen`，桌面控制台）。模板里没有它：在托盘菜单、控制台设置里切换时写入
+    /// （[`save_auto_fullscreen`]，马上生效）
+    pub auto_fullscreen: bool,
     /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
     /// 控制台里切换时写入（[`save_update`]，马上生效）
     pub update_channel: crate::update::Channel,
@@ -141,6 +145,7 @@ impl Default for Settings {
             lock_on_end: true,
             prevent_sleep: false,
             pause_awdl: false,
+            auto_fullscreen: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
             saved_code: None,
@@ -261,6 +266,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
+    }
+    if let Some(v) = doc.get("auto_fullscreen").and_then(|v| v.as_bool()) {
+        s.auto_fullscreen = v;
     }
     if let Some(v) = doc.get("update_channel").and_then(|v| v.as_str()) {
         match crate::update::Channel::from_code(v) {
@@ -547,6 +555,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("pause_awdl").and_then(Item::as_bool) {
         put_pause_awdl(&mut doc, on);
+    }
+    if let Some(on) = old.get("auto_fullscreen").and_then(Item::as_bool) {
+        put_auto_fullscreen(&mut doc, on);
     }
     if let Some(c) = old
         .get("update_channel")
@@ -867,6 +878,32 @@ fn pause_awdl_note() -> String {
     tr!(
         "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏图标的菜单\"远程控制时暂停隔空投送\"里打开、关掉时记下\n",
         "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch \"Pause AirDrop during remote control\" in the menu bar icon's menu\n"
+    )
+}
+
+/// 保存"连接后自动全屏"（托盘菜单、控制台里切换的）
+pub fn save_auto_fullscreen(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_auto_fullscreen(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `auto_fullscreen`（模板里没有：默认关闭。加上时带一段说明）
+fn put_auto_fullscreen(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "auto_fullscreen",
+        toml_edit::value(on),
+        auto_fullscreen_note,
+    );
+}
+
+/// `auto_fullscreen` 前面的说明
+fn auto_fullscreen_note() -> String {
+    tr!(
+        "# 连上电脑后自动进入全屏（桌面控制台）。在托盘菜单或控制台设置里切换时记下\n",
+        "# Enter full screen automatically when connected to a computer (desktop console). Saved when you switch \"Full screen on connect\" in the tray menu or console settings\n"
     )
 }
 
@@ -1541,6 +1578,35 @@ mod tests {
         put_pause_awdl(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(parse(&again).unwrap().pause_awdl);
+    }
+
+    /// 连接后自动全屏默认关（模板里没有这一项）；切换时记下，带说明，之后只改值；
+    /// 文件被删掉重新生成时接着用
+    #[test]
+    fn auto_fullscreen_is_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("auto_fullscreen"));
+        assert!(!parse(&tpl).unwrap().auto_fullscreen);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_auto_fullscreen(&mut doc, true);
+        let text = doc.to_string();
+        let note = auto_fullscreen_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("auto_fullscreen = true"));
+        assert!(at("auto_fullscreen = true") < at("[code]"));
+        assert!(parse(&text).unwrap().auto_fullscreen);
+
+        put_auto_fullscreen(&mut doc, false);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("auto_fullscreen = ").count(), 1);
+        assert!(!parse(&text).unwrap().auto_fullscreen);
+
+        put_auto_fullscreen(&mut doc, true);
+        let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
+        assert!(parse(&again).unwrap().auto_fullscreen);
     }
 
     /// 更新的设置默认是正式版、自动检查（模板里没有）；切换时记下，带说明，之后只改值；

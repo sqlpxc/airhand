@@ -1,5 +1,6 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台 / 切换为被控端（先确认）、全屏。
 import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
+import { shouldAutoFullscreen } from "./auto-fullscreen.ts";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
@@ -9,6 +10,24 @@ export { fmtCode } from "./devices";
 
 /** 新建连接标签里正在连的会话（关掉这个标签就放弃） */
 let pending: RemoteSession | null = null;
+/** 每个会话连接成功时最多自动全屏一次（用户退出全屏后遇网络抖动重连不再打扰） */
+const autoFullscreened = new WeakSet<RemoteSession>();
+
+/** 桌面版开启“连接后自动全屏”且当前正看着这个会话时，进入全屏 */
+function maybeAutoFullscreen(s: RemoteSession) {
+  if (
+    !shouldAutoFullscreen({
+      isDesktop: api.kind === "desktop",
+      enabled: store.get().autoFullscreen,
+      alreadyTriggered: autoFullscreened.has(s),
+      isActiveView: store.get().view === s.id,
+    })
+  ) {
+    return;
+  }
+  autoFullscreened.add(s);
+  void enterFullscreen();
+}
 
 /**
  * 怎么连：配对码（对方要求配对时；对方的身份变了、用户确认是重装之后也是重新配对，
@@ -29,6 +48,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
     if (dup.state === "closed") {
+      autoFullscreened.delete(dup);
       if (opts.pairing) dup.pairWith(opts.pairing);
       else dup.reconnect();
     }
@@ -51,8 +71,12 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     }
     store.add(s);
     // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改画质也更新
-    if (s.sid !== null) rememberSession(s);
-    s.onConnected = rememberSession;
+    const onLive = (session: RemoteSession) => {
+      rememberSession(session);
+      maybeAutoFullscreen(session);
+    };
+    if (s.sid !== null) onLive(s);
+    s.onConnected = onLive;
     s.onSettingsChange = rememberQuality;
     s.onInputSettingsChange = rememberInputSettings;
   } catch (e) {
@@ -230,6 +254,18 @@ export async function applyFullscreen(on: boolean) {
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
   }
   await api.setWindowFullscreen(on).catch(() => {});
+}
+
+/** 切换“连接后自动全屏”：更新控制台状态并交给 Rust 同步托盘与 config.toml */
+export function setAutoFullscreen(on: boolean) {
+  store.setAutoFullscreen(on);
+  void api.setAutoFullscreen(on);
+}
+
+export async function enterFullscreen() {
+  if (store.get().immersive) return;
+  store.setImmersive(true);
+  await applyFullscreen(true);
 }
 
 export async function toggleFullscreen() {
