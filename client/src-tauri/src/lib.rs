@@ -288,10 +288,11 @@ fn open_console(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言（之后的切换通过 lang-changed 事件通知）
+            // 首屏就用当前语言和自动全屏偏好（之后的切换通过事件同步）
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?};",
-                i18n::current().code()
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_AUTO_FULLSCREEN__ = {};",
+                i18n::current().code(),
+                app.state::<AppState>().hub.borrow().auto_fullscreen,
             ))
             .inner_size(1360.0, 860.0)
             .min_inner_size(820.0, 560.0)
@@ -391,6 +392,33 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
     std::thread::spawn(move || {
         if let Err(e) = config::save_update(channel, check) {
             warn!("can't save the update settings: {e:#}");
+        }
+    });
+}
+
+/// 切换"连接后自动全屏"（托盘菜单或控制台），马上更新状态、同步另一侧并记进 config.toml
+fn apply_auto_fullscreen(app: &AppHandle, on: bool) {
+    let state = app.state::<AppState>();
+    info!(on, "setting auto-fullscreen on connect");
+    // 总是发送修改通知以重建托盘菜单（macOS 点击勾选项会自动翻转状态）
+    state.hub.send_modify(|s| s.auto_fullscreen = on);
+    save_auto_fullscreen(&state, on);
+}
+
+/// 把"连接后自动全屏"记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
+fn save_auto_fullscreen(state: &AppState, on: bool) {
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetAutoFullscreen { on });
+        }
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    std::thread::spawn(move || {
+        if let Err(e) = config::save_auto_fullscreen(on) {
+            warn!("can't save the auto-fullscreen setting: {e:#}");
         }
     });
 }
@@ -540,6 +568,10 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了再刷新
             app.state::<AppState>().hub.send_modify(|_| {});
         }
+        "auto_fullscreen" => {
+            let on = !app.state::<AppState>().hub.borrow().auto_fullscreen;
+            apply_auto_fullscreen(app, on);
+        }
         #[cfg(target_os = "macos")]
         "repair_awdl" => awdl::repair(app),
         #[cfg(target_os = "macos")]
@@ -614,17 +646,19 @@ struct AppInfo {
     pinned: bool,
     hostname: String,
     lang: Lang,
+    auto_fullscreen: bool,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
 }
 
-fn app_info() -> AppInfo {
+pub(crate) fn app_info(app: &AppHandle) -> AppInfo {
     AppInfo {
         version: config::VERSION,
         server: config::settings().server.clone(),
         pinned: config::pinned(),
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
+        auto_fullscreen: app.state::<AppState>().hub.borrow().auto_fullscreen,
         config_path: config::path().map(|p| p.display().to_string()),
     }
 }
@@ -673,6 +707,12 @@ async fn devices_save(
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
     set_lang(&app, lang);
+}
+
+/// 控制台切换"连接后自动全屏"
+#[tauri::command]
+fn set_auto_fullscreen(app: AppHandle, on: bool) {
+    apply_auto_fullscreen(&app, on);
 }
 
 /// 控制台和控制端服务之间的 WebSocket 地址：会话、画面、声音都走它，不走 Tauri 的 IPC（见 [`console`]）
@@ -876,7 +916,10 @@ pub fn run() {
     clipfiles::linux::sweep_stale();
 
     let hub = status::new_hub();
-    hub.send_modify(|s| s.update = update::initial(&update_target));
+    hub.send_modify(|s| {
+        s.update = update::initial(&update_target);
+        s.auto_fullscreen = config::settings().auto_fullscreen;
+    });
     #[cfg(windows)]
     hub.send_modify(|s| s.user_autostart = user_autostart);
     #[cfg(target_os = "macos")]
@@ -903,6 +946,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             console_url,
             set_language,
+            set_auto_fullscreen,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,
@@ -969,6 +1013,7 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
                 let mut update = None;
+                let mut auto_fullscreen = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -982,6 +1027,13 @@ pub fn run() {
                     if update.as_ref() != Some(&st.update) {
                         let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
                         update = Some(st.update);
+                    }
+                    if auto_fullscreen.replace(st.auto_fullscreen) != Some(st.auto_fullscreen) {
+                        let _ = handle.emit_to(
+                            CONSOLE,
+                            "auto-fullscreen-changed",
+                            st.auto_fullscreen,
+                        );
                     }
                     if rx.changed().await.is_err() {
                         break;

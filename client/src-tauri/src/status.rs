@@ -41,6 +41,8 @@ pub struct AppStatus {
     pub(crate) login_item: Option<crate::login_item::State>,
     /// 自动更新（见 [`crate::update`]）：托盘菜单和控制台的设置里显示
     pub update: crate::update::UpdateStatus,
+    /// 连上电脑后自动进入全屏（托盘菜单和控制台设置里同步显示，见 `config::Settings::auto_fullscreen`）
+    pub auto_fullscreen: bool,
 }
 
 impl Default for AppStatus {
@@ -55,6 +57,7 @@ impl Default for AppStatus {
             #[cfg(target_os = "macos")]
             login_item: None,
             update: crate::update::UpdateStatus::default(),
+            auto_fullscreen: false,
         }
     }
 }

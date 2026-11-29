@@ -242,6 +242,14 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算，两种模式里都有
     #[cfg(target_os = "macos")]
     awdl_items(app, &menu)?;
+    menu.append(&CheckMenuItem::with_id(
+        app,
+        "auto_fullscreen",
+        tr!("连接后自动全屏", "Full screen on connect"),
+        true,
+        st.auto_fullscreen,
+        None::<&str>,
+    )?)?;
     #[cfg(target_os = "macos")]
     {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();

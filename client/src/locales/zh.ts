@@ -46,6 +46,8 @@ export default {
   "menu.name": "本机名称",
   "menu.nameHintWeb": "对方电脑上显示的控制端名称（AIRHAND_NAME）",
   "menu.language": "语言",
+  "menu.autoFullscreen": "连接后自动全屏",
+  "menu.autoFullscreenHint": "连上电脑后自动进入全屏",
   "menu.config": "配置文件",
   "menu.configHint": "设置和我的设备都保存在这个文件里",
   "menu.copy": "复制",
