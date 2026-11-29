@@ -41,6 +41,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sign
 
 /**
  * 远程画面：TextureView 显示解码出来的画面，上面一层画指针和点按反馈。
@@ -582,14 +583,23 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private var mouseButtons = 0
 
+    /** 被系统改成单指滑动的外接鼠标滚轮（[SwipeWheel]）；编辑方案时和真的滚轮一样不发 */
+    private val swipeWheel = SwipeWheel(SwipeWheel.NOTCH_DP * density) { h, v, t ->
+        if (editor == null) wheelBy(h.toFloat(), v.toFloat(), t)
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        val fromMouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
+        if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
+        // 先认被系统改成滑动的滚轮：编辑方案时也不能拿它拖按钮
+        if (!fromMouse && swipeWheel.touch(e.actionMasked, e.x, e.y, e.eventTime, swipeLike(e))) return true
         editor?.let {
             edit(it, e)
             return true
         }
-        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) return mouse(e)
+        if (fromMouse) return mouse(e)
         val wasPressing = gestures.pressing
         if (game.layout != null) split(e) else touch(e)
         if (gestures.pressing != wasPressing) updateRelative()
@@ -730,6 +740,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
         if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
+        if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
         if (editor != null) return true
         when (e.actionMasked) {
@@ -765,14 +777,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         gestures.touchScrollFling = fling
     }
 
-    private fun scroll(e: MotionEvent) {
-        val (dx, dy) = wheel.steps(
-            e.getAxisValue(MotionEvent.AXIS_HSCROLL),
-            e.getAxisValue(MotionEvent.AXIS_VSCROLL),
-            e.eventTime,
-        ) ?: return
+    private fun scroll(e: MotionEvent) =
+        wheelBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.eventTime)
+
+    /** 滚轮滚了 [h] / [v] 格（AXIS_HSCROLL / AXIS_VSCROLL，向右 / 向上为正），[t] 是事件的时间 */
+    private fun wheelBy(h: Float, v: Float, t: Long) {
+        val (dx, dy) = wheel.steps(h, v, t) ?: return
         if (smoothWheel) smooth.add(dx, dy) else host.onInput(listOf(Input.wheel(dx, dy)), true)
     }
+
+    /** 看着像被系统改成滑动的滚轮：触屏来的、工具类型 UNKNOWN、只有一个点、没有按键（见 [SwipeWheel]） */
+    private fun swipeLike(e: MotionEvent) = e.pointerCount == 1 && e.buttonState == 0 &&
+        e.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN && e.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
 
     private fun moveMouse(e: MotionEvent) {
         if (!mouseSeen && e.isFromSource(InputDevice.SOURCE_MOUSE)) {
@@ -988,6 +1004,84 @@ internal class MouseWheel {
     companion object {
         /** 两次滚轮超过这个间隔视为重新慢滚，速度归零 */
         private const val ADAPTIVE_RESET_MS = 300L
+    }
+}
+
+/**
+ * 被系统改成单指滑动的外接鼠标滚轮 → 滚轮格数。
+ *
+ * 有的平板（华为 MatePad 的一些固件）不把外接鼠标的滚轮报成 ACTION_SCROLL，而是从鼠标指针那里合成一段单指滑动：
+ * 来源是触屏，工具类型 UNKNOWN，没有按键，滚动轴都是 0；内容跟着“手指”走，一格滑 [NOTCH_DP] 左右（分两次移动）。
+ * 当成触摸的话，对方的指针会跟着上下动，停下时还可能点一下。
+ *
+ * 按下的事件像这样（触屏来的、工具类型 UNKNOWN、只有一个点、没有按键：`swipeLike`），并且正好按在鼠标指针最后停的
+ * 地方（[pointerAt]）才算；真的手指、触控笔是 FINGER / STYLUS，鼠标自己的按键是 MOUSE，都不会被认错。
+ * 认出来以后到抬起为止的事件都归这里，不再交给手势。移动量攒够一格发一格（和真的滚轮一样一格一个，自适应加速才算得对），
+ * 不够的留到下一次（一格滑得短一些的机器也能滚，只是慢一点），换方向时丢掉。
+ */
+internal class SwipeWheel(
+    /** 一格滑多少像素 */
+    private val notchPx: Float,
+    /** 滚了 h / v 格（向右 / 向上为正，和 AXIS_HSCROLL / AXIS_VSCROLL 一样），t 是事件的时间 */
+    private val emit: (h: Int, v: Int, t: Long) -> Unit,
+) {
+    private var pointerX = Float.NaN
+    private var pointerY = Float.NaN
+
+    /** 这一串（按下到抬起）是滚轮：事件都吃掉 */
+    private var active = false
+
+    /** 中途不像滚轮了（又按下一个点等）：照样吃掉，只是不再滚 */
+    private var broken = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var restX = 0f
+    private var restY = 0f
+
+    /** 鼠标指针停在 ([x], [y])：悬停、按着键移动、松开都算 */
+    fun pointerAt(x: Float, y: Float) {
+        pointerX = x
+        pointerY = y
+    }
+
+    /** 一个触摸事件，[swipeLike] 见类的说明。返回 true：是滚轮，这个事件不用再处理了 */
+    fun touch(action: Int, x: Float, y: Float, t: Long, swipeLike: Boolean): Boolean {
+        if (action == MotionEvent.ACTION_DOWN) {
+            active = swipeLike && abs(x - pointerX) <= POINTER_SLOP_PX && abs(y - pointerY) <= POINTER_SLOP_PX
+            broken = false
+            lastX = x
+            lastY = y
+            return active
+        }
+        if (!active) return false
+        if (!swipeLike) broken = true
+        if (!broken && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
+            // 内容跟着手指走：手指往上滑是往下滚，往左滑是往右滚
+            restX = add(restX, lastX - x)
+            restY = add(restY, y - lastY)
+            lastX = x
+            lastY = y
+            val h = notches(restX)
+            val v = notches(restY)
+            restX -= h * notchPx
+            restY -= v * notchPx
+            if (h != 0 || v != 0) emit(h, v, t)
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) active = false
+        return true
+    }
+
+    private fun add(rest: Float, d: Float) = if (rest * d < 0f) d else rest + d
+
+    /** 攒够了几格（差一点点也算一格，免得换算的误差吞掉一格） */
+    private fun notches(rest: Float) = ((rest + sign(rest) * notchPx * 0.01f) / notchPx).toInt()
+
+    companion object {
+        /** 一格滑多远：MatePad 上实测 144 像素（360 dpi，即 2.25 倍） */
+        const val NOTCH_DP = 64f
+
+        /** 合成的滑动从鼠标指针所在的位置开始，留 1 像素的余量 */
+        private const val POINTER_SLOP_PX = 1f
     }
 }
 
