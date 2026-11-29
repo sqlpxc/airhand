@@ -145,6 +145,56 @@ export interface AppInfo {
   configPath?: string | null;
 }
 
+/** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
+export type UpdateChannel = "stable" | "prerelease";
+
+/** 找到的新版本（update::Release） */
+export interface UpdateRelease {
+  version: string;
+  prerelease: boolean;
+  /** 发布页面（更新说明、手动下载） */
+  page: string;
+}
+
+/** 为什么没能更新（update::UpdateProblem）。detail 是技术信息（英文） */
+export type UpdateProblem =
+  | { kind: "network"; detail: string }
+  | { kind: "corrupted" }
+  | { kind: "declined" }
+  | { kind: "noPermission" }
+  | { kind: "install"; detail: string };
+
+/** 自动更新的状态（update::UpdateStatus，只有桌面版） */
+export type UpdateStatus = {
+  /** 这个构建有更新源；没有时不显示更新的选项 */
+  enabled: boolean;
+  current: string;
+  channel: UpdateChannel;
+  autoCheck: boolean;
+  /** 能自己装新版本；不能的话"更新"打开发布页面 */
+  canInstall: boolean;
+} & (
+  | { state: "idle" | "checking" | "upToDate" }
+  | { state: "available"; release: UpdateRelease }
+  | { state: "downloading"; release: UpdateRelease; received: number; total: number }
+  | { state: "installing"; release: UpdateRelease }
+  | { state: "failed"; problem: UpdateProblem; release: UpdateRelease | null }
+);
+
+/** 桌面版的自动更新（由 Rust 做，见 src-tauri/src/update/） */
+export interface Updates {
+  status(): Promise<UpdateStatus>;
+  /** 状态变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
+  onChanged(cb: (s: UpdateStatus) => void): () => void;
+  check(): Promise<void>;
+  /** 下载、安装找到的新版本（不能自己装时打开发布页面） */
+  install(): Promise<void>;
+  /** 在浏览器里打开发布页面 */
+  openPage(): Promise<void>;
+  setChannel(channel: UpdateChannel): Promise<void>;
+  setAutoCheck(on: boolean): Promise<void>;
+}
+
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */
 export interface SavedDevice {
   /** 6 位控制码 */
@@ -439,6 +489,8 @@ export interface Backend {
   remoteClose(sid: number, file: number): void;
   /** 桌面版的无边框窗口（标题栏和窗口按钮由界面自己画）；网页版在浏览器里，为 null */
   readonly frame: WindowFrame | null;
+  /** 自动更新（只有桌面版；网页控制台随 Docker 镜像更新） */
+  readonly updates?: Updates;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

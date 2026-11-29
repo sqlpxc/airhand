@@ -103,6 +103,27 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
   }
 });
 
+/** 桌面版的自动更新：Rust 的每一种 UpdateProblem 在两种语言里都有词条（技术信息原样附上） */
+test("Rust 的 UpdateProblem 在两种语言里都有词条", async () => {
+  const kinds = await rustVariants("../src-tauri/src/update/mod.rs", "UpdateProblem");
+  assert.deepEqual(kinds, ["network", "corrupted", "declined", "noPermission", "install"]);
+  const before = getLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      for (const k of kinds) {
+        const key = `update.problem.${k}` as MsgKey;
+        const text = t(key, { detail: "D" });
+        assert.notEqual(text, key, `${lang} 缺少词条 ${key}`);
+        if (k === "network" || k === "install") assert.ok(text.includes("D"), `${lang} ${key} 没有附上技术信息`);
+      }
+      assert.notEqual(t("update.channel.prerelease"), t("update.channel.stable"));
+    }
+  } finally {
+    setLang(before);
+  }
+});
+
 /** 从 Rust 源码里取出一个开放枚举（open_enum!）在 JSON 里的名字：`Back = 0 => "back",` 里的 "back" */
 async function rustOpenEnumNames(file: string, enumName: string): Promise<string[]> {
   const fs = await import("node:fs/promises");

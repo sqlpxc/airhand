@@ -6,6 +6,11 @@
 # 版本号以 tag 为准：编译前用 .github/scripts/set-version.mjs 写进各端的清单文件（不提交）。
 # Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
 #
+# 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
+# 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
+# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt、ios/Airhand/Core/Updater.swift）。
+# Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
+#
 # 需要在仓库 Settings → Secrets and variables → Actions 里配置：
 #   Variables（必需）：AIRHAND_SERVER     中转服务器地址，如 relay.example.com:4433
 #                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
@@ -45,6 +50,8 @@ concurrency:
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
+  # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
+  AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
   # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
   XCODE_VERSION: "27.2"
@@ -99,6 +106,7 @@ jobs:
             echo "### Airhand $version"
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
+            echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ───────────── 桌面客户端 ─────────────

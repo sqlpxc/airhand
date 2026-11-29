@@ -13,6 +13,8 @@ final class AppModel {
 
     let devices = DeviceStore()
     let games = GameStore()
+    /// 检查更新（见 Updater.swift）
+    let updater = Updater()
     @ObservationIgnored private(set) var controller: ControllerClient!
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
@@ -82,7 +84,14 @@ final class AppModel {
         return "\(name) \(d.systemVersion)"
     }
 
-    static var version: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0" }
+    /// 完整的版本号（`0.4.1-rc.4`）：Info.plist 的 AirhandVersion（发布时 set-version.mjs 写进 project.yml）；
+    /// 没有的话用 CFBundleShortVersionString（只能是 X.Y.Z）
+    static var version: String {
+        if let full = Bundle.main.object(forInfoDictionaryKey: "AirhandVersion") as? String, !full.isEmpty, !full.hasPrefix("$(") {
+            return full
+        }
+        return (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0"
+    }
 
     func show(_ text: String, action: String? = nil, _ f: (() -> Void)? = nil) {
         toastAction = f

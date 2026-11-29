@@ -72,6 +72,8 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
+import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateState
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
@@ -94,6 +96,8 @@ import kotlinx.coroutines.delay
 class TvActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
+        AirhandApp.instance.updater.autoCheck()
         setContent {
             AirhandTheme(dark = true) {
                 var settings by remember { mutableStateOf(false) }
@@ -296,7 +300,11 @@ private fun TvHome(onSettings: () -> Unit) {
         Column(Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.tv_recent), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                TvKey(stringResource(R.string.tab_settings), icon = Icons.Outlined.Settings, wide = true) { onSettings() }
+                // 找到了新版本：设置按钮上写着（在设置里更新）
+                val update by app.updater.state.collectAsState()
+                val settingsLabel = (update as? UpdateState.Available)?.let { stringResource(R.string.update_found, it.release.version) }
+                    ?: stringResource(R.string.tab_settings)
+                TvKey(settingsLabel, icon = Icons.Outlined.Settings, accent = update is UpdateState.Available, wide = true) { onSettings() }
             }
             Spacer(Modifier.height(16.dp))
             if (devices.isEmpty()) {
@@ -537,6 +545,7 @@ private fun TvSettings(onBack: () -> Unit) {
             }
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }
         }
+        if (app.updater.enabled) TvUpdate()
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
@@ -544,4 +553,46 @@ private fun TvSettings(onBack: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** 电视的设置里的自动更新（见 core/Update.kt）：现在怎么样、一个按钮（检查 / 更新 / 继续安装）、更新通道、自动检查（马上生效） */
+@Composable
+private fun TvUpdate() {
+    val app = AirhandApp.instance
+    val ctx = LocalContext.current
+    val updater = app.updater
+    val state by updater.state.collectAsState()
+    val s by app.settings.flow.collectAsState()
+    val release = state.release
+    Spacer(Modifier.height(24.dp))
+    Text(stringResource(R.string.update_title), style = MaterialTheme.typography.titleLarge)
+    Spacer(Modifier.height(8.dp))
+    Text(Messages.update(ctx, state), color = if (state is UpdateState.Failed) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(12.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        val action = when {
+            state is UpdateState.Installing -> stringResource(R.string.update_continue)
+            release != null && updater.canInstall -> stringResource(R.string.update_install, release.version)
+            release != null -> stringResource(R.string.update_download, release.version)
+            else -> stringResource(R.string.update_check)
+        }
+        TvKey(action, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
+            if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
+        }
+        val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease
+        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true) {
+            app.updateSettings {
+                it.copy(updateChannel = if (it.updateChannel == UpdateChannel.STABLE) UpdateChannel.PRERELEASE else UpdateChannel.STABLE)
+            }
+        }
+        TvKey("${stringResource(R.string.update_auto)}: ${stringResource(if (s.checkUpdates) R.string.on else R.string.off)}", wide = true) {
+            app.updateSettings { it.copy(checkUpdates = !it.checkUpdates) }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+        stringResource(if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable_desc else R.string.update_channel_prerelease_desc),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (release != null) Text(stringResource(R.string.update_restart_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
 }

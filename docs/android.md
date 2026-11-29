@@ -100,13 +100,23 @@ Settings come in categories, each showing its main settings underneath; tap one 
 - **Keyboard & input**: double-tap the menu button for the keyboard (off by default)
 - **On-screen keys**: navigation keys for phones
 - **Network & device**: server address and certificate fingerprint (defaults are compiled in and can be changed here; a malformed fingerprint can't be saved; left empty, the server's certificate is remembered on the first connection and a different one is refused later, and saving the fingerprint again forgets it), this device's name (shown to others, defaults to the system device name), change control code (also changes the pairing code and forgets paired devices), paired devices (how many, and forget them)
-- **About & data**: clear saved devices, version and protocol version, crash log (shown under the category when there are records)
+- **About & data**: clear saved devices, version and protocol version, [updates](#updates), crash log (shown under the category when there are records)
 
 **Crash log**: crashes, freezes (ANR) and being killed by the system while in use (in the foreground or sharing the screen) are recorded, up to 10 records. Java / Kotlin exceptions are written down with their stack trace on the spot; native crashes (the Rust library and others), freezes and kills are picked up on the next start from the exit reasons the system keeps (Android 11+; native backtraces need Android 12+, and since the library is stripped they only have offsets and BuildIds). After installing a new version over an old one, crashes from the old version are picked up too, just without a Java stack trace. When there's something new, the app says so once the next time it opens; in Settings → About & data you can look at it first, then copy or share it (it fits in one GitHub comment, so it can go straight into an issue) or clear it. It contains the app version, phone model, system version and where it went wrong, without screen content or anything typed, and is never uploaded. TVs record it too, but there's nowhere to view it there yet.
 
+## Updates
+
+Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions. The options are in Settings → About & data (on TVs, at the bottom of Settings):
+
+- **Update channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`). Updates only go forward; switching back to stable doesn't downgrade
+- **Check automatically** (on by default): when Airhand opens, at most every 6 hours. When there's a new version, the phone's home screen says so once (tap Update to install it), and the TV shows it on the Settings button
+- **Installing**: tap "Update to vX.Y.Z" to download the APK, which is checked against the SHA-256 GitHub records and handed to the system installer. The system asks once (the first time it also asks you to allow Airhand to "install unknown apps"; from Android 12, it may stop asking once Airhand has updated itself). Installing closes Airhand, ending remote sessions and screen sharing; open it again afterwards
+- The new APK must be signed with the same key as the installed one (released APKs always are); a copy you built with another key can't be updated over, and you're told to uninstall first and install from the release page. Debug builds (package name ending in `.debug`) don't update themselves and just open the release page
+- Only released APKs check for updates; your own builds have no update options by default, see [Building → Updates](building.md#updates)
+
 ## TV
 
-- Enter the control code on the left with the remote's number keys or the on-screen keypad; recent devices are on the right (arrow keys to pick, OK to connect); to remove a device, use the delete button next to it, or hold OK / press Menu on it (asks first); Settings (server, fingerprint, device name) is at the top right
+- Enter the control code on the left with the remote's number keys or the on-screen keypad; recent devices are on the right (arrow keys to pick, OK to connect); to remove a device, use the delete button next to it, or hold OK / press Menu on it (asks first); Settings (server, fingerprint, device name, [updates](#updates)) is at the top right
 - The picture is full screen with sound on. **OK / Menu** opens the side menu: sound, A/V sync, displays, quality (each press picks the next preset), video format (auto / each format both sides support, each press picks the next one), picture size (fit / fill, cropping the edges / stretch), connection info, disconnect; video format and picture size are remembered for later connections; **left / right** switch the remote display; **Back** closes the menu, and asks before disconnecting
 - TVs only watch, so there's no warning when the other side hasn't allowed remote control (the phone's accessibility service, the Mac's Accessibility permission)
 

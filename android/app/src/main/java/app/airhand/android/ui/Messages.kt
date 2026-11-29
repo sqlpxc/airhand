@@ -8,6 +8,9 @@ import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.UpdateProblem
+import app.airhand.android.core.UpdateState
+import app.airhand.android.core.Updater
 
 /**
  * 把 Rust 传来的类型（Problem / Notice / ServerState）按本机语言变成文字。
@@ -100,6 +103,34 @@ object Messages {
     fun notice(ctx: Context, n: Notice, os: OsKind): String {
         val res = noticeRes(n, os) ?: return n.kind
         return ctx.getString(res, n.detail ?: "")
+    }
+
+    /** 为什么没能更新（自动更新，见 core/Update.kt） */
+    fun updateProblem(ctx: Context, p: UpdateProblem): String = when (p) {
+        is UpdateProblem.Network -> ctx.getString(R.string.update_problem_network, p.detail)
+        UpdateProblem.Corrupted -> ctx.getString(R.string.update_problem_corrupted)
+        UpdateProblem.Declined -> ctx.getString(R.string.update_problem_declined)
+        UpdateProblem.Conflict -> ctx.getString(R.string.update_problem_conflict)
+        is UpdateProblem.Install -> ctx.getString(R.string.update_problem_install, p.detail)
+    }
+
+    /** 更新现在怎么样了 */
+    fun update(ctx: Context, s: UpdateState): String = when (s) {
+        UpdateState.Idle -> ctx.getString(R.string.update_idle)
+        UpdateState.Checking -> ctx.getString(R.string.update_checking)
+        UpdateState.UpToDate -> ctx.getString(R.string.update_up_to_date, Updater.CURRENT.toString())
+        is UpdateState.Available -> ctx.getString(
+            if (s.release.prerelease) R.string.update_available_pre else R.string.update_available,
+            s.release.version,
+        )
+        is UpdateState.Downloading -> ctx.getString(
+            R.string.update_downloading,
+            s.release.version,
+            if (s.total > 0) (s.received * 100 / s.total).toInt().coerceIn(0, 100) else 0,
+        )
+        is UpdateState.Installing -> ctx.getString(R.string.update_installing, s.release.version)
+        is UpdateState.Failed -> s.release?.let { ctx.getString(R.string.update_failed_install, it.version, updateProblem(ctx, s.problem)) }
+            ?: ctx.getString(R.string.update_failed_check, updateProblem(ctx, s.problem))
     }
 
     /** "3 分钟前" 这样的相对时间 */

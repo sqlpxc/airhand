@@ -11,6 +11,8 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.4.0"
+    # 完整的版本号（带 -rc.N，MARKETING_VERSION 只能是 X.Y.Z）：检查更新时和发布比较。发布时 set-version.mjs 按 tag 改写
+    AIRHAND_VERSION: "0.4.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
@@ -25,6 +27,8 @@ settings:
     # 编译时写进去的默认服务器和证书指纹（和桌面版、Android 一样，可以在设置里改）
     AIRHAND_SERVER: ""
     AIRHAND_SERVER_FP: ""
+    # 检查更新用的 GitHub 仓库（owner/repo，见 Airhand/Core/Updater.swift）。发布流程设成仓库自己；空的不检查更新
+    AIRHAND_UPDATE_REPO: ""
     APP_GROUP: group.app.airhand.ios
 
 targets:
@@ -75,6 +79,8 @@ targets:
         AirhandServerFingerprint: "$(AIRHAND_SERVER_FP)"
         AirhandAppGroup: "$(APP_GROUP)"
         AirhandBroadcastExtension: "$(PRODUCT_BUNDLE_IDENTIFIER).broadcast"
+        AirhandVersion: "$(AIRHAND_VERSION)"
+        AirhandUpdateRepo: "$(AIRHAND_UPDATE_REPO)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.airhand.ios

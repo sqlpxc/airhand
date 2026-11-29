@@ -17,7 +17,11 @@ struct AirhandApp: App {
         .onChange(of: phase) { _, p in
             app.controller.setForeground(p == .active)
             app.session?.setBackground(p == .background)
-            if p == .active { app.hostLive = HostLive.load() }
+            if p == .active {
+                app.hostLive = HostLive.load()
+                // 自动检查更新（打开了的话，最多 6 小时一次）：找到了提示一次，点“查看”打开发布页面
+                app.updater.autoCheck()
+            }
             // 切到别的应用一会儿（复制个东西）再回来，会话不断：系统给的后台时间里连接保持着
             if p == .background, app.session != nil {
                 BackgroundTask.begin()

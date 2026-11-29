@@ -39,6 +39,8 @@ pub struct AppStatus {
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
     pub(crate) login_item: Option<crate::login_item::State>,
+    /// 自动更新（见 [`crate::update`]）：托盘菜单和控制台的设置里显示
+    pub update: crate::update::UpdateStatus,
 }
 
 impl Default for AppStatus {
@@ -52,6 +54,7 @@ impl Default for AppStatus {
             user_autostart: None,
             #[cfg(target_os = "macos")]
             login_item: None,
+            update: crate::update::UpdateStatus::default(),
         }
     }
 }

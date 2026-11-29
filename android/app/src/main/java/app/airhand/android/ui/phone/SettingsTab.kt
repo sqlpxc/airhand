@@ -26,7 +26,9 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Mouse
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
+import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Speed
@@ -34,7 +36,9 @@ import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -78,6 +82,9 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
+import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateProblem
+import app.airhand.android.core.UpdateState
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -119,6 +126,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val host by HostState.flow.collectAsState()
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
     val crashes by CrashLog.summary.collectAsState()
+    val update by app.updater.state.collectAsState()
     var category by remember { mutableStateOf<SettingsCategory?>(null) }
     var dialog by remember { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
@@ -174,7 +182,9 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             CategoryRow(
                 Icons.Outlined.Info,
                 stringResource(R.string.cat_about_data),
-                if (crashes.count > 0) {
+                if (app.updater.enabled && update is UpdateState.Available) {
+                    Messages.update(ctx, update)
+                } else if (crashes.count > 0) {
                     "${stringResource(R.string.crash_log)} · ${pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))}"
                 } else {
                     "${stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion())} · ${stringResource(R.string.clear_devices_desc, devices.size)}"
@@ -309,6 +319,11 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
 
                     SectionTitle(stringResource(R.string.settings_about))
                     Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                    if (app.updater.enabled) {
+                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                            app.updateSettings { it.copy(checkUpdates = v) }
+                        }
+                    }
                     Item(
                         Icons.Outlined.BugReport,
                         stringResource(R.string.crash_log),
@@ -466,6 +481,26 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 app.updateSettings { it.copy(touchScrollSpeed = p) }
             },
         )
+        "updateChannel" -> ChoiceDialog(
+            title = stringResource(R.string.update_channel),
+            options = UpdateChannel.entries,
+            selected = s.updateChannel,
+            label = { c ->
+                Column {
+                    Text(updateChannelName(c))
+                    Text(
+                        stringResource(if (c == UpdateChannel.STABLE) R.string.update_channel_stable_desc else R.string.update_channel_prerelease_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { c ->
+                dialog = null
+                app.updateSettings { it.copy(updateChannel = c) }
+            },
+        )
         "crashLog" -> CrashLogDialog(
             onDismiss = { dialog = null },
             onCopy = { text ->
@@ -544,6 +579,67 @@ private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onSh
         },
     )
 }
+
+/**
+ * 自动更新（关于页里，见 core/Update.kt）：现在怎么样（点一下检查 / 更新 / 重试 / 继续安装）、更新说明、更新通道、自动检查
+ */
+@Composable
+private fun UpdateItems(
+    state: UpdateState,
+    channel: UpdateChannel,
+    auto: Boolean,
+    onChannel: () -> Unit,
+    onAuto: (Boolean) -> Unit,
+) {
+    val ctx = LocalContext.current
+    val updater = AirhandApp.instance.updater
+    val release = state.release
+    val manual = !updater.canInstall || (state is UpdateState.Failed && state.problem == UpdateProblem.Conflict)
+    val title = when {
+        state is UpdateState.Installing -> stringResource(R.string.update_continue)
+        state is UpdateState.Downloading -> stringResource(R.string.update_title)
+        release != null && manual -> stringResource(R.string.update_download, release.version)
+        release != null -> stringResource(R.string.update_install, release.version)
+        else -> stringResource(R.string.update_check)
+    }
+    val retry = stringResource(R.string.update_retry)
+    val status = Messages.update(ctx, state) + if (state is UpdateState.Failed) " · $retry" else ""
+    Item(
+        Icons.Outlined.SystemUpdate,
+        title,
+        status,
+        enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading,
+        warn = state is UpdateState.Failed,
+    ) {
+        if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
+    }
+    if (release != null) {
+        Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
+    }
+    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
+    Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
+    val note = when {
+        !updater.canInstall -> R.string.update_debug_note
+        release != null -> R.string.update_restart_note
+        else -> null
+    }
+    if (note != null) {
+        Text(
+            stringResource(note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 72.dp, end = 20.dp, top = 4.dp),
+        )
+    }
+}
+
+@Composable
+fun updateChannelName(c: UpdateChannel): String = stringResource(
+    when (c) {
+        UpdateChannel.STABLE -> R.string.update_channel_stable
+        UpdateChannel.PRERELEASE -> R.string.update_channel_prerelease
+    },
+)
 
 /** 预览只显示开头这么多（长文本放进 Text 里会卡），复制、分享的是全部 */
 private const val CRASH_PREVIEW_CHARS = 8_000

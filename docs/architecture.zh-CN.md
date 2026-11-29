@@ -141,7 +141,7 @@ Android 被控端只有一个编码器，但每个观看者分别计在途字节
 | `crates/airhand-link` | 客户端到中转服务器的链路：QUIC 连接、证书固定、断线重连，端到端加密（`secure`：身份、Noise 握手、每条通道的加密），从流里读写帧（`wire`），会话的通道和数据报从哪里来（`lanes`）、往哪条路发（`paths`：中转、直连），两端之间的直连（`direct`：打洞、只认对方证书指纹的 TLS、画面走哪条路）和几条路上的帧按计数合并（`merge`，画面只交出解得了的帧），被控端的在途控制和码率（`flow`）、每一帧参考哪一帧和丢帧后从哪里恢复（`refs`），剪贴板里的文件（`files`：公告、列目录、按额度取文件，两端共用），与界面无关的控制端会话和界面命令（`Command`），被控端的服务器连接和会话（`host`），`Problem`。桌面客户端、网页控制台和 Android 共用（除了 `wire` 和 `udp`（收发缓冲区调大了的 UDP socket）都在默认的 `client` feature 里，中转服务器只用这两个）；`tests/protocol.json` 是三边共用的协议样例 |
 | `server/` | 中转服务器（quinn + rustls）及其 `Dockerfile`。`src/broker/`：`registry`（控制码登记、连接请求）、`relay`（会话通道的配对和转发、数据报）、`limits`（限速）、`tokens`（密钥和重连凭证）；锁的先后在调试构建里有检查（`lock.rs`） |
 | `web/` | 网页控制台服务（axum：静态网页 + WebSocket，HTTP / HTTPS 同一端口）及其 `Dockerfile`、`docker-compose.yml`。和 `client/src-tauri/` 一样是独立的 Cargo 工作区 |
-| `client/src-tauri/` | 桌面客户端 Rust 部分：被控端 `host/`（虚拟显示器和防窥模式在 `host/virtual_display/`，Windows 随包带的驱动在 `windows/vdd/`）、托盘、控制台窗口和命令，对方复制的文件放进系统剪贴板（`clipfiles/`） |
+| `client/src-tauri/` | 桌面客户端 Rust 部分：被控端 `host/`（虚拟显示器和防窥模式在 `host/virtual_display/`，Windows 随包带的驱动在 `windows/vdd/`）、托盘、控制台窗口和命令，对方复制的文件放进系统剪贴板（`clipfiles/`），自动更新（`update/`：查 GitHub Releases、下载校验、各平台怎么装） |
 | `crates/airhand-mobile` | Android 和 iOS 共用的手机核心：控制端用 `airhand-link`（命令和事件是 JSON，会话数据由界面的线程阻塞地取）；被控端的网络部分（服务器连接、会话和它的各条通道用 `airhand_link::host`，手机只实现 `host::Platform`；画面分发、在途控制和码率控制与桌面版相同）。和协议、链路库一样属于根目录的工作区 |
 | `android/native/` | Android 的 Rust 核心：`airhand-mobile` 的 JNI 包装。和 `client/src-tauri/`、`web/` 一样是独立的 Cargo 工作区 |
 | `ios/native/` | iOS 的 Rust 核心：`airhand-mobile` 的 C 接口包装（`include/airhand.h`），编译成静态库给 App 和屏幕广播扩展链接；`examples/fake_host.rs` 是测 iOS 控制端用的模拟被控端。独立的 Cargo 工作区 |

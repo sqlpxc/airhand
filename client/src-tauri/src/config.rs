@@ -11,7 +11,8 @@
 //! * **配置文件 `config.toml`**（见 [`Settings`]）：可以手动改服务器地址和指纹；还保存着服务器分配的控制码
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
-//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS）。所有数据都只在这一个文件里。位置（见 [`path`]）：
+//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
+//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -120,6 +121,11 @@ pub struct Settings {
     /// （[`save_pause_awdl`]，马上生效，不用重新启动）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub pause_awdl: bool,
+    /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
+    /// 控制台里切换时写入（[`save_update`]，马上生效）
+    pub update_channel: crate::update::Channel,
+    /// 自动检查更新（`check_updates`）。同上
+    pub check_updates: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -135,6 +141,8 @@ impl Default for Settings {
             lock_on_end: true,
             prevent_sleep: false,
             pause_awdl: false,
+            update_channel: crate::update::Channel::Stable,
+            check_updates: true,
             saved_code: None,
         }
     }
@@ -253,6 +261,15 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
+    }
+    if let Some(v) = doc.get("update_channel").and_then(|v| v.as_str()) {
+        match crate::update::Channel::from_code(v) {
+            Some(c) => s.update_channel = c,
+            None => warn!("config.toml: unknown update_channel {v:?}, using the stable channel"),
+        }
+    }
+    if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
+        s.check_updates = v;
     }
     if let Some(v) = doc.get("language").and_then(|v| v.as_str()) {
         s.language = Lang::from_code(v);
@@ -530,6 +547,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("pause_awdl").and_then(Item::as_bool) {
         put_pause_awdl(&mut doc, on);
+    }
+    if let Some(c) = old
+        .get("update_channel")
+        .and_then(Item::as_str)
+        .and_then(crate::update::Channel::from_code)
+    {
+        put_update_channel(&mut doc, c);
+    }
+    if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
+        put_check_updates(&mut doc, on);
     }
     if let (Some(from), Some(to)) = (
         old.get("code").and_then(Item::as_table_like),
@@ -840,6 +867,51 @@ fn pause_awdl_note() -> String {
     tr!(
         "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏图标的菜单\"远程控制时暂停隔空投送\"里打开、关掉时记下\n",
         "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch \"Pause AirDrop during remote control\" in the menu bar icon's menu\n"
+    )
+}
+
+/// 保存更新的设置：更新通道、要不要自动检查（托盘菜单、控制台里切换的，见 [`crate::update`]）
+pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
+    edit(|doc| {
+        put_update_channel(doc, channel);
+        put_check_updates(doc, check);
+        Ok(())
+    })
+}
+
+/// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）
+fn put_update_channel(doc: &mut DocumentMut, channel: crate::update::Channel) {
+    put_setting(
+        doc,
+        "update_channel",
+        toml_edit::value(channel.code()),
+        update_channel_note,
+    );
+}
+
+/// 写入 `check_updates`（模板里没有：默认自动检查。加上时带一段说明）
+fn put_check_updates(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "check_updates",
+        toml_edit::value(on),
+        check_updates_note,
+    );
+}
+
+/// `update_channel` 前面的说明
+fn update_channel_note() -> String {
+    tr!(
+        "# 更新通道：\"stable\"（正式版，默认）或 \"prerelease\"（预发布版：也升级到正在测试的 -rc 版本，新功能来得早，可能不稳定）。在托盘菜单、控制台的设置里切换时记下。只往新版本升级：换回正式版不会降级\n",
+        "# Update channel: \"stable\" (releases, the default) or \"prerelease\" (also the -rc versions being tested: new features sooner, possibly unstable). Saved when you switch it in the tray menu or the console's settings. Updates only go forward: switching back to stable doesn't downgrade\n"
+    )
+}
+
+/// `check_updates` 前面的说明
+fn check_updates_note() -> String {
+    tr!(
+        "# 自动检查更新（启动后和每 6 小时问一次 GitHub）。发现新版本只提示，点了\"更新\"才下载安装。在托盘菜单、控制台的设置里切换时记下\n",
+        "# Check for updates automatically (asks GitHub after starting and every 6 hours). A new version is only announced; it's downloaded and installed when you click \"Update\". Saved when you switch it in the tray menu or the console's settings\n"
     )
 }
 
@@ -1469,6 +1541,48 @@ mod tests {
         put_pause_awdl(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(parse(&again).unwrap().pause_awdl);
+    }
+
+    /// 更新的设置默认是正式版、自动检查（模板里没有）；切换时记下，带说明，之后只改值；
+    /// 文件被删掉重新生成时接着用；认不出来的通道当作正式版
+    #[test]
+    fn update_settings_are_saved() {
+        use crate::update::Channel;
+        let tpl = template();
+        assert!(!tpl.contains("update_channel") && !tpl.contains("check_updates"));
+        let s = parse(&tpl).unwrap();
+        assert_eq!((s.update_channel, s.check_updates), (Channel::Stable, true));
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_update_channel(&mut doc, Channel::Prerelease);
+        put_check_updates(&mut doc, false);
+        let text = doc.to_string();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(
+            at(update_channel_note().lines().next().unwrap())
+                < at("update_channel = \"prerelease\"")
+        );
+        assert!(at("check_updates = false") < at("[code]"));
+        let s = parse(&text).unwrap();
+        assert_eq!(
+            (s.update_channel, s.check_updates),
+            (Channel::Prerelease, false)
+        );
+
+        put_update_channel(&mut doc, Channel::Stable);
+        let text = doc.to_string();
+        assert_eq!(text.matches("update_channel = ").count(), 1);
+        assert_eq!(parse(&text).unwrap().update_channel, Channel::Stable);
+
+        put_update_channel(&mut doc, Channel::Prerelease);
+        let again = parse(&regenerate(Some(&doc.to_string())).unwrap().to_string()).unwrap();
+        assert_eq!(
+            (again.update_channel, again.check_updates),
+            (Channel::Prerelease, false)
+        );
+
+        let odd = parse(&format!("update_channel = \"beta\"\n{tpl}")).unwrap();
+        assert_eq!(odd.update_channel, Channel::Stable);
     }
 
     fn device(code: &str) -> crate::devices::Device {

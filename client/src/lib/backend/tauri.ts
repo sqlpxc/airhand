@@ -6,7 +6,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, WindowFrame } from "../api";
+import type { Backend, PopoutFrames, SavedDevice, UpdateStatus, Updates, WindowFrame } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 
@@ -44,10 +44,22 @@ const popoutFrames: PopoutFrames = {
   close: (label) => invoke<void>("popout_close", { label }),
 };
 
+/** 自动更新（见 src-tauri/src/update/）：状态由 Rust 维护，托盘菜单里的操作也会发 update-changed */
+const updates: Updates = {
+  status: () => invoke<UpdateStatus>("update_status"),
+  onChanged: (cb) => unlistenLater(listen<UpdateStatus>("update-changed", (e) => cb(e.payload))),
+  check: () => invoke<void>("update_check"),
+  install: () => invoke<void>("update_install"),
+  openPage: () => invoke<void>("update_open_page"),
+  setChannel: (channel) => invoke<void>("update_set_channel", { channel }),
+  setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
+  readonly updates = updates;
 
   constructor() {
     super(() => invoke<string>("console_url"));

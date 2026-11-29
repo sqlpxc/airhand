@@ -124,8 +124,30 @@ struct SettingsView: View {
                     Text(L.t("data_note"))
                 }
 
-                Section(L.t("settings_about")) {
+                Section {
                     LabeledContent(L.t("version"), value: L.t("version_value", AppModel.version, Native.protocolVersion))
+                    if app.updater.enabled {
+                        // 找到了新版本：打开发布页面（iOS 上只能从那里下载、重新签名后安装）；否则马上检查
+                        Button {
+                            if app.updater.state.release != nil { app.updater.openPage() } else { app.updater.check() }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(updateTitle).foregroundStyle(Theme.text)
+                                Text(updateStatus).font(.caption).foregroundStyle(updateFailed ? Theme.bad : Theme.sub)
+                            }
+                        }
+                        .disabled(app.updater.state == .checking)
+                        Picker(L.t("update_channel"), selection: $app.settings.updateChannel) {
+                            ForEach(UpdateChannel.allCases) { c in Text(L.t("update_channel_\(c.rawValue)")).tag(c.rawValue) }
+                        }
+                        Toggle(isOn: $app.settings.checkUpdates) { labeled("update_auto", "update_auto_desc") }
+                    }
+                } header: {
+                    Text(L.t("settings_about"))
+                } footer: {
+                    if app.updater.enabled {
+                        Text(L.t("update_channel_\(app.settings.updateChannel)_desc") + " " + L.t("update_ios_note"))
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
@@ -133,6 +155,8 @@ struct SettingsView: View {
             .navigationTitle(L.t("tab_settings"))
         }
         .onAppear(perform: load)
+        .onChange(of: app.settings.updateChannel) { _, _ in app.updater.channelChanged() }
+        .onChange(of: app.settings.checkUpdates) { _, on in if on { app.updater.autoCheck() } }
         .confirmationDialog(L.t("share_new_code_title"), isPresented: $confirmNewCode, titleVisibility: .visible) {
             Button(L.t("share_new_code"), role: .destructive) {
                 app.newHostCode()
@@ -159,6 +183,26 @@ struct SettingsView: View {
         if let c = app.hostLive?.code, app.sharing { return L.t("settings_current_code", Code.format(String(c))) }
         if let c = hostCode { return L.t("settings_current_code", Code.format(String(c.code))) }
         return L.t("settings_no_code")
+    }
+
+    private var updateTitle: String {
+        if let r = app.updater.state.release { return L.t("update_download", r.version) }
+        return L.t("update_check")
+    }
+
+    private var updateStatus: String {
+        switch app.updater.state {
+        case .idle: return L.t("update_idle")
+        case .checking: return L.t("update_checking")
+        case .upToDate: return L.t("update_up_to_date", AppModel.version)
+        case .available(let r): return L.t(r.prerelease ? "update_available_pre" : "update_available", r.version)
+        case .failed(let detail): return L.t("update_failed", detail)
+        }
+    }
+
+    private var updateFailed: Bool {
+        if case .failed = app.updater.state { return true }
+        return false
     }
 
     private func labeled(_ t: String, _ d: String) -> some View {

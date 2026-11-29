@@ -13,6 +13,10 @@
     <!-- 被控端：有人在看的时候保持屏幕亮着 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 自动更新：下载的新版本交给系统安装（系统会问用户），见 core/Update.kt -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 12 起：上次就是 Airhand 自己装的时，更新不用再确认一次（系统不同意时照样问） -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- 电视没有触摸屏和麦克风也能安装 -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -98,6 +102,11 @@
         <!-- 通知里的"保存到下载" -->
         <receiver
             android:name=".core.ClipFiles$SaveReceiver"
+            android:exported="false" />
+
+        <!-- 自动更新：系统安装新版本的结果（要用户确认时打开系统的确认界面） -->
+        <receiver
+            android:name=".core.InstallReceiver"
             android:exported="false" />
 
         <!-- 被控端：屏幕共享前台服务 -->

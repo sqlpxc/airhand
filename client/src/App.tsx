@@ -59,6 +59,9 @@ function Console() {
       setLang(info.lang);
     });
     void api.serverStatus().then(store.setServer);
+    // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
+    const unUpdate = api.updates?.onChanged(store.setUpdate);
+    void api.updates?.status().then(store.setUpdate);
     void loadDevices();
     void supportedDecoders().then(store.setDecoders);
     const unStatus = api.onServerStatus(store.setServer);
@@ -96,6 +99,7 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unUpdate?.();
       unClose?.();
       unWinFs();
       window.removeEventListener("keydown", onKey);

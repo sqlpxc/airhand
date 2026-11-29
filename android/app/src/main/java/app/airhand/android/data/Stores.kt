@@ -6,6 +6,7 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,6 +123,10 @@ data class Settings(
      * 做被控端和做控制端用同一个；配对过的电脑靠它认出本机。空字符串表示还没有（见 [SettingsStore.identity]）
      */
     val identity: String = "",
+    /** 更新通道：正式版（默认）/ 预发布版（见 core/Update.kt） */
+    val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
+    val checkUpdates: Boolean = true,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -155,6 +160,8 @@ data class Settings(
         .put("touchScrollFling", touchScrollFling)
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
+        .put("updateChannel", updateChannel.id)
+        .put("checkUpdates", checkUpdates)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -194,6 +201,8 @@ data class Settings(
                 touchScrollFling = o.optBoolean("touchScrollFling", d.touchScrollFling),
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
+                updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
+                checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
             )
         }
     }

@@ -11,7 +11,8 @@
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
 //!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。其余运行时产生的文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
-//! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）。
+//! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
+//! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
 
 // 最先声明：其它模块都要用到 `tr!`
 #[macro_use]
@@ -38,6 +39,7 @@ mod sysinfo;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
+mod update;
 #[cfg(windows)]
 mod winsvc;
 
@@ -74,6 +76,8 @@ pub struct AppState {
     service_mode: bool,
     /// 控制台连过来的 WebSocket 地址（第一次要的时候开始监听，见 [`console`]）
     console: tokio::sync::OnceCell<String>,
+    /// 自动更新（启动时开始；这个构建没有更新源时没有，见 [`update`]）
+    updater: std::sync::OnceLock<update::Updater>,
 }
 
 #[derive(Default)]
@@ -353,6 +357,44 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
+/// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
+fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
+    let state = app.state::<AppState>();
+    if let Some(u) = state.updater.get() {
+        if let Some(c) = channel {
+            u.set_channel(c);
+        }
+        if let Some(on) = auto_check {
+            u.set_auto_check(on);
+        }
+        let (channel, check) = {
+            let st = state.hub.borrow();
+            (st.update.channel, st.update.auto_check)
+        };
+        save_update_prefs(&state, channel, check);
+    }
+    // 勾选项被点击时系统会自动翻转勾选状态：按现在的设置重建菜单
+    state.hub.send_modify(|_| {});
+}
+
+/// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
+fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check });
+        }
+        return;
+    }
+    #[cfg(not(windows))]
+    let _ = state;
+    std::thread::spawn(move || {
+        if let Err(e) = config::save_update(channel, check) {
+            warn!("can't save the update settings: {e:#}");
+        }
+    });
+}
+
 fn on_console_destroyed(app: &AppHandle) {
     // 关闭控制台 = 回到默认的被控端模式。退出、卸载时关掉的不算：不要再启动被控端
     //（卸载时它连上服务器会把控制码写回配置文件）
@@ -381,6 +423,21 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         "to_host" => set_mode(app, Mode::Host),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
+        "update_install" | "update_check" | "update_page" => {
+            if let Some(u) = app.state::<AppState>().updater.get() {
+                match id {
+                    "update_install" => u.install(),
+                    "update_check" => u.check(),
+                    _ => u.open_page(),
+                }
+            }
+        }
+        "update_stable" => set_update_prefs(app, Some(update::Channel::Stable), None),
+        "update_prerelease" => set_update_prefs(app, Some(update::Channel::Prerelease), None),
+        "update_auto" => {
+            let on = !app.state::<AppState>().hub.borrow().update.auto_check;
+            set_update_prefs(app, None, Some(on));
+        }
         "kick_all" | "new_code" => {
             let cmd = if id == "kick_all" {
                 HostCmd::KickAll
@@ -690,6 +747,46 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
+/// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
+#[tauri::command]
+fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
+    state.hub.borrow().update.clone()
+}
+
+/// 马上检查更新
+#[tauri::command]
+fn update_check(state: tauri::State<'_, AppState>) {
+    if let Some(u) = state.updater.get() {
+        u.check();
+    }
+}
+
+/// 下载、安装找到的新版本（这一份不能自己装时打开发布页面）
+#[tauri::command]
+fn update_install(state: tauri::State<'_, AppState>) {
+    if let Some(u) = state.updater.get() {
+        u.install();
+    }
+}
+
+/// 在浏览器里打开发布页面（新版本的更新说明）
+#[tauri::command]
+fn update_open_page(state: tauri::State<'_, AppState>) {
+    if let Some(u) = state.updater.get() {
+        u.open_page();
+    }
+}
+
+#[tauri::command]
+fn update_set_channel(app: AppHandle, channel: update::Channel) {
+    set_update_prefs(&app, Some(channel), None);
+}
+
+#[tauri::command]
+fn update_set_auto_check(app: AppHandle, on: bool) {
+    set_update_prefs(&app, None, Some(on));
+}
+
 #[tauri::command]
 async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
     let a = app.clone();
@@ -739,6 +836,11 @@ pub fn run() {
     }
     #[cfg(not(windows))]
     let service_mode = false;
+    // 自动更新：这一份是怎么装的，决定能不能自己装新版本（见 update::Target）
+    #[cfg(windows)]
+    let update_target = update::Target::detect(service_mode, user_install);
+    #[cfg(not(windows))]
+    let update_target = update::Target::detect(service_mode, false);
     let Some(instance) = single_instance::acquire() else {
         // 已经有一个实例在运行（托盘里），直接退出
         return;
@@ -774,6 +876,7 @@ pub fn run() {
     clipfiles::linux::sweep_stale();
 
     let hub = status::new_hub();
+    hub.send_modify(|s| s.update = update::initial(&update_target));
     #[cfg(windows)]
     hub.send_modify(|s| s.user_autostart = user_autostart);
     #[cfg(target_os = "macos")]
@@ -789,6 +892,7 @@ pub fn run() {
             webview_dirs: Mutex::default(),
             service_mode,
             console: Default::default(),
+            updater: Default::default(),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -810,6 +914,12 @@ pub fn run() {
             switch_to_host,
             devices_load,
             devices_save,
+            update_status,
+            update_check,
+            update_install,
+            update_open_page,
+            update_set_channel,
+            update_set_auto_check,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -832,6 +942,12 @@ pub fn run() {
                 Hosting::InProcess(HostService::start(hub.clone(), code))
             };
             app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
+            // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
+            // Windows 由安装包停下这一份、装好后重新打开托盘
+            let h = handle.clone();
+            if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
+                let _ = app.state::<AppState>().updater.set(u);
+            }
             // 仅调试构建：方便开发时直接进入控制端
             let dev_controller =
                 cfg!(debug_assertions) && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some();
@@ -852,6 +968,7 @@ pub fn run() {
             let mut rx = hub.subscribe();
             tauri::async_runtime::spawn(async move {
                 let mut lang = None;
+                let mut update = None;
                 loop {
                     let st = rx.borrow_and_update().clone();
                     tray::refresh(&handle, &st);
@@ -861,6 +978,10 @@ pub fn run() {
                             let _ = w.set_title(&console_title());
                         }
                         let _ = handle.emit_to(CONSOLE, "lang-changed", cur);
+                    }
+                    if update.as_ref() != Some(&st.update) {
+                        let _ = handle.emit_to(CONSOLE, "update-changed", &st.update);
+                        update = Some(st.update);
                     }
                     if rx.changed().await.is_err() {
                         break;

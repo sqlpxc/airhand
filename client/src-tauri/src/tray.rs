@@ -1,5 +1,5 @@
 //! 系统托盘：图标 + 右键菜单（模式、服务器状态、控制码、切换模式、开机自动启动 / 登录时自动启动（macOS、
-//! Windows 仅为当前用户安装）、结束远程后锁屏、不自动睡眠（macOS）、远程控制时暂停隔空投送（macOS）、语言、退出）。
+//! Windows 仅为当前用户安装）、结束远程后锁屏、不自动睡眠（macOS）、远程控制时暂停隔空投送（macOS）、更新、语言、退出）。
 
 use std::sync::OnceLock;
 
@@ -10,6 +10,7 @@ use tauri::{AppHandle, Wry};
 
 use crate::i18n::{self, Lang};
 use crate::status::{AppStatus, HOST_WITH_CONSOLE, Mode, ServiceStatus};
+use crate::update::{Channel, UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::{Problem, ServerState};
 
 const TRAY_ID: &str = "airhand";
@@ -142,6 +143,8 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         app,
         format!("Airhand  v{}", crate::config::VERSION),
     )?)?;
+    // 找到了新版本：紧接着版本号，一眼看得到
+    update_banner(app, &menu, &st.update)?;
     // Windows 仅为当前用户安装：说明做不到的事（为所有用户安装才行）
     #[cfg(windows)]
     if st.user_autostart.is_some() {
@@ -243,6 +246,9 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     {
         let (id, title, enabled) = crate::clipfiles::macos::menu_item();
         menu.append(&MenuItem::with_id(app, id, title, enabled, None::<&str>)?)?;
+    }
+    if st.update.enabled {
+        menu.append(&update_menu(app, &st.update)?)?;
     }
     menu.append(&language_menu(app)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -560,6 +566,165 @@ fn item(app: &AppHandle, id: &str, text: String) -> tauri::Result<MenuItem<Wry>>
     MenuItem::with_id(app, id, text, true, None::<&str>)
 }
 
+/// 自动更新（见 [`crate::update`]）：找到了新版本、正在下载 / 安装、没能更新时在菜单最上面说，点一下更新（重试）
+fn update_banner(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Result<()> {
+    if !u.enabled {
+        return Ok(());
+    }
+    match &u.state {
+        UpdateState::Available { release } => {
+            let v = &release.version;
+            let text = if u.can_install {
+                tr!(
+                    "⬆ 有新版本 v{v}（点击更新）",
+                    "⬆ Update to v{v} (click to install)"
+                )
+            } else {
+                tr!(
+                    "⬆ 有新版本 v{v}（点击打开下载页面）",
+                    "⬆ v{v} is available (click to open the download page)"
+                )
+            };
+            menu.append(&item(app, "update_install", text)?)?;
+        }
+        UpdateState::Downloading {
+            release,
+            received,
+            total,
+        } => {
+            let v = &release.version;
+            let pct = (received * 100).checked_div(*total).unwrap_or(0).min(100);
+            menu.append(&label(
+                app,
+                tr!("正在下载 v{v}… {pct}%", "Downloading v{v}… {pct}%"),
+            )?)?;
+        }
+        UpdateState::Installing { release } => {
+            let v = &release.version;
+            menu.append(&label(
+                app,
+                tr!(
+                    "正在安装 v{v}，装好后 Airhand 自动重新打开…",
+                    "Installing v{v}, Airhand reopens when it's done…"
+                ),
+            )?)?;
+        }
+        UpdateState::Failed {
+            problem,
+            release: Some(release),
+        } => {
+            let v = &release.version;
+            let why = update_problem(problem);
+            // 自己换不了（没有权限、不是用安装包装的）：点了是打开下载页面（见 Updater::install）
+            let text = if !u.can_install || *problem == UpdateProblem::NoPermission {
+                tr!(
+                    "⚠ 没能更新到 v{v}：{why}（点击打开下载页面）",
+                    "⚠ Couldn't update to v{v}: {why} (click to open the download page)"
+                )
+            } else {
+                tr!(
+                    "⚠ 没能更新到 v{v}：{why}（点击重试）",
+                    "⚠ Couldn't update to v{v}: {why} (click to retry)"
+                )
+            };
+            menu.append(&item(app, "update_install", text)?)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// 更新子菜单：现在的状态、马上检查、更新通道（正式版 / 预发布版）、自动检查、发布页面
+fn update_menu(app: &AppHandle, u: &UpdateStatus) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::new(app, tr!("更新", "Updates"), true)?;
+    let line = match &u.state {
+        UpdateState::Checking => Some(tr!("正在检查更新…", "Checking for updates…")),
+        UpdateState::UpToDate => Some(tr!(
+            "已是最新版本（v{v}）",
+            "Airhand is up to date (v{v})",
+            v = u.current
+        )),
+        UpdateState::Available { release } => Some(tr!(
+            "有新版本 v{v}",
+            "v{v} is available",
+            v = release.version
+        )),
+        UpdateState::Failed {
+            problem,
+            release: None,
+        } => {
+            let why = update_problem(problem);
+            Some(tr!(
+                "⚠ 没能检查更新：{why}",
+                "⚠ Couldn't check for updates: {why}"
+            ))
+        }
+        _ => None,
+    };
+    if let Some(line) = line {
+        sub.append(&label(app, line)?)?;
+    }
+    sub.append(&MenuItem::with_id(
+        app,
+        "update_check",
+        tr!("立即检查更新", "Check for updates now"),
+        !u.state.busy(),
+        None::<&str>,
+    )?)?;
+    if u.state.release().is_some() {
+        sub.append(&item(
+            app,
+            "update_page",
+            tr!("查看更新说明", "See what's new"),
+        )?)?;
+    }
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    sub.append(&label(app, tr!("更新通道", "Update channel"))?)?;
+    sub.append(&CheckMenuItem::with_id(
+        app,
+        "update_stable",
+        tr!("正式版（推荐）", "Stable (recommended)"),
+        true,
+        u.channel == Channel::Stable,
+        None::<&str>,
+    )?)?;
+    sub.append(&CheckMenuItem::with_id(
+        app,
+        "update_prerelease",
+        tr!(
+            "预发布版（抢先体验新功能，可能不稳定）",
+            "Pre-release (new features sooner, may be unstable)"
+        ),
+        true,
+        u.channel == Channel::Prerelease,
+        None::<&str>,
+    )?)?;
+    sub.append(&PredefinedMenuItem::separator(app)?)?;
+    sub.append(&CheckMenuItem::with_id(
+        app,
+        "update_auto",
+        tr!("自动检查更新", "Check for updates automatically"),
+        true,
+        u.auto_check,
+        None::<&str>,
+    )?)?;
+    Ok(sub)
+}
+
+/// 为什么没能更新（详细的技术信息在日志里）
+fn update_problem(p: &UpdateProblem) -> String {
+    match p {
+        UpdateProblem::Network { .. } => tr!("连不上 GitHub", "can't reach GitHub"),
+        UpdateProblem::Corrupted => tr!("下载的文件校验不对", "the download failed verification"),
+        UpdateProblem::Declined => tr!("没有得到允许", "permission wasn't granted"),
+        UpdateProblem::NoPermission => tr!(
+            "没有权限替换 Airhand，请用管理员账户更新或手动下载",
+            "no permission to replace Airhand, update from an administrator account or download it manually"
+        ),
+        UpdateProblem::Install { .. } => tr!("安装失败", "installation failed"),
+    }
+}
+
 /// 语言子菜单。标题中英并列，看不懂当前语言的人也能找到；选项各用自己的语言书写。
 fn language_menu(app: &AppHandle) -> tauri::Result<Submenu<Wry>> {
     let cur = i18n::current();
@@ -674,6 +839,14 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
             "Airhand · 未连接服务器",
             "Airhand · Not connected to server"
         ),
+    };
+    // 找到了新版本：鼠标停在图标上就看得到
+    let tip = match &st.update.state {
+        UpdateState::Available { release } if st.update.enabled => {
+            let v = &release.version;
+            format!("{tip}\n{}", tr!("有新版本 v{v}", "Update available: v{v}"))
+        }
+        _ => tip,
     };
     let _ = tray.set_tooltip(Some(tip));
 }

@@ -14,6 +14,7 @@ import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
+import app.airhand.android.core.Updater
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
@@ -43,6 +44,10 @@ class AirhandApp : Application() {
     lateinit var clipboard: Clipboard
         private set
 
+    /** 自动更新（见 core/Update.kt） */
+    lateinit var updater: Updater
+        private set
+
     private val _session = MutableStateFlow<RemoteSession?>(null)
 
     /** 当前的远程会话（同一时间只有一个） */
@@ -61,6 +66,7 @@ class AirhandApp : Application() {
         games = GameStore(this)
         controller = ControllerClient(settings)
         clipboard = Clipboard(this)
+        updater = Updater(this, settings)
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
@@ -97,6 +103,8 @@ class AirhandApp : Application() {
         val old = settings.value
         settings.update(f)
         val now = settings.value
+        if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()

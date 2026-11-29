@@ -224,6 +224,41 @@
     <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
 
+    <!-- 更新（见 core/Update.kt） -->
+    <string name="update_title">更新</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_idle">还没有检查过</string>
+    <string name="update_checking">正在检查更新…</string>
+    <string name="update_up_to_date">已是最新版本（%1$s）</string>
+    <string name="update_available">发现新版本 %1$s</string>
+    <string name="update_available_pre">发现预发布版 %1$s</string>
+    <string name="update_install">更新到 %1$s</string>
+    <string name="update_download">从发布页面下载 %1$s</string>
+    <string name="update_downloading">正在下载 %1$s… %2$d%%</string>
+    <string name="update_installing">正在安装 %1$s：请在系统的提示里确认，装好后重新打开 Airhand</string>
+    <string name="update_continue">继续安装</string>
+    <string name="update_failed_check">没能检查更新：%1$s</string>
+    <string name="update_failed_install">没能更新到 %1$s：%2$s</string>
+    <string name="update_retry">点按重试</string>
+    <string name="update_notes">更新说明</string>
+    <string name="update_notes_desc">在浏览器里打开发布页面</string>
+    <string name="update_restart_note">安装时 Airhand 会关闭，正在进行的远程控制和屏幕共享会断开</string>
+    <string name="update_debug_note">调试版不能自己更新：请从发布页面下载新版本。</string>
+    <string name="update_channel">更新通道</string>
+    <string name="update_channel_stable">正式版</string>
+    <string name="update_channel_stable_desc">只更新到正式发布的版本（推荐）</string>
+    <string name="update_channel_prerelease">预发布版</string>
+    <string name="update_channel_prerelease_desc">也更新到正在测试的版本（-rc）：新功能来得早，可能不稳定。换回正式版不会降级</string>
+    <string name="update_auto">自动检查更新</string>
+    <string name="update_auto_desc">打开 Airhand 时检查（最多 6 小时一次）。点了“更新”才会安装</string>
+    <string name="update_found">Airhand 有新版本 %1$s</string>
+    <string name="update_now">更新</string>
+    <string name="update_problem_network">连不上 GitHub（%1$s）</string>
+    <string name="update_problem_corrupted">下载的文件校验不对</string>
+    <string name="update_problem_declined">安装被取消了</string>
+    <string name="update_problem_conflict">新版本的签名和装着的不一样。请先卸载 Airhand，再从发布页面安装</string>
+    <string name="update_problem_install">安装失败（%1$s）</string>
+
     <!-- 画质预设（与桌面控制台相同） -->
     <string name="preset_saver">省流</string>
     <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps，适合移动网络</string>

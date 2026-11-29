@@ -231,6 +231,41 @@
     <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About &amp; data</string>
     <string name="crash_log_view">View</string>
 
+    <!-- Updates (see core/Update.kt) -->
+    <string name="update_title">Updates</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_idle">Not checked yet</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">Airhand is up to date (%1$s)</string>
+    <string name="update_available">Version %1$s is available</string>
+    <string name="update_available_pre">Pre-release %1$s is available</string>
+    <string name="update_install">Update to %1$s</string>
+    <string name="update_download">Download %1$s from the release page</string>
+    <string name="update_downloading">Downloading %1$s… %2$d%%</string>
+    <string name="update_installing">Installing %1$s: confirm in the system dialog, then reopen Airhand</string>
+    <string name="update_continue">Continue installing</string>
+    <string name="update_failed_check">Couldn\'t check for updates: %1$s</string>
+    <string name="update_failed_install">Couldn\'t update to %1$s: %2$s</string>
+    <string name="update_retry">Tap to retry</string>
+    <string name="update_notes">What\'s new</string>
+    <string name="update_notes_desc">Open the release page in the browser</string>
+    <string name="update_restart_note">Installing closes Airhand: remote sessions and screen sharing end</string>
+    <string name="update_debug_note">Debug builds don\'t update themselves: download the new version from the release page.</string>
+    <string name="update_channel">Update channel</string>
+    <string name="update_channel_stable">Stable</string>
+    <string name="update_channel_stable_desc">Only released versions (recommended)</string>
+    <string name="update_channel_prerelease">Pre-release</string>
+    <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
+    <string name="update_auto">Check automatically</string>
+    <string name="update_auto_desc">When Airhand opens, at most every 6 hours. Nothing is installed until you tap Update</string>
+    <string name="update_found">Airhand %1$s is available</string>
+    <string name="update_now">Update</string>
+    <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
+    <string name="update_problem_corrupted">the download failed verification</string>
+    <string name="update_problem_declined">installation was cancelled</string>
+    <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand first, then install it from the release page</string>
+    <string name="update_problem_install">installation failed (%1$s)</string>
+
     <!-- Quality presets (same as the desktop console) -->
     <string name="preset_saver">Data saver</string>
     <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps, for mobile data</string>

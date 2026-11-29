@@ -37,6 +37,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
+import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
 import app.airhand.android.ui.phone.SettingsTab
@@ -105,6 +106,22 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             if (p is RemoteSession.Phase.Live && !opened) {
                 opened = true
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
+            }
+        }
+    }
+
+    // 自动检查更新（打开了的话，最多 6 小时一次）。自动检查找到了新版本：提示一次，点"更新"就下载安装
+    LaunchedEffect(Unit) {
+        app.updater.autoCheck()
+        app.updater.state.collect { st ->
+            if (st is UpdateState.Available && app.updater.announce(st.release)) {
+                val r = snackbar.showSnackbar(
+                    ctx.getString(R.string.update_found, st.release.version),
+                    ctx.getString(R.string.update_now),
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long,
+                )
+                if (r == SnackbarResult.ActionPerformed) app.updater.install(ctx)
             }
         }
     }

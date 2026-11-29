@@ -2,7 +2,7 @@
 //
 // 只在显示时调用（组件渲染时），所以切换语言后已经显示的问题和提示也会跟着变。
 // 词条在 i18n.ts 的 problem.* / notice.*；每种 kind 都必须有词条（下面的 `as const` 让 TypeScript 检查）。
-import { toProblem, type FileError, type Problem, type RemoteNotice } from "./api";
+import { toProblem, type FileError, type Problem, type RemoteNotice, type UpdateProblem } from "./api";
 import { t } from "./i18n";
 import type { RemoteSession } from "./session";
 
@@ -35,6 +35,12 @@ export type SessionNotice = Exclude<RemoteNotice, RecoveredNotice> | LocalNotice
 export function problemText(p: Problem): string {
   const { kind, ...params } = p;
   return t(`problem.${kind}` as const, params);
+}
+
+/** 为什么没能更新（桌面版的自动更新，见 Rust 的 update::UpdateProblem） */
+export function updateProblemText(p: UpdateProblem): string {
+  const { kind, ...params } = p;
+  return t(`update.problem.${kind}` as const, params);
 }
 
 export function noticeText(n: SessionNotice): string {

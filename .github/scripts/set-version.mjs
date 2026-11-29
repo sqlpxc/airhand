@@ -3,7 +3,8 @@
 //   node .github/scripts/set-version.mjs 0.4.0-rc.1
 //
 // 版本号只能是 X.Y.Z 或 X.Y.Z-rc.N：Android 的 versionCode 由它算出（见 android/app/build.gradle.kts 的 appVersionCode）。
-// iOS 只写数字部分：CFBundleShortVersionString 必须是 X.Y.Z；其余各端写完整版本（含 -rc.N）。
+// iOS 的 MARKETING_VERSION 只写数字部分（CFBundleShortVersionString 必须是 X.Y.Z），完整版本另外写进 AIRHAND_VERSION
+// （检查更新时和发布比较）；其余各端写完整版本（含 -rc.N）。
 import { readFileSync, writeFileSync } from "node:fs";
 
 const version = process.argv[2] ?? "";
@@ -27,6 +28,7 @@ const targets = [
   // iOS
   ["ios/native/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   ["ios/project.yml", /^(\s*MARKETING_VERSION:\s*")([^"]*)(")/m, base],
+  ["ios/project.yml", /^(\s*AIRHAND_VERSION:\s*")([^"]*)(")/m, version],
 ];
 
 for (const [file, pattern, value] of targets) {

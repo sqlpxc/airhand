@@ -88,6 +88,21 @@ Also, while a controller is connected Windows doesn't turn the screen off or go 
 
 A bare `airhand.exe` doesn't run without being installed: release builds ask you to run the installer. Debug builds (`npm run tauri dev`) run the host inside the tray process, like on macOS and Linux, with `config.toml` next to the program (`client/src-tauri/target/debug/`)
 
+## Updates
+
+Released builds of Airhand check GitHub Releases ([sqlpxc/airhand](https://github.com/sqlpxc/airhand/releases)) for new versions, tell you when there is one, and download and install it with one click. The **Updates** submenu of the tray menu (on macOS, the menu bar icon's menu) and the settings at the console's top right both have these options (for Android and iOS see [Android](android.md#updates) and [iOS](ios.md#updates)):
+
+- **Channel**: **Stable** (the default) only updates to released versions; **Pre-release** also updates to versions being tested (`-rc.N`, marked Pre-release on GitHub): new features sooner, possibly unstable. Updates only go forward: switching from pre-release back to stable doesn't downgrade, you get the next stable version that's newer than yours
+- **Check automatically** (on by default): a minute after starting, then every 6 hours; **Check for updates now** works any time. It uses GitHub's API without signing in (60 requests per hour per IP). If GitHub needs a proxy, set `HTTPS_PROXY`; on Windows the system proxy settings work too
+- **When there's a new version**: "Update to vX.Y.Z (click to install)" shows at the top of the tray menu, in the tray icon's tooltip and as a dot on the console's gear. Nothing installs by itself: installing stops Airhand, which ends the remote control sessions in progress (controllers reconnect afterwards)
+- **Installing**: the download is checked against the SHA-256 GitHub records for it (or the release's `SHA256SUMS.txt`) and isn't installed if it doesn't match:
+  - Windows: the installer runs in passive mode (a progress bar, no questions) and upgrades the existing installation the same way it was installed. Installed for all users, it needs administrator rights, so User Account Control asks (you can answer it remotely too); the tray reopens afterwards
+  - macOS: the new version replaces `Airhand.app`, and Airhand reopens. The app must be somewhere you can write to (the Applications folder of an administrator account is fine), otherwise you're asked to download it yourself. The app is ad-hoc signed, so after an update macOS no longer recognizes the Screen & System Audio Recording and Accessibility permissions and asks again (same as updating by hand)
+  - Linux (deb): installed with `pkexec apt-get install` (a dialog asks for an administrator password), then Airhand reopens
+  - Copies that can't update themselves (debug builds, not installed from a package): Update opens the release page to download it yourself
+- The channel and automatic checks are saved as `update_channel` and `check_updates` in `config.toml` (shared by all accounts when installed for all users). Downloads go to the temporary folder and are deleted on a later start
+- Only released builds (built by GitHub Actions) check for updates; your own builds don't by default and have no update options, see [Building → Updates](building.md#updates)
+
 ## Configuration file
 
 Everything Airhand saves is in one `config.toml` (with comments). The menu in the console's top-left corner also shows where it is:
@@ -109,6 +124,8 @@ Everything Airhand saves is in one `config.toml` (with comments). The menu in th
 | `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock screen when remote control ends** in the tray menu. Without it the screen is locked (`true`) |
 | `prevent_sleep` | macOS: prevent automatic sleeping (see "Lock screen and sleep" under [Host](#host-default)): written when you switch **Prevent automatic sleeping** in the menu bar icon's menu. On a power adapter the Mac then doesn't sleep when idle or with the lid closed. Without it the Mac sleeps as usual (`false`) |
 | `pause_awdl` | macOS: pause AirDrop during remote control (see "Periodic stutter over Wi-Fi" under [Host](#host-default)): written when you switch **Pause AirDrop during remote control** in the menu bar icon's menu. Without it nothing is paused (`false`). Setting it to `true` by hand doesn't install the helper; turn it on in the menu |
+| `update_channel` | The [update](#updates) channel: `"stable"` or `"prerelease"`, written when you switch it in the tray menu or the console. Without it, stable |
+| `check_updates` | Check for updates automatically, written when you switch it in the tray menu or the console. Without it, `true` |
 | `[code]` | This computer's control code, and the secret that gets it back. Delete `code` and `secret` to get a new code |
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
