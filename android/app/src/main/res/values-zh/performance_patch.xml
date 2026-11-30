@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hud_target_fps">目标帧率</string>
+    <string name="hud_display_hz">平板刷新率</string>
+    <string name="preset_fast120">120 帧 · 流畅</string>
+    <string name="preset_hd120">120 帧 · 高清</string>
+    <string name="preset_native120">120 帧 · 原始分辨率</string>
+    <string name="preset_fast120_desc">短边 1080 · 最高 28 Mbps · 建议先试此档</string>
+    <string name="preset_hd120_desc">短边 1440 · 最高 48 Mbps · 兼顾清晰和流畅</string>
+    <string name="preset_native120_desc">原屏尺寸（最高 3840 × 2160）· 最高 80 Mbps · 适合高速局域网</string>
+    <string name="high_refresh_help">120 帧是目标上限，电脑屏幕和平板都需要开启高刷新率。高画质先试 H.265，解码慢时对比 H.264。打开状态浮窗，在画面持续变化时观察；静止桌面会减少发帧。</string>
+</resources>

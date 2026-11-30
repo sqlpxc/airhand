@@ -566,6 +566,8 @@ private fun MenuHandle(
 @Composable
 private fun StatsHud(session: RemoteSession) {
     val stats by session.stats.collectAsState()
+    val quality by session.quality.collectAsState()
+    val localDisplay = androidx.compose.ui.platform.LocalView.current.display
     val encoder by session.encoder.collectAsState()
     val decoder by session.decoderStats.collectAsState()
     val video by session.videoSize.collectAsState()
@@ -602,6 +604,8 @@ private fun StatsHud(session: RemoteSession) {
             HudItem(stringResource(R.string.hud_connection), link)
             HudItem(stringResource(R.string.hud_codec), codec)
             HudItem(stringResource(R.string.hud_fps), fps)
+            HudItem(stringResource(R.string.hud_target_fps), "${quality.fps} fps")
+            HudItem(stringResource(R.string.hud_display_hz), localDisplay?.let { "%.1f Hz".format(Locale.US, it.refreshRate) } ?: none)
             HudItem(stringResource(R.string.hud_resolution), resolution)
             HudItem(stringResource(R.string.hud_bitrate), bitrate)
             HudItem(stringResource(R.string.hud_decoder), hardware)
@@ -933,7 +937,7 @@ private fun Quality(session: RemoteSession) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable { session.setQuality(p.quality(q.codec)) }
+                .clickable { session.setVideoPreset(p) }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -945,6 +949,12 @@ private fun Quality(session: RemoteSession) {
             }
         }
     }
+    Text(
+        stringResource(R.string.high_refresh_help),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+    )
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
@@ -953,7 +963,7 @@ private fun Quality(session: RemoteSession) {
             val ok = c in hostCodecs && c in VideoDecoder.decodable
             FilterChip(
                 selected = q.codec == c,
-                onClick = { session.setQuality(q.copy(codec = c)) },
+                onClick = { session.setCodec(c) },
                 enabled = ok,
                 label = { Text(c.label) },
             )
@@ -1070,7 +1080,6 @@ private fun MouseTouchCategoryPage(
         desc = stringResource(R.string.local_cursor_desc),
         checked = settings.localCursor,
     ) { v -> onUpdate { it.copy(localCursor = v) } }
-
     MenuSection(stringResource(R.string.scroll_section_mouse))
     PercentSliderRow(
         label = stringResource(R.string.wheel_speed),

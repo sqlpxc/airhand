@@ -63,6 +63,7 @@ class VideoDecoder(
     private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var config: Triple<Codec, Int, Int>? = null
+    private var targetFps = 30
 
     /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
@@ -80,6 +81,22 @@ class VideoDecoder(
     /** 开关改变、声音结束：重新计算等待时间，让画面及时恢复低延迟。 */
     fun refreshTiming() {
         handler.post { feed() }
+    }
+
+    /** MediaCodec 资源调度提示。部分厂商不接受时仍可退回原有配置。 */
+    fun setTargetFps(fps: Int) {
+        handler.post {
+            val next = fps.coerceIn(1, 120)
+            if (released || next == targetFps) return@post
+            targetFps = next
+            if (codec != null) {
+                pending.forEach { it.ack() }
+                pending.clear()
+                releaseCodec()
+                needKey = true
+                askKeyframe(force = true)
+            }
+        }
     }
 
     fun setSurface(s: Surface?) {
@@ -232,7 +249,11 @@ class VideoDecoder(
             parameterSets.forEachIndexed { i, b -> setByteBuffer("csd-$i", ByteBuffer.wrap(b)) }
         }
         val format = basic()
-        val lowLatency = basic().apply {
+        fun lowLatency(withRate: Boolean) = basic().apply {
+            if (withRate) {
+                setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                setFloat(MediaFormat.KEY_OPERATING_RATE, targetFps.toFloat())
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             // 各家芯片自己的低延迟开关（不认识的键会被忽略），与 Moonlight 相同
@@ -243,7 +264,8 @@ class VideoDecoder(
             setInteger("vendor.low-latency.enable", 1)
         }
         val name = decoderInfo(p.codec)?.name
-        for (f in listOf(lowLatency, format)) {
+        val formats = listOf(lowLatency(true), lowLatency(false), format)
+        for ((attempt, f) in formats.withIndex()) {
             val mc = try {
                 // 与判断尺寸用的是同一个解码器
                 name?.let { runCatching { MediaCodec.createByCodecName(it) }.getOrNull() }
@@ -263,7 +285,7 @@ class VideoDecoder(
                 active = DecoderStats(p.codec, mc.name, runCatching { isHardware(mc.codecInfo) }.getOrDefault(false), null)
                 statsAt = 0L
                 onStats(active)
-                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height}${if (f === lowLatency) " (low latency)" else ""}")
+                Log.i(TAG, "decoder ${mc.name} started: ${p.codec.label} ${p.width}x${p.height} target=$targetFps fps${if (attempt < 2) " (low latency)" else ""}")
                 return true
             } catch (e: Exception) {
                 Log.w(TAG, "can't start ${mc.name}: $e")
