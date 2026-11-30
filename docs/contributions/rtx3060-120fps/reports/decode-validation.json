@@ -1,0 +1,98 @@
+[
+  {
+    "file": "synthetic-1920x1080-120.h264",
+    "codec_name": "h264",
+    "width": 1920,
+    "height": 1080,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-1920x1080-120.hevc",
+    "codec_name": "hevc",
+    "width": 1920,
+    "height": 1080,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-2560x1440-120.h264",
+    "codec_name": "h264",
+    "width": 2560,
+    "height": 1440,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-2560x1440-120.hevc",
+    "codec_name": "hevc",
+    "width": 2560,
+    "height": 1440,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-2880x1920-120.h264",
+    "codec_name": "h264",
+    "width": 2880,
+    "height": 1920,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-2880x1920-120.hevc",
+    "codec_name": "hevc",
+    "width": 2880,
+    "height": 1920,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-3840x2160-120.h264",
+    "codec_name": "h264",
+    "width": 3840,
+    "height": 2160,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  },
+  {
+    "file": "synthetic-3840x2160-120.hevc",
+    "codec_name": "hevc",
+    "width": 3840,
+    "height": 2160,
+    "color_range": "tv",
+    "color_space": "bt709",
+    "color_transfer": "bt709",
+    "color_primaries": "bt709",
+    "nb_read_frames": "132",
+    "strict_decode": "PASS"
+  }
+]

@@ -1,0 +1,66 @@
+{
+  "base": "27b5f4eadb6f611a8c332fb480e6d78cb8ff88dd",
+  "windows_files": [
+    {
+      "name": "client/src-tauri/Cargo.lock",
+      "sha256_normalized": "0684a5d77eb177e214b584963732d44051d449a239690a2938d3132176d805a8"
+    },
+    {
+      "name": "client/src-tauri/Cargo.toml",
+      "sha256_normalized": "fbdb988b92f3c1318fd3138940c0ad084c4c4b7e7fc94e1ee0149cf37688e3cf"
+    },
+    {
+      "name": "client/src-tauri/src/config.rs",
+      "sha256_normalized": "875ad836f353f92ab8ca1bed1e8140fe8d2b1afdedf0006fa9409d9a1f78d71e"
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/dxgi.rs",
+      "sha256_normalized": "31e09da43df9702464607b823e6043ab450eced68fe62ac6d2dc25326499b402"
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/dxgi/hybrid.rs",
+      "sha256_normalized": "a952a697f36d1d1565079ec05168fdcd4de17800e87d6ecef8f9110e099855a3"
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/mod.rs",
+      "sha256_normalized": "6cd4c6cc7d495fbd0f82be92dac97ef5b9380cc99b08f3f74d7586520e5a47df"
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/mf.rs",
+      "sha256_normalized": "43c555da8eb0aba4c2b3ccd620e46126c34741bc7282fa616ba5c17d77d23942"
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/mod.rs",
+      "sha256_normalized": "e3c5ff22b0bfd26332e86e4ced88b74cb7f344f39674f9b7c346c2c88f67fdca"
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nv12.hlsl",
+      "sha256_normalized": "2f64fca28075f5cefaa4d74aebd0cec012f04c85bfa86b775999cf414d0e92d2"
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nv12_shader.rs",
+      "sha256_normalized": "95bd47fd1b54b478a24a17ce31d05993df9cffa0c2e352a548ee29758a76d3a8"
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nvidia_diagnostic.rs",
+      "sha256_normalized": "a1fd9f634a3cfc09589e0bd25079279b6d35a82489a7ef78b3694db8664c0771"
+    },
+    {
+      "name": "client/src-tauri/src/host/pipeline.rs",
+      "sha256_normalized": "feca3789425fe74dd169f5cc97f6ccf8305dc53b5f65ee3d0ae7670b66af733f"
+    },
+    {
+      "name": "client/src-tauri/src/main.rs",
+      "sha256_normalized": "4032719a9d284e329d9fbfa486ce9d9c38ff13ec48949018b64d10432a6cbedc"
+    },
+    {
+      "name": "client/src-tauri/tauri.conf.json",
+      "sha256_normalized": "330e864e75fb20be55931b1a8084ff03d1397fad3ddc1673b1bc33ae6ca58731"
+    }
+  ],
+  "android_files": 23,
+  "clean_apply": "PASS",
+  "repeat_apply": "PASS",
+  "normalized_windows_source_match": "PASS",
+  "android_payload_hash_match": "PASS"
+}

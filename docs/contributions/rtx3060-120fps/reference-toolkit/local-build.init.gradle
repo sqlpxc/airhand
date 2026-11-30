@@ -1,0 +1,9 @@
+// Optional local build adaptation: this PC already has NDK 27.1 installed.
+// Not part of the Android input patch. Omit for upstream's default NDK 27.2.
+gradle.beforeProject { project ->
+    project.plugins.withId('com.android.application') {
+        project.androidComponents.finalizeDsl { extension ->
+            extension.ndkVersion = '27.1.12297006'
+        }
+    }
+}
