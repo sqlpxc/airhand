@@ -9,7 +9,7 @@
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
 use std::mem::ManuallyDrop;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -24,7 +24,7 @@ use windows::core::{GUID, Interface, PWSTR};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
 use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
-use crate::host::capture::{D3dSource, GpuFrame};
+use crate::host::capture::{D3dSource, GpuFrame, Rotation, create_device};
 
 fn subtype(c: Codec) -> GUID {
     match c {
@@ -100,6 +100,18 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 
 pub fn has_hardware(codec: Codec) -> bool {
     !enum_hardware(codec).is_empty()
+}
+
+/// Advertise only formats supplied by the preferred vendor. In particular an Intel
+/// AV1 encoder must not make an RTX 3060 session silently select Intel again.
+pub fn has_preferred_hardware(codec: Codec) -> bool {
+    if crate::config::settings().encoder_vendor == "nvidia" {
+        enum_hardware(codec)
+            .iter()
+            .any(|a| friendly_name(a).to_ascii_lowercase().contains("nvidia"))
+    } else {
+        has_hardware(codec)
+    }
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -201,8 +213,12 @@ impl GpuInput {
                 OutputFrameRate: rate,
                 OutputWidth: w,
                 OutputHeight: h,
-                // 缩一帧画面在显卡上不到 1 毫秒，要质量好一点的缩放（驱动支持的话）
-                Usage: D3D11_VIDEO_USAGE_OPTIMAL_QUALITY,
+                // High frame rates prioritize the driver's fast processing path.
+                Usage: if fps > 60 {
+                    D3D11_VIDEO_USAGE_OPTIMAL_SPEED
+                } else {
+                    D3D11_VIDEO_USAGE_OPTIMAL_QUALITY
+                },
             };
             let proc_enum = video_device
                 .CreateVideoProcessorEnumerator(&desc)
@@ -412,7 +428,156 @@ fn nv12_texture(device: &ID3D11Device, w: u32, h: u32) -> Result<ID3D11Texture2D
     tex.ok_or_else(|| anyhow!("the NV12 texture is null"))
 }
 
+/// Cross-adapter path: scale/convert before readback so PCIe carries NV12 at
+/// output size instead of full-resolution BGRA. Encoding remains on NVIDIA.
+struct VideoNv12Readback {
+    processor: GpuInput,
+    staging: ID3D11Texture2D,
+    context: ID3D11DeviceContext,
+    width: u32,
+    height: u32,
+}
+
+impl VideoNv12Readback {
+    fn new(frame: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..Default::default()
+        };
+        let mut staging = None;
+        unsafe {
+            frame
+                .d3d()
+                .device()
+                .CreateTexture2D(&desc, None, Some(&mut staging))
+        }?;
+        Ok(Self {
+            processor: GpuInput::new(frame, w, h, fps)?,
+            staging: staging.ok_or_else(|| anyhow!("no NV12 staging texture"))?,
+            context: frame.d3d().context().clone(),
+            width: w,
+            height: h,
+        })
+    }
+
+    fn copy(&mut self, frame: &GpuFrame) -> Result<IMFMediaBuffer> {
+        let converted = self.processor.convert(frame)?;
+        unsafe {
+            self.context.CopyResource(&self.staging, &converted);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context
+                .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let result = (|| -> Result<_> {
+                let w = self.width as usize;
+                let rows = (self.height + self.height / 2) as usize;
+                let pitch = mapped.RowPitch as usize;
+                if pitch < w || mapped.pData.is_null() {
+                    bail!("invalid NV12 mapped layout");
+                }
+                let len = w * rows;
+                let buffer = MFCreateMemoryBuffer(len as u32)?;
+                let mut destination = std::ptr::null_mut();
+                buffer.Lock(&mut destination, None, None)?;
+                for row in 0..rows {
+                    std::ptr::copy_nonoverlapping(
+                        (mapped.pData as *const u8).add(row * pitch),
+                        destination.add(row * w),
+                        w,
+                    );
+                }
+                buffer.Unlock()?;
+                buffer.SetCurrentLength(len as u32)?;
+                Ok(buffer)
+            })();
+            self.context.Unmap(&self.staging, 0);
+            result
+        }
+    }
+}
+
 // ───────────────────────────── 编码器 ─────────────────────────────
+
+enum Nv12Readback {
+    Shader {
+        shader: super::nv12_shader::Nv12Shader,
+        width: u32,
+        height: u32,
+        fps: u8,
+    },
+    Video(VideoNv12Readback),
+}
+
+impl Nv12Readback {
+    fn new(frame: &GpuFrame, width: u32, height: u32, fps: u8) -> Result<Self> {
+        match super::nv12_shader::Nv12Shader::new(frame, width, height) {
+            Ok(shader) => Ok(Self::Shader {
+                shader,
+                width,
+                height,
+                fps,
+            }),
+            Err(error) => {
+                tracing::warn!(%error, "NV12 shader unavailable; using video processor");
+                Ok(Self::Video(VideoNv12Readback::new(
+                    frame, width, height, fps,
+                )?))
+            }
+        }
+    }
+
+    fn copy(&mut self, frame: &GpuFrame) -> Result<IMFMediaBuffer> {
+        let (width, height, fps, result) = match self {
+            Self::Video(input) => return input.copy(frame),
+            Self::Shader {
+                shader,
+                width,
+                height,
+                fps,
+            } => {
+                let result = (|| -> Result<_> {
+                    let len = *width as usize * (*height + *height / 2) as usize;
+                    unsafe {
+                        let buffer = MFCreateMemoryBuffer(len as u32)?;
+                        let mut destination = std::ptr::null_mut();
+                        buffer.Lock(&mut destination, None, None)?;
+                        let converted = if destination.is_null() {
+                            Err(anyhow!("null MF buffer"))
+                        } else {
+                            shader.read(frame, std::slice::from_raw_parts_mut(destination, len))
+                        };
+                        // Always release the MF lock, including shader errors.
+                        let unlocked = buffer.Unlock();
+                        converted?;
+                        unlocked?;
+                        buffer.SetCurrentLength(len as u32)?;
+                        Ok(buffer)
+                    }
+                })();
+                (*width, *height, *fps, result)
+            }
+        };
+        match result {
+            Ok(buffer) => Ok(buffer),
+            Err(error) => {
+                tracing::warn!(%error, "NV12 shader read failed; falling back to video processor");
+                let mut fallback = VideoNv12Readback::new(frame, width, height, fps)?;
+                let buffer = fallback.copy(frame)?;
+                *self = Self::Video(fallback);
+                Ok(buffer)
+            }
+        }
+    }
+}
 
 /// 长期参考帧要几个槽位（见 `airhand_link::refs`）：一个是控制端确认收到了的，另一个轮流标最近的帧
 const LTR_SLOTS: u8 = 2;
@@ -433,6 +598,7 @@ pub struct MfEncoder {
     epoch: Instant,
     /// GPU 零拷贝（编码器关掉之后才释放，见 Drop）
     gpu: Option<GpuInput>,
+    readback: Option<Nv12Readback>,
     /// 长期参考帧的槽位数：编码器认了 `CODECAPI_AVEncVideoLTRBufferControl`、输出的样本上又带着
     /// `MFSampleExtension_LongTermReferenceFrameInfo`（说明它真的在控制）才不是 0
     ltr_slots: u8,
@@ -441,6 +607,70 @@ pub struct MfEncoder {
 }
 
 impl MfEncoder {
+    /// Prefer same-adapter NVIDIA input. Otherwise scale/convert on the capture
+    /// GPU and read back compact NV12 for NVIDIA encoding. A reusable NVIDIA
+    /// BGRA upload texture is the fallback when source-GPU processing is unavailable.
+    pub fn new_nvidia_processing(
+        codec: Codec,
+        size: (u32, u32),
+        source_size: (u32, u32),
+        fps: u8,
+        kbps: u32,
+        capture: Option<&GpuFrame>,
+    ) -> Result<(Self, Option<GpuFrame>)> {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+        ensure_init()?;
+        let (w, h) = size;
+        if let Some(g) = capture {
+            if let Ok(encoder) = Self::open_filtered(codec, w, h, fps, kbps, Some(g), true) {
+                return Ok((encoder, None));
+            }
+            let readback = (|| -> Result<_> {
+                let input = Nv12Readback::new(g, w, h, fps)?;
+                let mut encoder = Self::open_filtered(codec, w, h, fps, kbps, None, true)?;
+                encoder.readback = Some(input);
+                encoder
+                    .encode_gpu(g, true)?
+                    .ok_or_else(|| anyhow!("no NV12 readback test output"))?;
+                Ok(encoder)
+            })();
+            match readback {
+                Ok(encoder) => {
+                    tracing::info!(
+                        "NVIDIA encoding with source-GPU scaling and compact NV12 readback"
+                    );
+                    return Ok((encoder, None));
+                }
+                Err(e) => tracing::warn!("compact GPU NV12 readback unavailable: {e:#}"),
+            }
+        }
+        let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }?;
+        let mut last = anyhow!("no NVIDIA video-processing device available");
+        let mut index = 0;
+        while let Ok(adapter) = unsafe { factory.EnumAdapters1(index) } {
+            index += 1;
+            let desc = unsafe { adapter.GetDesc1() }?;
+            if desc.VendorId != 0x10de {
+                continue;
+            }
+            let opened = (|| -> Result<_> {
+                let (device, context, video) = create_device(&adapter)?;
+                if !video {
+                    bail!("NVIDIA D3D11 device has no video support");
+                }
+                let source = Arc::new(D3dSource::new(device, context)?);
+                let upload = GpuFrame::new(source, source_size.0, source_size.1, Rotation::None)?;
+                let encoder = Self::open_filtered(codec, w, h, fps, kbps, Some(&upload), true)?;
+                Ok((encoder, Some(upload)))
+            })();
+            match opened {
+                Ok(result) => return Ok(result),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
     /// `gpu`：采集的画面在 GPU 上时，先试 GPU 零拷贝（同一块显卡上的编码器），不行再用内存里的画面
     pub fn new(
         codec: Codec,
@@ -450,7 +680,49 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
+        Self::new_with_preference(
+            codec,
+            w,
+            h,
+            fps,
+            kbps,
+            gpu,
+            crate::config::settings().encoder_vendor == "nvidia",
+        )
+    }
+
+    fn new_with_preference(
+        codec: Codec,
+        w: u32,
+        h: u32,
+        fps: u8,
+        kbps: u32,
+        gpu: Option<&GpuFrame>,
+        prefer_nvidia: bool,
+    ) -> Result<Self> {
         ensure_init()?;
+        if prefer_nvidia {
+            // Try the selected vendor's memory path BEFORE another vendor's GPU path.
+            // A screen on Intel can be captured there and encoded on an external NVIDIA GPU.
+            for input in gpu.into_iter().map(Some).chain(std::iter::once(None)) {
+                match Self::open_filtered(codec, w, h, fps, kbps, input, true) {
+                    Ok(e) => {
+                        tracing::info!(encoder = %e.info.name, gpu = e.gpu.is_some(),
+                            "NVIDIA encoder selected");
+                        return Ok(e);
+                    }
+                    Err(e) => tracing::warn!(
+                        ?codec,
+                        gpu = input.is_some(),
+                        "preferred NVIDIA encoder unavailable on this input path: {e:#}"
+                    ),
+                }
+            }
+            tracing::warn!(
+                ?codec,
+                "NVIDIA encoding failed; falling back to automatic selection"
+            );
+        }
         if let Some(g) = gpu {
             match Self::open_any(codec, w, h, fps, kbps, Some(g)) {
                 Ok(e) => return Ok(e),
@@ -473,9 +745,24 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
+        Self::open_filtered(codec, w, h, fps, kbps, gpu, false)
+    }
+
+    fn open_filtered(
+        codec: Codec,
+        w: u32,
+        h: u32,
+        fps: u8,
+        kbps: u32,
+        gpu: Option<&GpuFrame>,
+        nvidia_only: bool,
+    ) -> Result<Self> {
         let mut last_err = anyhow!("no hardware encoder available");
         for activate in enum_hardware(codec) {
             let name = friendly_name(&activate);
+            if nvidia_only && !name.to_ascii_lowercase().contains("nvidia") {
+                continue;
+            }
             // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu
                 && let Ok(luid) = unsafe { activate.GetUINT64(&MFT_ENUM_ADAPTER_LUID) }
@@ -489,13 +776,21 @@ impl MfEncoder {
                 // 视频处理器不行，换哪个编码器都一样
                 Err(e) => return Err(e.context("the GPU can't scale and convert the frames")),
             };
-            match unsafe { Self::open(activate.clone(), &name, codec, w, h, fps, kbps, input, gpu) }
-            {
+            let open = || unsafe {
+                Self::open(activate.clone(), &name, codec, w, h, fps, kbps, input, gpu)
+            };
+            let opened = if nvidia_only {
+                crate::host::capture::with_high_performance_gpu(open)
+            } else {
+                open()
+            };
+            match opened {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     unsafe {
                         let _ = activate.ShutdownObject();
                     }
+                    tracing::debug!(encoder = %name, gpu = gpu.is_some(), "encoder open failed: {e:#}");
                     last_err = e.context(name);
                 }
             }
@@ -559,7 +854,15 @@ impl MfEncoder {
                 // 超长 GOP：画面静止时不编码，关键帧只在控制端请求或分辨率变化时产生
                 set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps as u32 * 600));
                 // 偏向速度（0=速度 100=质量）
-                set(&CODECAPI_AVEncCommonQualityVsSpeed, VARIANT::from(60u32));
+                let quality_vs_speed = if fps > 60 && name.contains("NVIDIA") {
+                    0u32
+                } else {
+                    60u32
+                };
+                set(
+                    &CODECAPI_AVEncCommonQualityVsSpeed,
+                    VARIANT::from(quality_vs_speed),
+                );
                 // 长期参考帧（丢了帧时从控制端确认收到的那一帧接着编，不用编关键帧，见 airhand_link::refs）：
                 // 静态属性，要在设置媒体类型之前。低 16 位是槽位数，高 16 位是信任模式（1：一直可用，直到用
                 // CODECAPI_AVEncVideoUseLTRFrame 说明只用哪些）。编码器真的支持与否看输出（见下面的冒烟测试）。
@@ -589,6 +892,10 @@ impl MfEncoder {
             out.SetUINT64(&MF_MT_FRAME_RATE, pack(fps as u32, 1))?;
             out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+            out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            out.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            out.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
             match codec {
                 Codec::H264 => {
                     out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?
@@ -610,6 +917,10 @@ impl MfEncoder {
             inp.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
             inp.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             inp.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
+            inp.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            inp.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
+            inp.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            inp.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
             transform
                 .SetInputType(0, &inp, 0)
                 .context("SetInputType(NV12)")?;
@@ -653,6 +964,7 @@ impl MfEncoder {
                 fps,
                 epoch: Instant::now(),
                 gpu,
+                readback: None,
                 ltr_slots,
                 next_ltr: LtrControl::default(),
             };
@@ -988,7 +1300,7 @@ impl VideoEncoder for MfEncoder {
     }
 
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
-        if self.gpu.is_some() {
+        if self.takes_gpu() {
             bail!("this encoder takes textures on the GPU");
         }
         let sample = self.make_input(bgra)?;
@@ -996,10 +1308,27 @@ impl VideoEncoder for MfEncoder {
     }
 
     fn takes_gpu(&self) -> bool {
+        self.gpu.is_some() || self.readback.is_some()
+    }
+
+    fn gpu_zero_copy(&self) -> bool {
         self.gpu.is_some()
     }
 
+    fn gpu_nv12_readback(&self) -> bool {
+        self.readback.is_some()
+    }
+
+    fn gpu_shader_readback(&self) -> bool {
+        matches!(self.readback, Some(Nv12Readback::Shader { .. }))
+    }
+
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
+        if let Some(input) = &mut self.readback {
+            let buffer = input.copy(frame)?;
+            let sample = self.sample(&buffer)?;
+            return self.submit(sample, force_key);
+        }
         let input = self
             .gpu
             .as_mut()
@@ -1035,6 +1364,284 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
+
+    #[test]
+    #[ignore = "requires Intel capture GPU and NVIDIA encoder; local timing only"]
+    fn profile_cross_adapter_120() {
+        ensure_init().unwrap();
+        let (_, source) = sources()
+            .into_iter()
+            .find(|(n, _)| n.contains("Intel"))
+            .unwrap();
+        let frame = two_colors(&source, 2880, 1920, Rotation::None);
+        for codec in [Codec::H264, Codec::H265] {
+            let mut input = Nv12Readback::new(&frame, 1620, 1080, 120).unwrap();
+            let mut encoder =
+                MfEncoder::new_with_preference(codec, 1620, 1080, 120, 28000, None, true).unwrap();
+            let mut copy_ms = 0.;
+            let mut submit_ms = 0.;
+            for i in 0..44 {
+                let started = Instant::now();
+                let buf = input.copy(&frame).unwrap();
+                let copied = started.elapsed().as_secs_f64() * 1000.;
+                let started = Instant::now();
+                let sample = encoder.sample(&buf).unwrap();
+                assert!(encoder.submit(sample, i == 0).unwrap().is_some());
+                if i >= 4 {
+                    copy_ms += copied;
+                    submit_ms += started.elapsed().as_secs_f64() * 1000.;
+                }
+            }
+            println!(
+                "{codec:?} isolated Intel NV12 copy={:.3}ms, NVIDIA MFT={:.3}ms",
+                copy_ms / 40.,
+                submit_ms / 40.
+            );
+        }
+        for (width, height, polling) in [
+            (1620, 1080, false),
+            (1620, 1080, true),
+            (1080, 720, false),
+            (720, 480, false),
+        ] {
+            let mut input = VideoNv12Readback::new(&frame, width, height, 120).unwrap();
+            let mut converted_ms = 0.;
+            let mut mapped_ms = 0.;
+            for i in 0..44 {
+                let started = Instant::now();
+                let tex = input.processor.convert(&frame).unwrap();
+                unsafe {
+                    input.context.CopyResource(&input.staging, &tex);
+                }
+                let converted = started.elapsed().as_secs_f64() * 1000.;
+                let started = Instant::now();
+                unsafe {
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    if polling {
+                        input.context.Flush();
+                        while input
+                            .context
+                            .Map(
+                                &input.staging,
+                                0,
+                                D3D11_MAP_READ,
+                                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                                Some(&mut mapped),
+                            )
+                            .is_err()
+                        {
+                            assert!(started.elapsed() < Duration::from_secs(2));
+                            std::thread::yield_now();
+                        }
+                    } else {
+                        input
+                            .context
+                            .Map(&input.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                            .unwrap();
+                    }
+                    input.context.Unmap(&input.staging, 0);
+                }
+                if i >= 4 {
+                    converted_ms += converted;
+                    mapped_ms += started.elapsed().as_secs_f64() * 1000.;
+                }
+            }
+            println!(
+                "{width}x{height}, polling={polling}: convert/queue={:.3}ms, Map={:.3}ms",
+                converted_ms / 40.,
+                mapped_ms / 40.
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Intel capture GPU, NVIDIA encoder and ffmpeg"]
+    fn compact_nv12_readback_encodes_at_120() {
+        ensure_init().unwrap();
+        let (_, source) = sources()
+            .into_iter()
+            .find(|(name, _)| name.contains("Intel"))
+            .expect("Intel video processor required");
+        // Width 638 exercises a mapped pitch larger than the packed row width.
+        let frame = two_colors(&source, 1280, 720, Rotation::None);
+        let mut input = Nv12Readback::new(&frame, 638, 358, 120).unwrap();
+        assert!(matches!(input, Nv12Readback::Shader { .. }));
+        let buffer = input.copy(&frame).unwrap();
+        unsafe {
+            let mut ptr = std::ptr::null_mut();
+            buffer.Lock(&mut ptr, None, None).unwrap();
+            let len = buffer.GetCurrentLength().unwrap() as usize;
+            assert_eq!(len, 638 * (358 + 179));
+            let bytes = std::slice::from_raw_parts(ptr, len);
+            for (x, expected) in [(100usize, [63u8, 102, 240]), (500, [32, 240, 118])] {
+                let y = bytes[100 * 638 + x];
+                let uv = 638 * 358 + 50 * 638 + (x / 2) * 2;
+                for (actual, want) in [y, bytes[uv], bytes[uv + 1]].into_iter().zip(expected) {
+                    assert!(
+                        actual.abs_diff(want) <= 3,
+                        "NV12 plane mismatch: {actual} vs {want}"
+                    );
+                }
+            }
+            buffer.Unlock().unwrap();
+        }
+        for codec in [Codec::H264, Codec::H265] {
+            let (mut encoder, upload) = MfEncoder::new_nvidia_processing(
+                codec,
+                (638, 358),
+                (1280, 720),
+                120,
+                8000,
+                Some(&frame),
+            )
+            .unwrap();
+            assert!(upload.is_none());
+            assert!(encoder.readback.is_some(), "expected compact NV12 path");
+            assert!(encoder.gpu_shader_readback());
+            assert!(!encoder.gpu_zero_copy());
+            assert!(encoder.info.name.contains("NVIDIA"));
+            let mut stream = Vec::new();
+            for i in 0..8 {
+                // Keep the same capture texture while alternating red and blue.
+                let color = if i % 2 == 0 {
+                    [0u8, 0, 255, 255]
+                } else {
+                    [255u8, 0, 0, 255]
+                };
+                let pixels = color.repeat(1280 * 720);
+                unsafe {
+                    source.context().UpdateSubresource(
+                        frame.texture(),
+                        0,
+                        None,
+                        pixels.as_ptr().cast(),
+                        1280 * 4,
+                        0,
+                    );
+                }
+                if i == 4 {
+                    encoder.set_bitrate(12000);
+                }
+                let encoded = encoder
+                    .encode_gpu(&frame, i == 0)
+                    .unwrap()
+                    .expect("no output");
+                stream.extend_from_slice(&encoded.data);
+            }
+            let decoded = ffmpeg_md5(codec, &stream, "nvidia-nv12-120").unwrap();
+            assert_eq!(decoded.len(), 8);
+            for i in 1..8 {
+                assert_ne!(decoded[i - 1], decoded[i], "stale shader frame");
+            }
+            println!(
+                "{codec:?}: Intel scale/NV12 -> NVIDIA, 8 frames decoded; padded NV12 planes verified"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires D3D11 hardware; validates shader rotation, crop, chroma and buffer guards"]
+    fn nv12_shader_rotates_crops_and_scales() {
+        let adapters = sources();
+        assert!(!adapters.is_empty());
+        for (name, source) in adapters {
+            for (rotation, width, height) in [
+                (Rotation::None, 128, 64),
+                (Rotation::R90, 64, 128),
+                (Rotation::R180, 128, 64),
+                (Rotation::R270, 64, 128),
+                // Odd source: crop one row/column without rescaling.
+                (Rotation::None, 256, 128),
+                (Rotation::R90, 128, 256),
+                (Rotation::R180, 256, 128),
+                (Rotation::R270, 128, 256),
+            ] {
+                let frame = two_colors(&source, 257, 129, rotation);
+                let mut shader =
+                    super::super::nv12_shader::Nv12Shader::new(&frame, width, height).unwrap();
+                assert!(shader.read(&frame, &mut [0; 8]).is_err());
+                let mut bytes = vec![0u8; (width * (height + height / 2)) as usize];
+                shader.read(&frame, &mut bytes).unwrap();
+                let at = |x: u32, y: u32| {
+                    let uv = (width * height + y / 2 * width + x / 2 * 2) as usize;
+                    [bytes[(y * width + x) as usize], bytes[uv], bytes[uv + 1]]
+                };
+                let (red, blue) = match rotation {
+                    Rotation::None => ((width / 4, height / 2), (width * 3 / 4, height / 2)),
+                    Rotation::R90 => ((width / 2, height / 4), (width / 2, height * 3 / 4)),
+                    Rotation::R180 => ((width * 3 / 4, height / 2), (width / 4, height / 2)),
+                    Rotation::R270 => ((width / 2, height * 3 / 4), (width / 2, height / 4)),
+                };
+                for (position, expected) in [(red, [63u8, 102, 240]), (blue, [32, 240, 118])] {
+                    let actual = at(position.0, position.1);
+                    assert!(
+                        actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 3),
+                        "{name} {rotation:?} {width}x{height}: {actual:?} != {expected:?}"
+                    );
+                }
+                let other = two_colors(&source, 257, 129, rotation);
+                // Every new GpuFrame has a distinct source generation.
+                if other.source() != frame.source() {
+                    assert!(shader.read(&other, &mut bytes).is_err());
+                }
+            }
+        }
+    }
+
+    /// Run explicitly on a Windows machine with an NVIDIA encoder. Verifies that an
+    /// Intel capture surface cannot cause the preference to return an Intel encoder.
+    #[test]
+    #[ignore = "requires NVIDIA hardware and Media Foundation drivers"]
+    fn nvidia_preference_survives_foreign_capture_adapter() {
+        let _ = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::INFO)
+            .try_init();
+        crate::host::capture::ignore_gpu_preference();
+        let mut seen = std::collections::HashSet::new();
+        let sources: Vec<_> = sources()
+            .into_iter()
+            .filter(|(n, _)| seen.insert(n.clone()))
+            .collect();
+        assert!(!sources.is_empty(), "no hardware capture device");
+        for codec in [Codec::H264, Codec::H265] {
+            let memory =
+                MfEncoder::new_with_preference(codec, 1280, 720, 60, 8000, None, true).unwrap();
+            assert!(memory.info.name.contains("NVIDIA"), "{}", memory.info.name);
+            drop(memory);
+            for (name, source) in &sources {
+                let frame = two_colors(source, 1280, 720, Rotation::None);
+                let mut encoder =
+                    MfEncoder::new_with_preference(codec, 1280, 720, 60, 8000, Some(&frame), true)
+                        .unwrap();
+                assert!(
+                    encoder.info.name.contains("NVIDIA"),
+                    "{name}: {}",
+                    encoder.info.name
+                );
+                let pixels = vec![120; 1280 * 720 * 4];
+                let mut stream = Vec::new();
+                for i in 0..6 {
+                    let encoded = if encoder.takes_gpu() {
+                        encoder.encode_gpu(&frame, i == 0)
+                    } else {
+                        encoder.encode(&pixels, i == 0)
+                    }
+                    .unwrap()
+                    .expect("no encoded output");
+                    assert!(!encoded.data.is_empty());
+                    stream.extend_from_slice(&encoded.data);
+                }
+                let decoded = ffmpeg_md5(codec, &stream, "nvidia-cross-adapter")
+                    .expect("ffmpeg is required for validation");
+                assert_eq!(decoded.len(), 6, "{name} {codec:?}");
+                println!(
+                    "{name} -> {} {codec:?}: GPU input={}, 6 frames encoded and decoded",
+                    encoder.info.name,
+                    encoder.takes_gpu()
+                );
+            }
+        }
+    }
 
     /// 每块显卡（不含软件渲染）上带视频支持的设备。没有显卡的机器上为空
     fn sources() -> Vec<(String, Arc<D3dSource>)> {
@@ -1261,9 +1868,11 @@ mod tests {
         let out = std::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error"])
             .args(strict)
-            .args(["-f", format, "-i"])
+            // Raw elementary streams do not provide reliable container timing.
+            // Preserve every decoded frame; MD5 comparisons concern pixels only.
+            .args(["-r", "120", "-f", format, "-i"])
             .arg(&path)
-            .args(["-f", "framemd5", "-"])
+            .args(["-fps_mode", "passthrough", "-f", "framemd5", "-"])
             .output();
         let _ = std::fs::remove_file(&path);
         let out = out.ok()?;

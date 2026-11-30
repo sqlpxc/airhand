@@ -103,6 +103,8 @@ pub struct Settings {
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）
     pub server_fp: String,
+    /// Windows hardware encoder preference: auto (capture GPU first) or nvidia.
+    pub encoder_vendor: String,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
     /// 界面语言（`language`）：托盘菜单、控制台里选过的。`None`：没选过，跟随系统语言
@@ -135,6 +137,9 @@ impl Default for Settings {
         Self {
             server: DEFAULT_SERVER.to_string(),
             server_fp: DEFAULT_SERVER_FP.to_string(),
+            encoder_vendor: option_env!("AIRHAND_ENCODER_VENDOR")
+                .unwrap_or("auto")
+                .to_string(),
             autostart: true,
             language: None,
             privacy_mode: true,
@@ -246,6 +251,13 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
+    }
+    if let Some(v) = doc.get("encoder_vendor").and_then(|v| v.as_str()) {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "auto" => s.encoder_vendor = "auto".into(),
+            "nvidia" => s.encoder_vendor = "nvidia".into(),
+            _ => warn!("config.toml: unknown encoder_vendor {v:?}, keeping the build default"),
+        }
     }
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
@@ -526,6 +538,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let Some(old) = before.and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return Ok(doc);
     };
+    if let Some(item) = old.get("encoder_vendor").filter(|i| i.as_str().is_some()) {
+        doc["encoder_vendor"] = item.clone();
+    }
     // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
         && (doc.contains_key("autostart") || cfg!(target_os = "macos"))
@@ -1364,6 +1379,25 @@ pub(crate) mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encoder_vendor_is_explicit_and_preserved() {
+        assert_eq!(
+            parse("encoder_vendor = 'NVIDIA'").unwrap().encoder_vendor,
+            "nvidia"
+        );
+        assert_eq!(
+            parse("encoder_vendor = 'auto'").unwrap().encoder_vendor,
+            "auto"
+        );
+        assert_eq!(
+            parse("encoder_vendor = 'typo'").unwrap().encoder_vendor,
+            Settings::default().encoder_vendor
+        );
+        let text = "encoder_vendor = 'nvidia'\n# user setting\n";
+        let regenerated = regenerate(Some(text)).unwrap().to_string();
+        assert_eq!(parse(&regenerated).unwrap().encoder_vendor, "nvidia");
+    }
 
     /// 第一次连上服务器时记下的指纹：跟着服务器地址走，再记只改值，文件被删掉重新生成时接着用
     #[test]

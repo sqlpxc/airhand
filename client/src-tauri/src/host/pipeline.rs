@@ -468,10 +468,11 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             }
             Err(err) => {
                 warn!(
-                    gpu = e.uses_gpu(),
+                    gpu_processing = e.uses_gpu_processing(),
+                    zero_copy = e.uses_gpu(),
                     "encoding failed, recreating the encoder: {err:#}"
                 );
-                if e.uses_gpu() {
+                if e.uses_gpu_processing() {
                     gpu_failures += 1;
                 } else if e.info().hardware {
                     hw_failures += 1;
