@@ -6,7 +6,7 @@
 //     像是推着画面走；窗口贴着屏幕边（最大化、全屏）时指针也有地方继续推；
 //   - 持续移动（网页版不能移动系统指针；桌面版移不了时，例如 Linux 的 Wayland，第一次失败后一直这样；
 //     触摸屏、手写笔的位置推不回去）：越靠外越快，停在边上不动也一直移；
-// * bar 滚动条：只用滚动条，不跟随指针。
+// * bar 滚动条：只用滚动条，不跟随指针。滚轮停在横向滚动条上时左右滚（浏览器默认是上下滚）。
 // 自动滚动、边缘滚动时不显示滚动条：位置由指针决定，拖滚动条会和它打架（styles.css 的 .canvas-host.auto-scroll）。
 // 指针锁定、发相对移动时，本机指针在哪里没有意义，不跟随。
 // 只跟着移动走，按下时不移：点下去的就是看到的地方（触摸屏点一下之前没有移动，按下时移了就点到别处了）。
@@ -20,8 +20,6 @@ export const SCROLL_STYLES: ScrollStyle[] = ["auto", "bar", "edge"];
 export const EDGE_PX = 64;
 /** 边缘模式的速度：每秒移动「进到边缘里的深度 × 这个值」CSS 像素（RustDesk：每帧 0.1 × 深度，按 60 帧算） */
 const EDGE_SPEED = 6;
-/** 系统使用覆盖式滚动条时，clientWidth/Height 不会扣掉滚动条；和 styles.css 里的宽度一致 */
-const SCROLLBAR_PX = 10;
 
 /** 自动滚动：指针在显示区域（长 `view`）的 `p` 处时，长 `content` 的画面滚到哪里 */
 export function followScroll(p: number, view: number, content: number): number {
@@ -82,7 +80,7 @@ export class ViewScroll {
     // 捕获阶段：先移好画面，画面上的 RemoteInput 再按移动之后的位置算指针在画面的哪里，不用再发一次。
     // 只跟着移动走，按下时不移（见文件开头）
     host.addEventListener("pointermove", (e) => this.onMove(e), opts);
-    // 滚轮停在本地滚动条上时先于远程画面的输入处理：纵向滚动条上下滚，横向滚动条左右滚。
+    // 滚轮停在横向滚动条上时左右滚（见 onWheel）
     host.addEventListener("wheel", (e) => this.onWheel(e), { ...opts, passive: false });
     // 捕获阶段也会收到里面的元素的 pointerleave（按下时 RemoteInput 捕获指针、多屏时从一块画面移到另一块……），
     // 只算离开了 host 的
@@ -96,30 +94,24 @@ export class ViewScroll {
     this.host = null;
   }
 
+  /**
+   * 滚轮停在横向滚动条上：左右滚（浏览器默认还是上下滚）。纵向滚动条上浏览器自己会上下滚，不用管。
+   * 滚动条是 host 自己的，事件的 target 是 host；画面上的（指针锁定时也是）target 是画面，照常发给对方。
+   * 不显示滚动条时（适应窗口、自动滚动、边缘滚动）clientHeight 就是整个高度，下面没有滚动条那一条
+   */
   private onWheel(e: WheelEvent) {
     const host = this.host;
-    if (!host?.classList.contains("native") || host.classList.contains("auto-scroll")) return;
-    const hasX = host.scrollWidth > host.clientWidth;
-    const hasY = host.scrollHeight > host.clientHeight;
-    if (!hasX && !hasY) return;
+    // Ctrl + 滚轮（触控板双指缩放也是）留给浏览器
+    if (!host || e.target !== host || e.ctrlKey || host.scrollWidth <= host.clientWidth) return;
     const r = host.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    if (x < 0 || y < 0 || x >= r.width || y >= r.height) return;
-    const barX = Math.max(r.height - host.clientHeight, SCROLLBAR_PX);
-    const barY = Math.max(r.width - host.clientWidth, SCROLLBAR_PX);
-    const horizontal = hasX && y >= r.height - barX;
-    const vertical = hasY && x >= r.width - barY;
-    // 两条滚动条交汇的角落不是任何一条的轨道。
-    if (horizontal === vertical) return;
-    // 普通滚轮用 deltaY；触控板同时带两个方向时取用户实际移动较多的方向。
+    // x 到了 clientWidth：右下角两条滚动条交汇的地方，不算
+    if (e.clientY - r.top < host.clientHeight || e.clientX - r.left >= host.clientWidth) return;
+    // 普通滚轮只有 deltaY；触控板两个方向都有时取动得多的那个
     const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
     if (!delta) return;
-    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? horizontal ? host.clientWidth : host.clientHeight : 1;
-    if (horizontal) host.scrollLeft += delta * unit;
-    else host.scrollTop += delta * unit;
+    const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? host.clientWidth : 1;
     e.preventDefault();
-    e.stopPropagation();
+    this.scrollTo(host.scrollLeft + delta * unit, host.scrollTop);
   }
 
   private onMove(e: PointerEvent) {
