@@ -181,7 +181,7 @@ See [Security](docs/security.md) for details.
 | `android/` | Android app (Kotlin + Jetpack Compose) and its JNI wrapper of the phone core |
 | `ios/` | iOS / iPadOS app (SwiftUI + UIKit), screen broadcast extension and the C ABI wrapper of the phone core |
 
-How to run the tests, the debugging tools and the project conventions (protocol versions, UI strings…) are in [Development](docs/development.md).
+How to run the tests, the debugging tools and the project conventions (PR titles, protocol versions, UI strings…) are in [Development](docs/development.md).
 
 ## License
 

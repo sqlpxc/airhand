@@ -181,7 +181,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 | `android/` | Android 应用（Kotlin + Jetpack Compose），手机核心的 JNI 包装 |
 | `ios/` | iOS / iPadOS 应用（SwiftUI + UIKit）、屏幕广播扩展，手机核心的 C 接口包装 |
 
-怎么跑测试、调试工具和项目约定（协议版本、界面文案等）见[开发](docs/development.zh-CN.md)。
+怎么跑测试、调试工具和项目约定（PR 标题、协议版本、界面文案等）见[开发](docs/development.zh-CN.md)。
 
 ## 许可证
 

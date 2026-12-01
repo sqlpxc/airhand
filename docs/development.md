@@ -141,6 +141,38 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 
 ## Conventions
 
+### PR titles
+
+PRs are squash-merged and the PR title becomes the commit title on main and the line in the release notes. Titles follow [Conventional Commits](https://www.conventionalcommits.org/), which `.github/workflows/pr-title.yml` checks, and are written in English where possible.
+
+```text
+type(scope): subject
+
+fix(macos): keep the picture sharp after closing the lid
+feat(android): copy crash logs from settings
+feat(android,ios): add a privacy mode switch
+feat(proto)!: bump SIGNAL_VERSION to 11
+ci: build all platforms when a tag is pushed
+```
+
+- **Type**: `feat` (new feature), `fix` (bug fix), `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert`
+- **Scope** (optional, several separated by commas):
+
+  | Scope | Area |
+  |---|---|
+  | `windows`, `macos`, `linux` | Desktop code specific to that OS (host or controller) |
+  | `android`, `ios` | The Android / iOS app |
+  | `client` | The desktop client in general (`client/`): UI, console, cross-platform host and controller code |
+  | `web` | Web console service (`web/`) |
+  | `server` | Relay server (`server/`) |
+  | `proto`, `link`, `mobile` | `crates/airhand-proto`, `crates/airhand-link`, `crates/airhand-mobile` |
+  | `clipboard`, `privacy`, `audio`, `video`, `input`, `update` | Features across platforms: clipboard and file copying, privacy mode, sound and microphone, capture / encoding / display, keyboard / mouse / touch, auto-update |
+  | `deps` | Dependency updates |
+
+- **Subject**: what changes for the user, not how; imperative, lowercase unless it starts with a name (`fix(windows): HDR capture …`), no trailing period
+- **Breaking changes** (e.g. a protocol version bump, which older builds can't talk to) add `!` before the colon
+- When merging someone else's PR, the title can be fixed before clicking *Squash and merge*; editing it re-runs the check
+
 ### Protocol versions
 
 There are two version numbers (`crates/airhand-proto/src/lib.rs`). Each must match exactly; there are no version ranges or protocol capability bits:
