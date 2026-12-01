@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hud_target_fps">Target</string>
+    <string name="hud_display_hz">Tablet display</string>
+    <string name="preset_fast120">120 fps · Smooth</string>
+    <string name="preset_hd120">120 fps · High definition</string>
+    <string name="preset_native120">120 fps · Native resolution</string>
+    <string name="preset_fast120_desc">1080 short edge · up to 28 Mbps · start here</string>
+    <string name="preset_hd120_desc">1440 short edge · up to 48 Mbps · clarity and motion</string>
+    <string name="preset_native120_desc">Source resolution (up to 3840 × 2160) · up to 80 Mbps · fast LAN</string>
+    <string name="high_refresh_help">120 fps is a target. The computer display and tablet must both support high refresh rates. Try H.265 for detail; compare H.264 if decoding is slow. Enable statistics and test while the desktop is moving; a static desktop sends fewer frames.</string>
+</resources>

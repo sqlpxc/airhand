@@ -21,11 +21,30 @@
 //! * 要在本进程第一次用 DXGI 之前换掉（被控端一启动就换，见 [`ignore_gpu_preference`] 的调用处）；
 //! * 只改本进程里的这一份代码（系统 DLL 的代码页写时复制），别的进程不受影响；
 //! * 本进程不再听用户的显卡偏好：被控端只用 DXGI 采集和编码，本来就该用接着显示器的那块显卡；
+//!   NVIDIA 补丁在初始化首选编码器时，通过线程局部状态短暂回答高性能；采集线程仍回答没有偏好；
 //! * 这是没有公开的系统接口，以后的 Windows 可能改掉。函数不在、开头不是预期的系统调用代码（别的软件已经改过、
 //!   不是 x64）时什么也不做，和以前一样。
 
 use anyhow::{Context, Result, bail};
 use tracing::{info, warn};
+
+thread_local! {
+    // Capture keeps physical output ownership. NVIDIA MFT initialization needs the
+    // high-performance answer on its own calling thread, or ActivateObject can fail.
+    static THREAD_PREFERENCE: std::cell::Cell<i32> = const { std::cell::Cell::new(UNSPECIFIED) };
+}
+
+pub(crate) fn with_high_performance_gpu<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(i32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            THREAD_PREFERENCE.with(|p| p.set(self.0));
+        }
+    }
+    // D3DKMT_GPU_PREFERENCE_STATE_HIGH_PERFORMANCE from d3dkmthk.h.
+    let _restore = Restore(THREAD_PREFERENCE.with(|p| p.replace(1)));
+    f()
+}
 
 /// `D3DKMT_GPU_PREFERENCE_STATE_UNSPECIFIED`（d3dkmthk.h 的 `D3DKMT_GPU_PREFERENCE_QUERY_STATE`）
 const UNSPECIFIED: i32 = 3;
@@ -33,13 +52,17 @@ const UNSPECIFIED: i32 = 3;
 const STATUS_SUCCESS: i32 = 0;
 const STATUS_INVALID_PARAMETER: i32 = 0xC000_000D_u32 as i32;
 
-/// 替换 `NtGdiDdDDIGetCachedHybridQueryValue(D3DKMT_GPU_PREFERENCE_QUERY_STATE*)`：总是"没有偏好"。
+/// 替换 `NtGdiDdDDIGetCachedHybridQueryValue(D3DKMT_GPU_PREFERENCE_QUERY_STATE*)`：默认"没有偏好"，
+/// 首选 NVIDIA 编码器初始化期间仅在调用线程里回答高性能。
 /// 参数为空时和真的系统调用一样返回 `STATUS_INVALID_PARAMETER`
 unsafe extern "system" fn no_preference(state: *mut i32) -> i32 {
     if state.is_null() {
         return STATUS_INVALID_PARAMETER;
     }
-    unsafe { state.write(UNSPECIFIED) };
+    let preference = THREAD_PREFERENCE
+        .try_with(|p| p.get())
+        .unwrap_or(UNSPECIFIED);
+    unsafe { state.write(preference) };
     STATUS_SUCCESS
 }
 
@@ -109,6 +132,28 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput1};
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows::core::{Interface, s, w};
+
+    #[test]
+    fn encoder_preference_is_scoped_to_its_thread() {
+        let current = || {
+            let mut state = 0;
+            assert_eq!(unsafe { super::no_preference(&mut state) }, 0);
+            state
+        };
+        assert_eq!(current(), super::UNSPECIFIED);
+        super::with_high_performance_gpu(|| {
+            assert_eq!(current(), 1);
+            assert_eq!(
+                std::thread::spawn(current).join().unwrap(),
+                super::UNSPECIFIED
+            );
+            super::with_high_performance_gpu(|| assert_eq!(current(), 1));
+            assert_eq!(current(), 1);
+        });
+        assert_eq!(current(), super::UNSPECIFIED);
+        let _ = std::panic::catch_unwind(|| super::with_high_performance_gpu(|| panic!("test")));
+        assert_eq!(current(), super::UNSPECIFIED);
+    }
 
     /// 换掉之后，直接调用和经 gdi32 的 `D3DKMTGetCachedHybridQueryValue`（转到同一段代码）都回答"没有偏好"
     #[test]

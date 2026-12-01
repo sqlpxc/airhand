@@ -16,6 +16,14 @@
 
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+mod nv12_shader;
+#[cfg(windows)]
+mod nvidia_diagnostic;
+#[cfg(windows)]
+pub use nvidia_diagnostic::nvidia_performance_test;
+#[cfg(windows)]
+pub use nvidia_diagnostic::nvidia_self_test;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -140,6 +148,15 @@ pub trait VideoEncoder {
     fn takes_gpu(&self) -> bool {
         false
     }
+    fn gpu_zero_copy(&self) -> bool {
+        self.takes_gpu()
+    }
+    fn gpu_nv12_readback(&self) -> bool {
+        false
+    }
+    fn gpu_shader_readback(&self) -> bool {
+        false
+    }
     /// 编码 GPU 上的一帧：尺寸是采集的尺寸，编码器自己在 GPU 上缩放、转换颜色
     fn encode_gpu(&mut self, _frame: &GpuFrame, _force_key: bool) -> Result<Option<EncodedFrame>> {
         bail!("this encoder only takes frames in memory")
@@ -223,7 +240,7 @@ pub fn windows_to_go() -> bool {
 
 #[cfg(windows)]
 fn has_hardware(codec: Codec) -> bool {
-    mf::has_hardware(codec)
+    mf::has_preferred_hardware(codec)
 }
 
 #[cfg(target_os = "macos")]
@@ -267,8 +284,12 @@ pub struct Encoder {
     /// 创建时画面来自哪一路 GPU 采集（[`GpuFrame::source`]）。采集重新打开了就重建：
     /// GPU 零拷贝的编码器只能处理创建时那个设备上的画面，内存里的编码器也趁这个机会试试 GPU 零拷贝
     source: Option<u64>,
-    /// 直接编码 GPU 上的画面（GPU 零拷贝）
+    /// 接收采集 GPU 的纹理（包括缩放后读回 NV12 的跨显卡路径）。
     gpu: bool,
+    /// Foreign-adapter BGRA upload; NVIDIA performs scaling and NV12 conversion.
+    /// Kept separate from capture-GPU texture input.
+    #[cfg(windows)]
+    upload: Option<GpuFrame>,
 }
 
 impl Encoder {
@@ -290,6 +311,8 @@ impl Encoder {
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
         #[allow(unused_mut)]
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
+        #[cfg(windows)]
+        let mut upload = None;
 
         #[cfg(any(windows, target_os = "macos"))]
         if allow_hw {
@@ -300,6 +323,27 @@ impl Encoder {
             for codec in order {
                 if codec != Codec::H264 && !available_codecs().contains(&codec) {
                     continue;
+                }
+                #[cfg(windows)]
+                if allow_gpu && s.fps > 60 && crate::config::settings().encoder_vendor == "nvidia" {
+                    match mf::MfEncoder::new_nvidia_processing(
+                        codec,
+                        (w, h),
+                        (src_w, src_h),
+                        s.fps,
+                        kbps,
+                        gpu,
+                    ) {
+                        Ok((e, texture)) => {
+                            upload = texture;
+                            inner = Some(Box::new(e));
+                            break;
+                        }
+                        Err(e) => warn!(
+                            ?codec,
+                            "NVIDIA video processing unavailable; trying existing paths: {e:#}"
+                        ),
+                    }
                 }
                 match hardware_encoder(codec, (w, h), s.fps, kbps, gpu) {
                     Ok(e) => {
@@ -319,10 +363,17 @@ impl Encoder {
                 Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
             }
         };
-        let gpu = gpu.is_some() && inner.takes_gpu();
+        #[cfg(windows)]
+        let zero_copy = upload.is_none();
+        #[cfg(not(windows))]
+        let zero_copy = true;
+        let gpu = gpu.is_some() && inner.takes_gpu() && zero_copy;
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
-        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
+        info!(encoder = %i.name, hw = i.hardware, gpu_input = gpu,
+            zero_copy = gpu && inner.gpu_zero_copy(),
+            nv12_readback = inner.gpu_nv12_readback(),
+            codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),
@@ -334,6 +385,8 @@ impl Encoder {
             codec: s.codec,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
+            #[cfg(windows)]
+            upload,
         })
     }
 
@@ -353,7 +406,32 @@ impl Encoder {
 
     /// 画面不离开显卡（GPU 零拷贝）
     pub fn uses_gpu(&self) -> bool {
+        self.gpu && self.inner.gpu_zero_copy()
+    }
+
+    #[cfg(windows)]
+    pub fn uses_gpu_nv12_readback(&self) -> bool {
+        self.inner.gpu_nv12_readback()
+    }
+
+    #[cfg(windows)]
+    pub fn uses_gpu_shader_readback(&self) -> bool {
+        self.inner.gpu_shader_readback()
+    }
+
+    /// Includes upload-based processing, so GPU errors can disable that path
+    /// without prematurely disabling hardware encoding altogether.
+    pub fn uses_gpu_processing(&self) -> bool {
+        #[cfg(windows)]
+        if self.upload.is_some() {
+            return true;
+        }
         self.gpu
+    }
+
+    #[cfg(windows)]
+    pub fn uses_gpu_upload(&self) -> bool {
+        self.upload.is_some()
     }
 
     pub fn set_bitrate(&mut self, kbps: u32) {
@@ -371,6 +449,25 @@ impl Encoder {
     }
 
     pub fn encode(&mut self, frame: &Frame, force_key: bool) -> Result<Option<EncodedFrame>> {
+        #[cfg(windows)]
+        if let Some(upload) = &self.upload {
+            anyhow::ensure!(
+                (frame.width, frame.height) == (self.src_w, self.src_h),
+                "the upload input dimensions changed"
+            );
+            let pixels = frame.pixels()?;
+            unsafe {
+                upload.d3d().context().UpdateSubresource(
+                    upload.texture(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    self.src_w * 4,
+                    0,
+                );
+            }
+            return self.inner.encode_gpu(upload, force_key);
+        }
         if self.gpu
             && let Some(g) = &frame.gpu
         {
@@ -440,6 +537,118 @@ mod tests {
         assert_eq!(target_size(2560, 1600, 1080), (1728, 1080));
         assert_eq!(target_size(1280, 720, 1080), (1280, 720));
         assert_eq!(target_size(1080, 1920, 720), (720, 1280));
+    }
+
+    /// Real NVENC upload -> GPU scale/NV12 -> H264/HEVC -> strict decode.
+    /// Odd source dimensions and alternating colors catch stride, stale-texture,
+    /// channel-order, and output-size errors that an encoder-name check misses.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires NVIDIA preference, hardware, and ffmpeg"]
+    fn nvidia_upload_scales_and_decodes_at_120() {
+        super::super::capture::ignore_gpu_preference();
+        for codec in [Codec::H264, Codec::H265] {
+            let (sw, sh) = (1281, 721);
+            let settings = QualitySettings {
+                codec,
+                fps: 120,
+                max_short: 360,
+                ..Default::default()
+            };
+            let initial = Frame::from_pixels(
+                sw,
+                sh,
+                vec![0; (sw * sh * 4) as usize],
+                std::time::Instant::now(),
+            );
+            let mut encoder = Encoder::new(&initial, &settings, 8000, true, true).unwrap();
+            assert!(
+                encoder.uses_gpu_upload(),
+                "NVIDIA upload path was not selected"
+            );
+            assert!(
+                !encoder.uses_gpu(),
+                "upload must not be reported as zero-copy"
+            );
+            assert_eq!((encoder.info().width, encoder.info().height), (640, 360));
+            let mut stream = Vec::new();
+            for i in 0..8 {
+                let color = if i % 2 == 0 {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                };
+                let pixels = color.repeat((sw * sh) as usize);
+                let frame = Frame::from_pixels(sw, sh, pixels, std::time::Instant::now());
+                let encoded = encoder
+                    .encode(&frame, i == 0)
+                    .unwrap()
+                    .expect("no encoded frame");
+                assert!(i != 0 || encoded.key);
+                stream.extend_from_slice(&encoded.data);
+                if i == 3 {
+                    encoder.set_bitrate(6000);
+                }
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let input = temp.path().join("synthetic.bin");
+            std::fs::write(&input, stream).unwrap();
+            let format = if codec == Codec::H265 { "hevc" } else { "h264" };
+            let decoded = std::process::Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-err_detect",
+                    "explode",
+                    "-r",
+                    "120",
+                    "-f",
+                    format,
+                    "-i",
+                ])
+                .arg(input)
+                .args([
+                    "-fps_mode",
+                    "passthrough",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ])
+                .output()
+                .expect("ffmpeg unavailable");
+            assert!(
+                decoded.status.success(),
+                "{}",
+                String::from_utf8_lossy(&decoded.stderr)
+            );
+            assert!(
+                decoded.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&decoded.stderr)
+            );
+            let frame_bytes = 640 * 360 * 3;
+            assert_eq!(decoded.stdout.len(), 8 * frame_bytes);
+            for (i, frame) in decoded.stdout.chunks_exact(frame_bytes).enumerate() {
+                let center = &frame[(180 * 640 + 320) * 3..(180 * 640 + 320) * 3 + 3];
+                let want = if i % 2 == 0 {
+                    [255u8, 0, 0]
+                } else {
+                    [0, 0, 255]
+                };
+                assert!(
+                    center.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 12),
+                    "{codec:?} frame {i}: {center:?}"
+                );
+            }
+            let changed =
+                Frame::from_pixels(64, 64, vec![0; 64 * 64 * 4], std::time::Instant::now());
+            assert!(encoder.encode(&changed, false).is_err());
+            println!(
+                "{codec:?}: NVIDIA upload, odd stride, resize, bitrate update, 8 alternating frames strictly decoded"
+            );
+        }
     }
 
     #[test]

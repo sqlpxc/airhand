@@ -1,0 +1,3 @@
+Unpaced host throughput only. Synthetic patterns and repeated desktop snapshot.
+Not an end-to-end benchmark; source refresh, real motion complexity, network, tablet decode and presentation also limit fps.
+No desktop images or desktop video saved.

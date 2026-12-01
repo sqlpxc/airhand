@@ -1,0 +1,121 @@
+{
+  "base": "27b5f4eadb6f611a8c332fb480e6d78cb8ff88dd",
+  "source": "Previously tested and delivered v0.4.1 reference; versions, application identity and wheel-only changes omitted from active PR.",
+  "files": [
+    {
+      "name": "client/src-tauri/src/config.rs",
+      "normalized_sha256": "875ad836f353f92ab8ca1bed1e8140fe8d2b1afdedf0006fa9409d9a1f78d71e",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/dxgi.rs",
+      "normalized_sha256": "31e09da43df9702464607b823e6043ab450eced68fe62ac6d2dc25326499b402",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/dxgi/hybrid.rs",
+      "normalized_sha256": "a952a697f36d1d1565079ec05168fdcd4de17800e87d6ecef8f9110e099855a3",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/capture/mod.rs",
+      "normalized_sha256": "6cd4c6cc7d495fbd0f82be92dac97ef5b9380cc99b08f3f74d7586520e5a47df",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/mf.rs",
+      "normalized_sha256": "43c555da8eb0aba4c2b3ccd620e46126c34741bc7282fa616ba5c17d77d23942",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/mod.rs",
+      "normalized_sha256": "e3c5ff22b0bfd26332e86e4ced88b74cb7f344f39674f9b7c346c2c88f67fdca",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nv12.hlsl",
+      "normalized_sha256": "2f64fca28075f5cefaa4d74aebd0cec012f04c85bfa86b775999cf414d0e92d2",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nv12_shader.rs",
+      "normalized_sha256": "95bd47fd1b54b478a24a17ce31d05993df9cffa0c2e352a548ee29758a76d3a8",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/encoder/nvidia_diagnostic.rs",
+      "normalized_sha256": "a1fd9f634a3cfc09589e0bd25079279b6d35a82489a7ef78b3694db8664c0771",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/host/pipeline.rs",
+      "normalized_sha256": "feca3789425fe74dd169f5cc97f6ccf8305dc53b5f65ee3d0ae7670b66af733f",
+      "identical_to_tested": true
+    },
+    {
+      "name": "client/src-tauri/src/main.rs",
+      "normalized_sha256": "4032719a9d284e329d9fbfa486ce9d9c38ff13ec48949018b64d10432a6cbedc",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/controller/RemoteSession.kt",
+      "normalized_sha256": "e18737f1df7073c9a2dd83bdb2455974f38af081846c72307f489b60e5cf2257",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/controller/VideoDecoder.kt",
+      "normalized_sha256": "fdd3ffa418074725f1cfd3f3f64734fe5e150ff7925ae6c91ee9bfce4de58aff",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/core/Model.kt",
+      "normalized_sha256": "bc463a8b27317a3018c3959a28bb5b24ad6bf7ce14a86cd9354142da55c6b92e",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/ui/phone/SettingsTab.kt",
+      "normalized_sha256": "fe664fdd555d0f4bc90cd7f4b3a2900a1db5205ee058dc9842567618940e9288",
+      "identical_to_tested": false
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/ui/session/PhoneSession.kt",
+      "normalized_sha256": "624812d7f39b41d6191d733a932d047b3ae6f8b05380cf90b34d5410dfb42a93",
+      "identical_to_tested": false
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/ui/session/RefreshPolicy.kt",
+      "normalized_sha256": "fff8cb64879de867d543e5bab50b5ef8327be54e3605320029a282f30e0ae82f",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/ui/session/SessionActivity.kt",
+      "normalized_sha256": "b305a632ea3041c4bb1e9509b0b393c7c2d447e4c0f4957ad209c13b9e676e59",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/java/app/airhand/android/ui/session/TvSession.kt",
+      "normalized_sha256": "97d7b1739ca0b040066c6a84957ae497525c2fc9947bc4ab9598d625406fc81d",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/res/values-zh/performance_patch.xml",
+      "normalized_sha256": "15de33780d069cdf8ce74b6bb32b70d4f92af208797ad05259fbc80681fc8ad5",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/main/res/values/performance_patch.xml",
+      "normalized_sha256": "d7cb4d6cc1135b08de4470a502d4ae1b07bed27f9329bafe77ba6ca00a6ad273",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/test/java/app/airhand/android/core/HighRefreshTest.kt",
+      "normalized_sha256": "92c1f16fcc86ae5015beeb248d0d7f2a5ae56758e18e7c959d22de5bba5b7c73",
+      "identical_to_tested": true
+    },
+    {
+      "name": "android/app/src/test/java/app/airhand/android/ui/session/RefreshPolicyTest.kt",
+      "normalized_sha256": "b3738b52f03e7f8ef86ca9cd8ee2de658c9613ec891e0bea41b7a217ae115999",
+      "identical_to_tested": true
+    }
+  ]
+}

@@ -614,6 +614,7 @@ class RemoteSession(
 
     private fun sendSettings() {
         val s = currentSettings()
+        decoder.setTargetFps(s.fps)
         sentSettings = s
         command { Commands.settings(it, s) }
     }
@@ -640,6 +641,12 @@ class RemoteSession(
     fun setQuality(q: Quality) {
         quality.value = q
         sendSettings()
+    }
+
+    /** 记住本次选择，下次连接仍使用它；编码格式由双方能力协商。 */
+    fun setVideoPreset(preset: Preset) {
+        app.updateSettings { it.copy(preset = preset.id) }
+        setQuality(preset.quality(quality.value.codec))
     }
 
     /**

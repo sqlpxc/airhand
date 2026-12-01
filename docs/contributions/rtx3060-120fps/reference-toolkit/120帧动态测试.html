@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Airhand 120 帧动态测试</title>
+<style>
+html,body { margin:0; background:#0d1726; color:#edf4ff; font:18px/1.6 system-ui,sans-serif; }
+main { max-width:1200px; margin:24px auto; padding:0 24px; }
+h1 { margin:0; font-size:30px; } p { margin:8px 0; } strong { color:#70dbff; }
+canvas { width:100%; height:60vh; border:1px solid #345; background:#111; }
+button { font:inherit; padding:6px 18px; margin:8px 8px 12px 0; cursor:pointer; }
+</style>
+<main>
+<h1>Airhand 120 帧动态测试</h1>
+<p>请在<strong>被控电脑</strong>打开本页，在平板 Airhand 内观看，并打开远控菜单 → 视频与画面 → 状态浮窗。</p>
+<p>电脑浏览器绘制频率：<strong id="rate">测量中</strong>。它只代表电脑浏览器，不代表平板收到或显示的帧率。</p>
+<p>平板先选“120 帧 · 流畅”和 H.264，对比“目标帧率 / 帧率 / 平板刷新率 / 解码耗时 / 卡顿帧”。再保持同一画质改成 H.265，各观察 30 秒；稳定后再提高画质。</p>
+<button id="pause">暂停动画</button><button id="full">全屏测试画面</button>
+<canvas id="canvas"></canvas>
+<p>静止桌面按需减少发帧是正常行为。请在动画持续运行时判断。此页面完全离线，不读取文件，不发送数据。</p>
+</main>
+<script>
+const canvas=document.getElementById('canvas'), ctx=canvas.getContext('2d');
+let paused=false, count=0, started=performance.now(), elapsed=0, last=started;
+document.getElementById('pause').onclick=()=>{ paused=!paused; document.getElementById('pause').textContent=paused?'继续动画':'暂停动画'; };
+document.getElementById('full').onclick=()=>canvas.requestFullscreen?.();
+new ResizeObserver(()=>{ canvas.width=Math.round(canvas.clientWidth*devicePixelRatio); canvas.height=Math.round(canvas.clientHeight*devicePixelRatio); }).observe(canvas);
+function draw(t) {
+ const dt=t-last; last=t;
+ if(!paused) {
+  elapsed+=dt; count++;
+  const w=canvas.width,h=canvas.height;
+  ctx.fillStyle='#0d1726'; ctx.fillRect(0,0,w,h);
+  const colors=['#70dbff','#ffa867','#b4f399','#b8a9ff'];
+  for(let row=0;row<4;row++) {
+   const y=row*h/4, speed=(row+1)*0.15*devicePixelRatio;
+   ctx.fillStyle=colors[row];
+   for(let x=-120*devicePixelRatio;x<w+120*devicePixelRatio;x+=120*devicePixelRatio) {
+    ctx.fillRect((x+elapsed*speed)%(w+120*devicePixelRatio)-60*devicePixelRatio,y+h/32,40*devicePixelRatio,h*3/16);
+   }
+  }
+  ctx.fillStyle='#fff';ctx.font=`${26*devicePixelRatio}px monospace`;
+  ctx.fillText(`Frame ${count}   ${Math.floor(elapsed)} ms`,20*devicePixelRatio,38*devicePixelRatio);
+ }
+ if(t-started>=1000) { document.getElementById('rate').textContent=paused?'已暂停':`${(count*1000/(t-started)).toFixed(1)} fps`; started=t;count=0; }
+ requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+</script>
+</html>

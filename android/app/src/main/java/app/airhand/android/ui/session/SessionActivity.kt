@@ -83,6 +83,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val landscape = mutableStateOf(true)
     private var autoRotate = true
     private var manualLandscape: Boolean? = null
+    private var videoSurface: Surface? = null
+    private var renderActive = false
+    private var targetFps = 30
+    private var originalModeId = 0
+    private var originalRefreshRate = 0f
 
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
@@ -96,6 +101,15 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
+        originalModeId = window.attributes.preferredDisplayModeId
+        originalRefreshRate = window.attributes.preferredRefreshRate
+        targetFps = s.quality.value.fps
+        lifecycleScope.launch {
+            s.quality.collect {
+                targetFps = it.fps
+                if (renderActive) applyVideoRefresh()
+            }
+        }
         val tv = s.viewOnly || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -199,10 +213,14 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onStart() {
         super.onStart()
+        renderActive = true
+        applyVideoRefresh()
         session?.setBackground(false)
     }
 
     override fun onStop() {
+        renderActive = false
+        applyVideoRefresh()
         super.onStop()
         session?.setBackground(true)
     }
@@ -236,7 +254,34 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     }
 
     override fun onSurface(surface: Surface?) {
+        videoSurface = surface
+        applyVideoRefresh()
         session?.setSurface(surface)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyVideoRefresh() {
+        val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) this.display else windowManager.defaultDisplay
+        if (renderActive && display != null) {
+            fun mode(m: android.view.Display.Mode) = RefreshMode(m.modeId, m.physicalWidth, m.physicalHeight, m.refreshRate)
+            val selected = RefreshPolicy.choose(display.supportedModes.map(::mode), mode(display.mode), targetFps)
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = selected.id
+                preferredRefreshRate = selected.hz
+            }
+        } else {
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = originalModeId
+                preferredRefreshRate = originalRefreshRate
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            videoSurface?.takeIf { it.isValid }?.let { surface ->
+                runCatching {
+                    surface.setFrameRate(if (renderActive) targetFps.toFloat() else 0f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                }
+            }
+        }
     }
 
     override fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float) {

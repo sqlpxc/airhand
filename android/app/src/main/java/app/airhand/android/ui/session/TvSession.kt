@@ -326,7 +326,7 @@ private fun TvMenu(
         val preset = Preset.match(q) ?: Preset.DEFAULT
         TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {
             val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
-            session.setQuality(next.quality(q.codec))
+            session.setVideoPreset(next)
         }
         // 编码格式：自动 → 双方都支持的各种格式，按一下换一个；选择会记下来
         if (hello != null) {

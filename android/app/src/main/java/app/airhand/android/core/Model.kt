@@ -36,13 +36,16 @@ data class Quality(
         .put("codec", codec.wire)
 }
 
-/** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
+/** 画质预设；120 fps 档位保持协议兼容，码率仍根据网络拥塞自适应。 */
 enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int) {
     SAVER("saver", 24, 1200, 720),
     BALANCED("balanced", 30, 4000, 1080),
     SMOOTH("smooth", 60, 8000, 1080),
     HD("hd", 60, 16000, 1440),
-    NATIVE("native", 60, 30000, 0);
+    NATIVE("native", 60, 30000, 0),
+    FAST120("fast120", 120, 28000, 1080),
+    HD120("hd120", 120, 48000, 1440),
+    NATIVE120("native120", 120, 80000, 0);
 
     fun quality(codec: Codec) =
         Quality(fps, kbps, maxShort, true, codec)

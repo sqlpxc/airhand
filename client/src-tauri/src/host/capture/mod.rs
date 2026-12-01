@@ -41,8 +41,10 @@ use tracing::{info, warn};
 use super::pace::Pacer;
 
 #[cfg(windows)]
+pub(crate) use dxgi::with_high_performance_gpu;
+#[cfg(windows)]
 pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
-#[cfg(all(windows, test))]
+#[cfg(windows)]
 pub(crate) use dxgi::{Rotation, create_device};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
@@ -615,7 +617,15 @@ fn capture_loop(shared: Arc<CaptureShared>) {
         if !draw {
             shared.slot.clear_drawn();
         }
-        match c.next(Duration::from_millis(100), &mut pool, draw) {
+        // At high frame rates DXGI must not hold the shared D3D device's
+        // protection lock while waiting for desktop changes. The Windows
+        // capturer polls without blocking the driver and sleeps outside it.
+        let timeout = if cfg!(windows) && fps > 60 {
+            Duration::from_millis(1)
+        } else {
+            Duration::from_millis(100)
+        };
+        match c.next(timeout, &mut pool, draw) {
             Ok(u) => {
                 // 只有光标动了（带光标的画面）也算一帧：鼠标一动就是每秒几百次更新，也要按帧率来
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {

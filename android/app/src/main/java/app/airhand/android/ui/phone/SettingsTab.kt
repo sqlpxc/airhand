@@ -715,6 +715,9 @@ fun presetName(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth
         Preset.HD -> R.string.preset_hd
         Preset.NATIVE -> R.string.preset_native
+        Preset.FAST120 -> R.string.preset_fast120
+        Preset.HD120 -> R.string.preset_hd120
+        Preset.NATIVE120 -> R.string.preset_native120
     },
 )
 
@@ -726,6 +729,9 @@ fun presetDesc(p: Preset): String = stringResource(
         Preset.SMOOTH -> R.string.preset_smooth_desc
         Preset.HD -> R.string.preset_hd_desc
         Preset.NATIVE -> R.string.preset_native_desc
+        Preset.FAST120 -> R.string.preset_fast120_desc
+        Preset.HD120 -> R.string.preset_hd120_desc
+        Preset.NATIVE120 -> R.string.preset_native120_desc
     },
 )
 
