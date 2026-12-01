@@ -7,7 +7,8 @@
 //!   退出之后由一个小脚本删掉旧的、打开新的。在普通用户写不了的地方（例如标准账户的"应用程序"文件夹）换不了：
 //!   提示用管理员账户更新，或者手动下载。下载的文件没有"隔离"标记（不是浏览器下载的），新的 App 不会被
 //!   门禁（Gatekeeper）拦下；不过它是 ad-hoc 签名的，换了版本系统就不认之前给的"屏幕与系统录音""辅助功能"权限了，
-//!   要重新允许一次（和手动更新一样）；
+//!   要重新允许一次（和手动更新一样）。旧的权限记录在系统设置里还显示为打开、其实不管用，不删掉的话新版本加不进去，
+//!   所以退出之后、打开新的之前清除它们（`tccutil reset All <bundle ID>`，和卸载一样），新版本像第一次安装那样请求权限；
 //! * **Linux**：`pkexec apt-get install <deb>`（系统弹出输入管理员密码的对话框），装好后由小脚本等本进程退出再打开新的。
 //!   只在用 deb 装的（`/usr/bin/airhand`）上这样做。
 
@@ -563,6 +564,8 @@ mod macos {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(e);
         }
+        // 换名字之前看：换好之后旧的就不在原来的位置了
+        let stale = permissions_go_stale(app, &staged);
         let old = parent.join(format!("{OLD}{tag}.app"));
         if let Err(e) = std::fs::rename(app, &old) {
             let _ = std::fs::remove_dir_all(&staged);
@@ -577,12 +580,90 @@ mod macos {
             let _ = std::fs::remove_dir_all(&staged);
             return Err(failed("can't put the new version in place", e));
         }
-        info!("replaced {}", app.display());
+        info!(stale, "replaced {}", app.display());
+        // 权限记录在本进程退出之后清：还在运行时清的话，正在录屏的被控端会被系统拦下、可能弹出请求权限的对话框。
+        // 这时新的 App 已经在原来的位置，系统按 bundle ID 找得到它（找不到就清不了，见 uninstall.rs）
+        let reset = if stale {
+            OsStr::new(crate::config::BUNDLE_ID)
+        } else {
+            OsStr::new("")
+        };
         after_exit(
-            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; rm -rf "$2"; exec /usr/bin/open "$3""#,
-            &[old.as_os_str(), app.as_os_str()],
+            r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; [ -z "$4" ] || /usr/bin/tccutil reset All "$4"; rm -rf "$2"; exec /usr/bin/open "$3""#,
+            &[old.as_os_str(), app.as_os_str(), reset],
         )?;
         Ok(Done::Restart)
+    }
+
+    /// 换成 `new` 之后，之前给 `app` 的权限是不是就不管用了。系统记下权限时连同 App 的指定要求（designated requirement）
+    /// 一起记下，之后按它认 App：ad-hoc 签名的是 `cdhash H"…"`，每个版本都不一样；用开发者证书签名的是
+    /// bundle ID 加团队，换了版本也认，不用清。看不出来就当不管用了（发布的都是 ad-hoc 签名的）
+    fn permissions_go_stale(app: &Path, new: &Path) -> bool {
+        match (requirement(app), requirement(new)) {
+            (Some(a), Some(b)) => a != b,
+            _ => true,
+        }
+    }
+
+    /// `codesign -d -r-` 输出的指定要求（`# designated => …`）
+    fn requirement(app: &Path) -> Option<String> {
+        let out = Command::new("/usr/bin/codesign")
+            .args(["-d", "-r-"])
+            .arg(app)
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let text = text.trim();
+        (out.status.success() && text.contains("designated")).then(|| text.to_owned())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// 一个最小的 App；`sign`：ad-hoc 签名。`marker` 让每个「版本」的内容不一样
+        fn make_app(dir: &Path, name: &str, marker: &str, sign: bool) -> PathBuf {
+            let app = dir.join(name);
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(
+                app.join("Contents/Info.plist"),
+                format!(
+                    r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>app.airhand.update-test</string>
+<key>CFBundleExecutable</key><string>x</string><key>CFBundleShortVersionString</key><string>{marker}</string></dict></plist>"#
+                ),
+            )
+            .unwrap();
+            let exe = app.join("Contents/MacOS/x");
+            if sign {
+                std::fs::copy("/usr/bin/true", &exe).unwrap();
+                run(Command::new("/usr/bin/codesign")
+                    .args(["-s", "-", "-f"])
+                    .arg(&app))
+                .unwrap();
+            } else {
+                // 复制来的 /usr/bin/true 带着苹果的签名：没签名的用脚本
+                std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+            }
+            app
+        }
+
+        #[test]
+        fn ad_hoc_permissions_go_stale_across_versions() {
+            let dir =
+                std::env::temp_dir().join(format!("airhand-update-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let a = make_app(&dir, "A.app", "1.0", true);
+            let b = make_app(&dir, "B.app", "2.0", true);
+            let unsigned = make_app(&dir, "C.app", "3.0", false);
+            assert!(requirement(&a).is_some_and(|r| r.contains("cdhash")));
+            assert!(permissions_go_stale(&a, &b));
+            assert!(!permissions_go_stale(&a, &a));
+            // 看不出来：当不管用了
+            assert!(requirement(&unsigned).is_none());
+            assert!(permissions_go_stale(&a, &unsigned));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 
