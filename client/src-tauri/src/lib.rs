@@ -588,7 +588,7 @@ struct AppInfo {
 fn app_info() -> AppInfo {
     AppInfo {
         version: config::VERSION,
-        server: config::settings().server.clone(),
+        server: config::link().server.clone(),
         pinned: config::pinned(),
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
@@ -634,6 +634,66 @@ async fn devices_save(
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 中转服务器的设置（控制台的服务器详情里显示、修改）
+#[tauri::command]
+async fn server_config() -> Result<config::ServerConfig, Problem> {
+    // 要读配置文件里记住的证书
+    tauri::async_runtime::spawn_blocking(config::server_config)
+        .await
+        .map_err(Problem::failed)
+}
+
+/// 控制台里改了中转服务器的设置：写进 config.toml，本机的被控端和控制台马上用新的设置重新连接（见 [`config::set_server`]）。
+/// 返回换好之后的设置。地址、指纹不对时返回错误（控制台先按同样的规则检查过，一般到不了这里）
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_server_config(
+    state: tauri::State<'_, AppState>,
+    server: String,
+    fingerprint: String,
+) -> Result<config::ServerConfig, Problem> {
+    let choice = config::ServerChoice::new(&server, &fingerprint)
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    // Windows 安装版：配置文件由服务里的被控端维护（托盘没有写权限），经命名管道交给它写、换服务器。
+    // 它换好了在状态里告诉托盘，托盘这边（控制台）再换过去（见 winsvc::ipc 的 AgentStatus::server）
+    #[cfg(windows)]
+    if state.service_mode {
+        let mut links = config::watch_link();
+        {
+            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::SetServer {
+                        server: choice.server.clone(),
+                        fingerprint: choice.fingerprint.clone(),
+                    })
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
+            }
+        }
+        let applied = links.wait_for(|l| config::ServerChoice::of(l) == choice);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), applied).await,
+            Ok(Ok(_))
+        ) {
+            return Err(Problem::failed(
+                "the Airhand service didn't apply the new server settings (see its log)",
+            ));
+        }
+        return server_config().await;
+    }
+    tauri::async_runtime::spawn_blocking(move || config::set_server(&choice))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    server_config().await
 }
 
 /// 控制台切换界面语言
@@ -872,6 +932,8 @@ pub fn run() {
             popout_close,
             devices_load,
             devices_save,
+            server_config,
+            set_server_config,
             update_status,
             update_check,
             update_install,

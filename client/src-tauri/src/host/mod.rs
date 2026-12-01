@@ -235,31 +235,57 @@ async fn run(
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
-    cmds: mpsc::UnboundedReceiver<HostCmd>,
+    mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
     let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
-    // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
-    let reclaim = code.current();
     let events = Arc::new(TrayStatus {
         hub,
         gate: gate.clone(),
-        code,
+        code: code.clone(),
     });
-    airhand_link::host::run(
-        config::link(),
-        config::persistent(),
-        reclaim,
-        events,
-        move |inc| {
+    let mut links = config::watch_link();
+    loop {
+        let link = links.borrow_and_update().clone();
+        {
+            // 现在的控制码（第一次启动时是 config.toml 里保存的）：第一次连接就取回它
+            let reclaim = code.current();
+            // 换服务器时要把这一轮整个丢掉：命令经一个每轮新建的通道转过去
+            let (tx, rx) = mpsc::unbounded_channel();
             let gate = gate.clone();
-            async move {
-                let _ = session::run(inc, gate).await;
+            let host = airhand_link::host::run(
+                link,
+                config::persistent(),
+                reclaim,
+                events.clone(),
+                move |inc| {
+                    let gate = gate.clone();
+                    async move {
+                        let _ = session::run(inc, gate).await;
+                    }
+                },
+                rx,
+            );
+            tokio::pin!(host);
+            loop {
+                tokio::select! {
+                    // 不会结束（一直重连）
+                    () = &mut host => break,
+                    Some(cmd) = cmds.recv() => {
+                        let _ = tx.send(cmd);
+                    }
+                    // 控制台里换了服务器设置（见 config::set_server）
+                    Ok(()) = links.changed() => {
+                        info!("the relay server settings changed, reconnecting the host");
+                        break;
+                    }
+                }
             }
-        },
-        cmds,
-    )
-    .await;
+        }
+        // 旧的连接和它上面的会话已经随着上面那一轮结束了：托盘里的控制码、正在控制本机的控制端都清掉，
+        // 用新的设置重新连接（控制码照样先试着取回）
+        events.offline();
+    }
 }
 
 /// 被控端的状态写进托盘的 [`StatusHub`]，控制码记在 [`HostCode`] 里，并保存在 config.toml 里

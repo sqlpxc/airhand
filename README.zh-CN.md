@@ -127,7 +127,7 @@ npm run tauri build
 | macOS | `macos/Airhand.app`、`dmg/Airhand_<版本>_<架构>.dmg` |
 | Linux | `deb/Airhand_<版本>_amd64.deb` |
 
-装好之后也可以在 [`config.toml`](docs/usage.zh-CN.md#配置文件) 里修改服务器地址和指纹。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
+装好之后也可以在控制台里修改服务器地址和指纹（点标签栏右边的服务器状态，马上生效），或者改 [`config.toml`](docs/usage.zh-CN.md#配置文件)。Android APK 的构建见[构建 → Android](docs/building.zh-CN.md#androidapk)。
 
 ### 3. 连接
 

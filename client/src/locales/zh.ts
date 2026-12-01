@@ -38,6 +38,22 @@ export default {
   "server.retryLater": "稍后会自动重试",
   "server.unpinned": "首次连接时信任",
   "server.unpinnedHint": "未配置证书指纹：第一次连接时记住了服务器的证书，之后证书变了就拒绝连接",
+  // 修改服务器设置（只有桌面版）
+  "server.edit": "修改",
+  "server.editHint": "修改服务器地址和证书指纹",
+  "server.fingerprint": "证书指纹",
+  "server.optional": "可选",
+  "server.fingerprintPlaceholder": "服务器日志里打印的 SHA-256 指纹",
+  "server.invalidAddress": "格式应为 地址:端口，例如 relay.example.com:4433（IPv6 地址写在方括号里）",
+  "server.invalidFingerprint": "指纹应为 64 位十六进制数字（可以用冒号或空格分隔）",
+  "server.pinnedHint": "只认这个证书：服务器的证书对不上就拒绝连接，别人冒充不了服务器",
+  "server.unpinnedEditHint": "留空：第一次连接时记住服务器的证书，之后证书变了就拒绝连接",
+  "server.remembered": "第一次连接时记住的证书",
+  "server.pinRemembered": "固定为这个",
+  "server.applyHint": "保存后本机马上用新的设置重新连接服务器，正在进行的远程控制（控制别的电脑、本机被控制）会断开。换到另一台服务器时，本机的控制码由新服务器重新分配",
+  "server.useDefault": "恢复默认",
+  "server.useDefaultHint": "填上编译进程序的服务器地址和指纹",
+  "server.save": "保存",
 
   // 设置（标签栏右侧的齿轮）
   "menu.title": "设置",
@@ -380,7 +396,7 @@ export default {
 
   // 问题（类型，见 Rust 的 problem.rs）：与中转服务器的连接
   "problem.serverUnreachable": "无法连接服务器：{detail}",
-  "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，更新指纹或删掉记住的证书（config.toml 里的 server_fp / [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
+  "problem.certMismatch": "服务器证书与固定的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，填上新证书的指纹（桌面版点标签栏右侧的服务器状态修改，或者删掉 config.toml 里记住的 [server_trust]；网页控制台是 AIRHAND_SERVER_FP / server-trust.txt）",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client) ? "与服务器版本不兼容：服务器较新，请更新 Airhand" : "与服务器版本不兼容：服务器较旧，请更新服务器",
   "problem.serverLost": "与服务器的连接已断开：{detail}",

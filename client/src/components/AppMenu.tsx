@@ -1,16 +1,28 @@
 // 标签栏右侧的两个按钮：
-// * 服务器状态（ServerIndicator）：一直写着在线 / 连接中 / 离线，点开是服务器的详情，弹出层就在它下面；
+// * 服务器状态（ServerIndicator）：一直写着在线 / 连接中 / 离线，点开是服务器的详情，弹出层就在它下面。
+//   桌面版在这里改服务器地址和证书指纹（ServerForm）：连不上服务器时用户首先会点开的就是它；
 // * 设置（SettingsButton）：本机名称、语言、配置文件、更新（桌面版）、快捷键说明。
 //   找到了新版本时齿轮上有个小点。
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
-import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
-import { serverStatus, useStore } from "../lib/store";
-import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconWarn } from "./Icons";
+import { normalizeFingerprint, validServer } from "../lib/server-config";
+import { serverStatus, store, useStore } from "../lib/store";
+import {
+  IconCheck,
+  IconChevron,
+  IconCopy,
+  IconKeyboard,
+  IconPencil,
+  IconRefresh,
+  IconServer,
+  IconSettings,
+  IconWarn,
+} from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 
@@ -346,7 +358,11 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const problem = useStore((s) => s.serverProblem);
+  const switching = useStore((s) => s.switchingServer);
   const app = useStore((s) => s.app);
+  const [editing, setEditing] = useState(false);
+  // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
+  const state = switching && server.state === "disconnected" ? "connecting" : server.state;
   return (
     <Popover className="server-panel" onClose={onClose}>
       <div className="sp-head">
@@ -357,7 +373,7 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
           <div className="pop-title">{t("server.title")}</div>
           <div className={`sp-state ${status}`}>
             <span className="dot" />
-            {t(`server.${server.state}`)}
+            {t(`server.${state}`)}
           </div>
         </div>
       </div>
@@ -372,21 +388,210 @@ function ServerPanel({ onClose }: { onClose: () => void }) {
         </div>
       )}
 
-      {app && (
-        <div className="sp-field">
-          <div className="am-row-line">
-            <span className="am-label">{t("server.address")}</span>
-            {!app.pinned && (
-              <span className="badge warn" title={t("server.unpinnedHint")}>
-                {t("server.unpinned")}
+      {app && editing && api.serverSettings ? (
+        <ServerForm
+          onCancel={() => setEditing(false)}
+          onSaved={(cfg, changed) => {
+            setEditing(false);
+            if (changed) store.serverSwitched();
+            store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
+          }}
+        />
+      ) : (
+        app && (
+          <div className="sp-field">
+            <div className="am-row-line">
+              <span className="am-label">{t("server.address")}</span>
+              <span className="sp-tools">
+                {!app.pinned && (
+                  <span className="badge warn" title={t("server.unpinnedHint")}>
+                    {t("server.unpinned")}
+                  </span>
+                )}
+                {api.serverSettings && (
+                  <button className="chip-btn" title={t("server.editHint")} onClick={() => setEditing(true)}>
+                    <IconPencil size={12} />
+                    <span>{t("server.edit")}</span>
+                  </button>
+                )}
               </span>
-            )}
+            </div>
+            <div className="sp-addr mono">{app.server}</div>
           </div>
-          <div className="sp-addr mono">{app.server}</div>
+        )
+      )}
+
+      {!editing && <p className="sp-hint">{t("server.hint")}</p>}
+    </Popover>
+  );
+}
+
+/**
+ * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
+ * 保存后 Rust 写进 config.toml，本机的被控端和控制台马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
+ */
+function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+  const t = useT();
+  const settings = api.serverSettings!;
+  const [cfg, setCfg] = useState<ServerConfig | null>(null);
+  const [address, setAddress] = useState("");
+  const [fingerprint, setFingerprint] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Problem | null>(null);
+  const addressId = useId();
+  const fpId = useId();
+
+  useEffect(() => {
+    let live = true;
+    settings.get().then(
+      (c) => {
+        if (!live) return;
+        setCfg(c);
+        setAddress(c.server);
+        setFingerprint(c.fingerprint);
+      },
+      (e) => live && setError(toProblem(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [settings]);
+
+  if (!cfg) {
+    return error ? (
+      <div className="error-box left" role="alert">
+        <IconWarn size={15} />
+        <span>{problemText(error)}</span>
+      </div>
+    ) : (
+      <div className="sp-loading">
+        <span className="spinner tiny" />
+      </div>
+    );
+  }
+
+  const addressOk = validServer(address);
+  const fp = normalizeFingerprint(fingerprint);
+  const changed = address.trim() !== cfg.server || fp !== cfg.fingerprint;
+  const isDefault = address.trim() === cfg.defaultServer && fp === cfg.defaultFingerprint;
+  // 没有固定指纹、还是这个服务器时，给看第一次连接时记住的证书（可以和服务器日志对一下，一键固定）
+  const remembered = !fp && address.trim() === cfg.server ? cfg.remembered : null;
+  const canSave = addressOk && fp !== null && changed && !busy;
+
+  const save = async () => {
+    if (!canSave || fp === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await settings.set(address.trim(), fp);
+      onSaved(next, next.server !== cfg.server || next.fingerprint !== cfg.fingerprint);
+    } catch (e) {
+      setError(toProblem(e));
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form
+      className="sp-form"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="sp-field">
+        <label className="am-label" htmlFor={addressId}>
+          {t("server.address")}
+        </label>
+        <input
+          id={addressId}
+          className={`sp-input mono ${address.trim() && !addressOk ? "invalid" : ""}`}
+          value={address}
+          placeholder={cfg.defaultServer}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoFocus
+          disabled={busy}
+          onChange={(e) => setAddress(e.target.value)}
+        />
+        {address.trim() && !addressOk && <div className="sp-invalid">{t("server.invalidAddress")}</div>}
+      </div>
+
+      <div className="sp-field">
+        <label className="am-label" htmlFor={fpId}>
+          {t("server.fingerprint")} <span className="sp-optional">{t("server.optional")}</span>
+        </label>
+        <textarea
+          id={fpId}
+          className={`sp-input mono ${fp === null ? "invalid" : ""}`}
+          rows={2}
+          value={fingerprint}
+          placeholder={t("server.fingerprintPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="off"
+          disabled={busy}
+          onChange={(e) => setFingerprint(e.target.value)}
+          // 指纹里没有换行：回车和地址栏一样是保存
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void save();
+            }
+          }}
+        />
+        {fp === null ? (
+          <div className="sp-invalid">{t("server.invalidFingerprint")}</div>
+        ) : (
+          <div className="am-hint">{t(fp ? "server.pinnedHint" : "server.unpinnedEditHint")}</div>
+        )}
+        {remembered && (
+          <div className="sp-remembered">
+            <div className="am-row-line">
+              <span>{t("server.remembered")}</span>
+              <button type="button" className="text-btn" disabled={busy} onClick={() => setFingerprint(remembered)}>
+                {t("server.pinRemembered")}
+              </button>
+            </div>
+            <div className="mono">{remembered}</div>
+          </div>
+        )}
+      </div>
+
+      <div className="am-hint">{t("server.applyHint")}</div>
+
+      {error && (
+        <div className="error-box left" role="alert">
+          <IconWarn size={15} />
+          <span>{problemText(error)}</span>
         </div>
       )}
 
-      <p className="sp-hint">{t("server.hint")}</p>
-    </Popover>
+      <div className="sp-actions">
+        {!isDefault && (
+          <button
+            type="button"
+            className="text-btn"
+            title={t("server.useDefaultHint")}
+            disabled={busy}
+            onClick={() => {
+              setAddress(cfg.defaultServer);
+              setFingerprint(cfg.defaultFingerprint);
+            }}
+          >
+            {t("server.useDefault")}
+          </button>
+        )}
+        <span className="sp-spacer" />
+        <button type="button" className="ghost-btn small" disabled={busy} onClick={onCancel}>
+          {t("confirm.cancel")}
+        </button>
+        <button type="submit" className="primary-btn small" disabled={!canSave}>
+          {busy && <span className="spinner tiny" />}
+          {t("server.save")}
+        </button>
+      </div>
+    </form>
   );
 }

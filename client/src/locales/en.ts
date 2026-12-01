@@ -35,6 +35,21 @@ const en: Record<MsgKey, Msg> = {
   "server.retryLater": "Will retry automatically",
   "server.unpinned": "Trust on first use",
   "server.unpinnedHint": "No certificate fingerprint configured: the server's certificate was remembered on the first connection, and a different one is refused.",
+  "server.edit": "Change",
+  "server.editHint": "Change the server address and certificate fingerprint",
+  "server.fingerprint": "Certificate fingerprint",
+  "server.optional": "optional",
+  "server.fingerprintPlaceholder": "SHA-256 fingerprint printed in the server log",
+  "server.invalidAddress": "Use host:port, e.g. relay.example.com:4433 (put IPv6 addresses in brackets)",
+  "server.invalidFingerprint": "The fingerprint must be 64 hex digits (colons and spaces are allowed)",
+  "server.pinnedHint": "Only this certificate is accepted: if the server's certificate doesn't match, Airhand refuses to connect, so nobody can impersonate the server",
+  "server.unpinnedEditHint": "Empty: the server's certificate is remembered on the first connection, and a different one is refused later",
+  "server.remembered": "Certificate remembered on the first connection",
+  "server.pinRemembered": "Pin it",
+  "server.applyHint": "After saving, this computer reconnects to the server with the new settings right away, ending ongoing remote control (both controlling other computers and being controlled). On a different server, this computer gets a new control code from it",
+  "server.useDefault": "Restore defaults",
+  "server.useDefaultHint": "Fill in the server address and fingerprint built into the program",
+  "server.save": "Save",
 
   "menu.title": "Settings",
   "menu.version": "v{version} · Desktop console",
@@ -368,7 +383,7 @@ const en: Record<MsgKey, Msg> = {
     "The console needs WebCodecs video decoding. Please use a recent version of Chrome, Edge, Safari or Firefox.",
 
   "problem.serverUnreachable": "Can't connect to the server: {detail}",
-  "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, update the fingerprint or forget the remembered one (server_fp / [server_trust] in config.toml; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
+  "problem.certMismatch": "The server certificate doesn't match the pinned fingerprint (or the one remembered on the first connection). Someone may be intercepting the connection. If the server really got a new certificate, enter its new fingerprint (on the desktop, click the server status on the right of the tab bar, or delete the remembered [server_trust] in config.toml; AIRHAND_SERVER_FP / server-trust.txt for the web console)",
   "problem.incompatible": (p) =>
     Number(p.server) > Number(p.client)
       ? "Incompatible with the server: the server is newer, please update Airhand"

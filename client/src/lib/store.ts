@@ -51,6 +51,11 @@ interface State {
    * 重试期间也保留它，界面就不会一会儿显示错误、一会儿又消失；连上后清除
    */
   serverProblem: Problem | null;
+  /**
+   * 刚在控制台里换了服务器设置：和控制端服务的连接会断开一下、马上重连（见 src-tauri/src/console.rs），
+   * 这期间不算离线。连上服务器、出了别的问题（新服务器连不上等）、或者过了一会儿就不再是
+   */
+  switchingServer: boolean;
   app: AppInfo | null;
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
@@ -128,6 +133,7 @@ let state: State = {
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
+  switchingServer: false,
   app: null,
   update: null,
   decoders: ["h264"],
@@ -138,6 +144,10 @@ let state: State = {
 };
 
 const listeners = new Set<() => void>();
+
+/** 换了服务器设置之后最多这么久不算离线（见 switchingServer） */
+const SWITCHING_MS = 15_000;
+let switchingTimer: ReturnType<typeof setTimeout> | undefined;
 
 function set(patch: Partial<State>) {
   state = { ...state, ...patch };
@@ -177,10 +187,27 @@ export const store = {
   },
   setServer: (server: ServerState) => {
     const was = state.server.state;
+    // 换服务器时和控制端服务断开的那一下不算问题；连上了、或者新服务器有问题，就照常显示
+    const lost = server.state === "disconnected" && server.reason.kind === "consoleLost";
+    const switchingServer = state.switchingServer && (server.state === "connecting" || lost);
     const serverProblem =
-      server.state === "disconnected" ? server.reason : server.state === "connected" ? null : state.serverProblem;
-    set({ server, serverProblem });
+      server.state === "disconnected"
+        ? switchingServer
+          ? null
+          : server.reason
+        : server.state === "connected"
+          ? null
+          : state.serverProblem;
+    set({ server, serverProblem, switchingServer });
     if (server.state === "connected" && was !== "connected") for (const s of state.sessions) s.serverConnected();
+  },
+  /** 刚在控制台里换了服务器设置：之前的问题是旧服务器的，不算了；重连期间不算离线（见 switchingServer） */
+  serverSwitched: () => {
+    clearTimeout(switchingTimer);
+    switchingTimer = setTimeout(() => {
+      if (state.switchingServer) set({ switchingServer: false });
+    }, SWITCHING_MS);
+    set({ switchingServer: true, serverProblem: null });
   },
   /** 在等的被控端重新上线了（见 RemoteSession.hostOnline） */
   hostOnline: (code: number) => {

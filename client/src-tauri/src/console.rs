@@ -6,7 +6,9 @@
 //! * 只监听 127.0.0.1，控制台第一次要地址（`console_url` 命令）时才开始监听；
 //! * 地址里带着随机的令牌，只有控制台页面拿得到；还只接受控制台页面的 Origin：本机的其它程序、浏览器里的网页都连不上来；
 //! * 每条连接就是一个控制台，有自己的控制端服务和到中转服务器的连接（控制台自己显示它的状态）；关掉控制台时一起断开。
-//!   本机的被控端不受影响，一直运行。
+//!   本机的被控端不受影响，一直运行；
+//! * 控制台里换了服务器设置（见 [`config::set_server`]）时断开：控制台马上重新连上来，用新的设置连服务器，
+//!   它的会话自己重试。
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -115,8 +117,9 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         return;
     };
     let mut status = state.hub.subscribe();
+    let mut links = config::watch_link();
     let setup = Setup {
-        link: config::link(),
+        link: links.borrow_and_update().clone(),
         identity,
         info: serde_json::to_value(crate::app_info()).unwrap_or_default(),
         // 控制台自己显示和服务器的连接，托盘只显示被控端的
@@ -135,6 +138,8 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         },
         // 关掉了控制台：控制端服务和它的会话马上停下
         _ = status.wait_for(|s| !s.console) => {}
+        // 换了服务器设置：断开，控制台重新连上来时用新的
+        Ok(()) = links.changed() => info!("the relay server settings changed, reconnecting the console"),
     }
 }
 

@@ -810,6 +810,94 @@ kbd {
   line-height: 1.6;
   color: var(--text-3);
 }
+.sp-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+/* 修改服务器设置（桌面版） */
+.sp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sp-input {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--edge-2);
+  background: var(--well);
+  color: var(--text);
+  outline: none;
+  resize: none;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.sp-input::placeholder {
+  color: var(--text-3);
+}
+.sp-input:focus {
+  border-color: rgba(124, 149, 255, 0.9);
+  box-shadow: 0 0 0 3px rgba(91, 124, 255, 0.18);
+}
+.sp-input.invalid:not(:focus) {
+  border-color: rgba(255, 93, 108, 0.45);
+}
+.sp-input:disabled {
+  opacity: 0.6;
+}
+.sp-optional {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.sp-invalid {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #ffa3ac;
+}
+.sp-remembered {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--glass-1);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.sp-remembered .mono {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.sp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.sp-actions .ghost-btn {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+.sp-spacer {
+  flex: 1;
+}
+.sp-loading {
+  display: flex;
+  justify-content: center;
+  padding: 14px 0;
+}
 .badge {
   flex-shrink: 0;
   font-size: 10.5px;

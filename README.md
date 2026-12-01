@@ -127,7 +127,7 @@ The packages are under `client/src-tauri/target/release/bundle/`:
 | macOS | `macos/Airhand.app`, `dmg/Airhand_<version>_<arch>.dmg` |
 | Linux | `deb/Airhand_<version>_amd64.deb` |
 
-The server address and fingerprint can also be changed later in [`config.toml`](docs/usage.md#configuration-file). For the Android APK, see [Building → Android](docs/building.md#android-apk).
+The server address and fingerprint can also be changed later in the console (click the server status on the right of the tab bar; it takes effect right away) or in [`config.toml`](docs/usage.md#configuration-file). For the Android APK, see [Building → Android](docs/building.md#android-apk).
 
 ### 3. Connect
 

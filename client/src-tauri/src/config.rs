@@ -8,7 +8,8 @@
 //!   npm run tauri build
 //!   ```
 //!
-//! * **配置文件 `config.toml`**（见 [`Settings`]）：可以手动改服务器地址和指纹；还保存着服务器分配的控制码
+//! * **配置文件 `config.toml`**（见 [`Settings`]）：服务器地址和指纹可以手动改，也可以在控制台里改（[`set_server`]，
+//!   马上生效：被控端和控制台用新的设置重新连接，见 [`watch_link`]）；还保存着服务器分配的控制码
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
@@ -17,9 +18,9 @@
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
 //!   * macOS：`~/Library/Application Support/app.airhand.client/`；Linux：`~/.config/airhand/`。只有本账户能读写（600）。
-//! * 文件由 Airhand 维护，手动修改的内容和注释都会保留；改了设置要重新启动 Airhand 才生效。
+//! * 文件由 Airhand 维护，手动修改的内容和注释都会保留；手动改了设置要重新启动 Airhand 才生效。
 //! * 文件不存在时（第一次运行、被删掉了）按默认配置重新生成：启动时检查一次，运行中每隔几秒检查一次（[`keep_file`]），
-//!   控制码、开机自动启动、界面语言、我的设备、记下的服务器指纹从删掉之前的内容接着用，不会丢。
+//!   控制码、服务器设置、开机自动启动、界面语言、我的设备、记下的服务器指纹从删掉之前的内容接着用，不会丢。
 //! * 没有设置服务器证书指纹时，第一次连上服务器时记下它的指纹（`[server_trust]`，见 [`FileTrust`]），
 //!   之后证书变了就拒绝连接。
 //! * 端到端加密（见 `airhand_proto::handshake`）：本机作为被控端的身份密钥和配对码（`[host]`）、配对过的控制端
@@ -34,7 +35,9 @@ use airhand_link::LinkConfig;
 use airhand_link::net::{MemoryTrust, Trust, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::Identity;
 use airhand_proto::signal::Reclaim;
-use anyhow::Result;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use toml_edit::{DocumentMut, Item};
 use tracing::{error, info, warn};
 
@@ -99,9 +102,9 @@ const KEEP_CHECK: Duration = if cfg!(test) {
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// 中转服务器地址（`server`）
+    /// 中转服务器地址（`server`）。控制台里改了之后以 [`link`] 为准
     pub server: String,
-    /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）
+    /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）。同上
     pub server_fp: String,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
@@ -287,30 +290,206 @@ fn parse(text: &str) -> Result<Settings> {
     Ok(s)
 }
 
-/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）
-pub fn link() -> Arc<LinkConfig> {
-    static LINK: LazyLock<Arc<LinkConfig>> = LazyLock::new(|| {
-        let s = settings();
-        let (name, os) = crate::sysinfo::host_identity();
-        Arc::new(
-            LinkConfig::new(s.server.clone(), &s.server_fp, name.clone(), os.clone())
-                .map(|l| l.with_store(Arc::new(FileTrust::default())))
-                .unwrap_or_else(|e| {
-                    // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
-                    error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
-                    LinkConfig {
-                        server: s.server.clone(),
-                        trust: Trust::Pinned([0; 32]),
-                        name,
-                        os,
-                    }
-                }),
-        )
-    });
-    LINK.clone()
+/// 现在用的中转服务器设置：启动时按配置文件，之后在控制台里改了就换掉（[`set_server`]、[`apply_server`]）
+static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
+    let s = settings();
+    watch::Sender::new(new_link(&s.server, &s.server_fp))
+});
+
+fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
+    let (name, os) = crate::sysinfo::host_identity();
+    Arc::new(
+        LinkConfig::new(server, fp, name.clone(), os.clone())
+            .map(|l| l.with_store(Arc::new(FileTrust::default())))
+            .unwrap_or_else(|e| {
+                // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
+                error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
+                LinkConfig {
+                    server: server.to_string(),
+                    trust: Trust::Pinned([0; 32]),
+                    name,
+                    os,
+                }
+            }),
+    )
 }
 
-/// 是否配置了固定的服务器证书指纹（否则第一次连接时记下，控制台据此说明）
+/// 连接中转服务器用的配置：服务器地址与指纹，加上本机名称（被控端和控制端共用）。
+/// 每次连接前取一次：控制台里换了服务器之后就是新的（见 [`watch_link`]）
+pub fn link() -> Arc<LinkConfig> {
+    LINK.borrow().clone()
+}
+
+/// 服务器设置换了的时候收到通知：被控端、控制台据此断开，用新的设置重新连接
+pub fn watch_link() -> watch::Receiver<Arc<LinkConfig>> {
+    LINK.subscribe()
+}
+
+/// 中转服务器的设置：地址和固定的证书指纹（控制台里改的，见 [`set_server`]）。
+/// 也经命名管道在托盘和 Windows 服务里的被控端之间传（见 `winsvc::ipc`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerChoice {
+    /// `host:port`（UDP）
+    pub server: String,
+    /// 固定的证书指纹（64 位小写十六进制）；空字符串：不固定，第一次连接时记住服务器的证书（见 [`FileTrust`]）
+    pub fingerprint: String,
+}
+
+impl ServerChoice {
+    /// 检查、整理用户填的：地址去掉两头的空白（规则见 [`check_server`]）；
+    /// 指纹可以带 `:` 和空白、大小写都行，整理成 64 位小写十六进制
+    pub fn new(server: &str, fingerprint: &str) -> Result<Self> {
+        let server = server.trim();
+        check_server(server)?;
+        let fingerprint = parse_fingerprint(fingerprint)?
+            .map(|fp| format_fingerprint(&fp))
+            .unwrap_or_default();
+        Ok(Self {
+            server: server.to_string(),
+            fingerprint,
+        })
+    }
+
+    /// `link` 用的设置
+    pub fn of(link: &LinkConfig) -> Self {
+        Self {
+            server: link.server.clone(),
+            fingerprint: match &link.trust {
+                Trust::Pinned(fp) => format_fingerprint(fp),
+                Trust::FirstUse(_) => String::new(),
+            },
+        }
+    }
+}
+
+/// 服务器地址要写成 `host:port`：端口 1~65535，主机名里不能有空白，IPv6 地址写在方括号里
+/// （和 Android 的设置、控制台的 `validServer` 一样）
+fn check_server(s: &str) -> Result<()> {
+    let Some((host, port)) = s.rsplit_once(':') else {
+        bail!("the server address must be host:port, got {s:?}");
+    };
+    if host.is_empty() || host.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("invalid server host {host:?}");
+    }
+    if port.is_empty()
+        || !port.bytes().all(|b| b.is_ascii_digit())
+        || !port.parse::<u16>().is_ok_and(|p| p != 0)
+    {
+        bail!("invalid server port {port:?}");
+    }
+    let bracketed = host.starts_with('[');
+    if bracketed != host.ends_with(']') || (!bracketed && host.contains(':')) {
+        bail!("write IPv6 server addresses in brackets, like [2001:db8::1]:4433");
+    }
+    Ok(())
+}
+
+/// 控制台的服务器设置里显示的
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    /// 现在用的地址
+    pub server: String,
+    /// 固定的证书指纹（64 位小写十六进制），空字符串：没有固定
+    pub fingerprint: String,
+    /// 没有固定指纹时，第一次连上这个服务器时记住的证书指纹（还没连上过时没有）
+    pub remembered: Option<String>,
+    /// 编译进程序的地址和指纹（"恢复默认"用）
+    pub default_server: String,
+    pub default_fingerprint: String,
+}
+
+/// 现在的服务器设置（要读配置文件里记住的证书：不在主线程、异步任务里调用）
+pub fn server_config() -> ServerConfig {
+    let link = link();
+    let now = ServerChoice::of(&link);
+    let remembered = match &link.trust {
+        Trust::FirstUse(store) => store.load(&link.server).map(|fp| format_fingerprint(&fp)),
+        Trust::Pinned(_) => None,
+    };
+    ServerConfig {
+        server: now.server,
+        fingerprint: now.fingerprint,
+        remembered,
+        default_server: DEFAULT_SERVER.trim().to_string(),
+        default_fingerprint: default_fingerprint(),
+    }
+}
+
+/// 编译进程序的指纹，整理成 64 位小写十六进制（没有就是空字符串）
+fn default_fingerprint() -> String {
+    parse_fingerprint(DEFAULT_SERVER_FP)
+        .ok()
+        .flatten()
+        .map(|fp| format_fingerprint(&fp))
+        .unwrap_or_default()
+}
+
+/// 换中转服务器的设置（控制台里改的）：先写进配置文件，写进去了再换（写不进去就不换，不然重新启动之后又变回去），
+/// 本进程里的被控端和控制台随之用新的设置重新连接（见 [`watch_link`]）。要写文件：不在主线程、异步任务里调用
+pub fn set_server(c: &ServerChoice) -> Result<()> {
+    edit(|doc| {
+        put_server(doc, c);
+        Ok(())
+    })?;
+    apply_server(c);
+    Ok(())
+}
+
+/// 只换本进程用的，不写配置文件（Windows 安装版的托盘：配置文件由服务里的被控端写，它换好了托盘跟着换，
+/// 见 `winsvc::ipc`）。和现在的一样时什么也不做，返回有没有换
+pub fn apply_server(c: &ServerChoice) -> bool {
+    LINK.send_if_modified(|link| {
+        if ServerChoice::of(link) == *c {
+            return false;
+        }
+        info!(
+            server = %c.server,
+            pinned = !c.fingerprint.is_empty(),
+            "relay server settings changed"
+        );
+        *link = new_link(&c.server, &c.fingerprint);
+        true
+    })
+}
+
+/// 写入 `server` 和 `server_fp`。和编译进程序的一样时去掉这一项：之后跟着程序里的走
+fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
+    if c.server == DEFAULT_SERVER.trim() {
+        remove_setting(doc, "server");
+    } else {
+        put_setting(doc, "server", toml_edit::value(&c.server), server_note);
+    }
+    if c.fingerprint == default_fingerprint() {
+        remove_setting(doc, "server_fp");
+    } else {
+        // 空字符串也要写上：编译进程序的有指纹时，它表示"不固定"
+        put_setting(
+            doc,
+            "server_fp",
+            toml_edit::value(&c.fingerprint),
+            server_fp_note,
+        );
+    }
+}
+
+/// `server` 前面的说明（控制台里改的时候加上；模板里只有注释掉的示例）
+fn server_note() -> String {
+    tr!(
+        "# 中转服务器地址 host:port（UDP），在控制台里修改时记下（点标签栏右侧的服务器状态）。删掉这一项就用编译进程序的地址\n",
+        "# Relay server address host:port (UDP), saved when you change it in the console (click the server status on the right of the tab bar). Delete this line to use the address built into the program\n"
+    )
+}
+
+/// `server_fp` 前面的说明
+fn server_fp_note() -> String {
+    tr!(
+        "# 中转服务器证书的 SHA-256 指纹，在控制台里修改时记下。\"\" 表示不固定：第一次连接时记住服务器的证书。删掉这一项就用编译进程序的指纹\n",
+        "# SHA-256 fingerprint of the relay server certificate, saved when you change it in the console. \"\" means no fixed fingerprint: the server's certificate is remembered on the first connection. Delete this line to use the built-in fingerprint\n"
+    )
+}
+
+/// 现在是否固定了服务器证书指纹（否则第一次连接时记下，控制台据此说明）
 pub fn pinned() -> bool {
     link().pinned()
 }
@@ -406,6 +585,7 @@ fn template_windows(server: &str, fp: &str) -> String {
 # 不小心删掉了也没关系：Airhand 会按默认配置重新生成，控制码和我的设备不会丢。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
+# 服务器地址和下面的证书指纹也可以在控制台里修改（点标签栏右侧的服务器状态），马上生效
 # server = "relay.example.com:4433"
 
 # 中转服务器证书的 SHA-256 指纹（服务器日志里打印的 64 位十六进制，可以用 : 或空格分隔）。
@@ -426,6 +606,7 @@ autostart = true
 # If it gets deleted by accident, Airhand recreates it with the default settings, keeping the control code and your devices.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
+# The address and the certificate fingerprint below can also be changed in the console (click the server status on the right of the tab bar), taking effect right away
 # server = "relay.example.com:4433"
 
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
@@ -462,6 +643,7 @@ fn template_user(server: &str, fp: &str) -> String {
 # 里面的控制码能用来控制电脑，所以只有你的账户能读写这个文件（权限 600），不要发给别人。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
+# 服务器地址和下面的证书指纹也可以在控制台里修改（点标签栏右侧的服务器状态），马上生效
 # server = "relay.example.com:4433"
 
 # 中转服务器证书的 SHA-256 指纹（服务器日志里打印的 64 位十六进制，可以用 : 或空格分隔）。
@@ -479,6 +661,7 @@ fn template_user(server: &str, fp: &str) -> String {
 # The control codes in it can be used to control computers, so only your account can read and write it (mode 600). Don't share it.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
+# The address and the certificate fingerprint below can also be changed in the console (click the server status on the right of the tab bar), taking effect right away
 # server = "relay.example.com:4433"
 
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
@@ -519,13 +702,26 @@ fn last() -> MutexGuard<'static, Option<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：服务器等设置回到默认，
-/// 状态接着用——开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
+/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
+/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、
+/// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
     let Some(old) = before.and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return Ok(doc);
     };
+    // 服务器设置：丢了的话本机就连不上原来的服务器了
+    if let Some(v) = old
+        .get("server")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        put_setting(&mut doc, "server", toml_edit::value(v), server_note);
+    }
+    if let Some(v) = old.get("server_fp").and_then(Item::as_str) {
+        put_setting(&mut doc, "server_fp", toml_edit::value(v), server_fp_note);
+    }
     // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
         && (doc.contains_key("autostart") || cfg!(target_os = "macos"))
@@ -957,6 +1153,60 @@ fn put_setting(doc: &mut DocumentMut, key: &str, value: Item, note: fn() -> Stri
     doc.insert(key, value);
     if let Some(mut key) = doc.as_table_mut().key_mut(key) {
         key.leaf_decor_mut().set_prefix(prefix);
+    }
+}
+
+/// 去掉文件开头的一项设置（连同它前面的说明）。文件开头的说明属于排在最前面的那一项（见 [`put_setting`]）：
+/// 去掉的是它的话，开头的说明（最后一个空行之前的部分）留给新的第一项（下一项设置，没有了就是第一个表）
+fn remove_setting(doc: &mut DocumentMut, key: &str) {
+    let first = doc
+        .iter()
+        .find(|(_, item)| item.is_value())
+        .is_some_and(|(k, _)| k == key);
+    let prefix = doc
+        .as_table()
+        .key(key)
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .unwrap_or_default()
+        .to_string();
+    if doc.remove(key).is_none() || !first {
+        return;
+    }
+    let Some(i) = prefix.rfind("\n\n") else {
+        return;
+    };
+    let head = &prefix[..=i];
+    if head.trim().is_empty() {
+        return;
+    }
+    let join = |old: &str| format!("{head}\n{}", old.trim_start_matches('\n'));
+    let next_value = doc
+        .iter()
+        .find(|(_, item)| item.is_value())
+        .map(|(k, _)| k.to_string());
+    if let Some(next) = next_value {
+        if let Some(mut k) = doc.as_table_mut().key_mut(&next) {
+            let old = k
+                .leaf_decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .unwrap_or_default()
+                .to_string();
+            k.leaf_decor_mut().set_prefix(join(&old));
+        }
+    } else if let Some(table) = doc
+        .iter_mut()
+        .find(|(_, item)| item.is_table())
+        .and_then(|(_, item)| item.as_table_mut())
+    {
+        let old = table
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .unwrap_or_default()
+            .to_string();
+        table.decor_mut().set_prefix(join(&old));
     }
 }
 
@@ -1736,7 +1986,7 @@ mod tests {
         assert!(doc.to_string().contains("[code]"));
     }
 
-    /// 文件被删掉后重新生成：服务器等设置回到默认，控制码、开机自动启动、我的设备接着用
+    /// 文件被删掉后重新生成：服务器设置、控制码、开机自动启动、我的设备接着用
     #[test]
     fn regenerate_keeps_state() {
         let mut doc: DocumentMut = template().parse().unwrap();
@@ -1754,7 +2004,8 @@ mod tests {
 
         let after = regenerate(Some(&before)).unwrap().to_string();
         let s = parse(&after).unwrap();
-        assert_eq!(s.server, DEFAULT_SERVER);
+        assert_eq!(s.server, "relay.example.com:4433");
+        assert_eq!(s.server_fp, DEFAULT_SERVER_FP);
         assert_eq!(s.code(), Some(code));
         // 开机自动启动（Windows）、登录时自动启动的记录（macOS）接着用；Linux 没有这一项，是默认值
         assert_eq!(s.autostart, cfg!(target_os = "linux"));
@@ -1924,6 +2175,141 @@ mod tests {
         STOP_KEEPING.store(true, std::sync::atomic::Ordering::Relaxed);
         std::thread::sleep(KEEP_CHECK * 4);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// 服务器地址：host:port，端口 1~65535，IPv6 写在方括号里（和控制台的 validServer、Android 的设置一样）
+    #[test]
+    fn server_address_rules() {
+        for ok in [
+            "relay.example.com:4433",
+            "127.0.0.1:1",
+            "[2001:db8::1]:65535",
+            "中转.example:4433",
+        ] {
+            assert!(check_server(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            "relay.example.com",
+            ":4433",
+            "relay:",
+            "relay:0",
+            "relay:65536",
+            "relay:+443",
+            "relay:44a",
+            "re lay:4433",
+            "2001:db8::1:4433",
+            "[2001:db8::1:4433",
+        ] {
+            assert!(check_server(bad).is_err(), "{bad}");
+        }
+        // 填的时候带了空白、指纹带冒号和大写：整理之后再用
+        let c = ServerChoice::new(" relay:4433 \n", &["AB"; 32].join(":")).unwrap();
+        assert_eq!(c.server, "relay:4433");
+        assert_eq!(c.fingerprint, "ab".repeat(32));
+        assert_eq!(
+            ServerChoice::new("relay:4433", " ").unwrap().fingerprint,
+            ""
+        );
+        assert!(ServerChoice::new("relay:4433", "abcd").is_err());
+        assert!(ServerChoice::new("relay", "").is_err());
+    }
+
+    /// 控制台里改的服务器设置：写在开头的设置里、带说明，读得回来；再改只改值；改回编译进程序的就去掉这一项，
+    /// 文件开头的说明和模板里原有的说明一行都不少
+    #[test]
+    fn server_settings_are_saved() {
+        let tpl = template();
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        let fp = "cd".repeat(32);
+        let mine = ServerChoice::new("relay.example.net:4433", &fp).unwrap();
+        put_server(&mut doc, &mine);
+        let text = doc.to_string();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(
+            text.starts_with(tpl.lines().next().unwrap()),
+            "开头的说明不在第一行了"
+        );
+        assert!(
+            at(server_note().lines().next().unwrap()) < at("server = \"relay.example.net:4433\"")
+        );
+        assert!(at(&format!("server_fp = \"{fp}\"")) < at("[code]"));
+        for line in tpl.lines().filter(|l| !l.is_empty()) {
+            assert!(text.contains(line), "少了 {line:?}");
+        }
+        let s = parse(&text).unwrap();
+        assert_eq!(
+            (s.server.as_str(), s.server_fp.as_str()),
+            ("relay.example.net:4433", fp.as_str())
+        );
+
+        // 再改：只改值，说明只有一份。不固定指纹也要写上（编译进程序的可能有指纹）
+        let mut doc: DocumentMut = text.parse().unwrap();
+        put_server(
+            &mut doc,
+            &ServerChoice::new("relay.example.org:4433", "").unwrap(),
+        );
+        let text = doc.to_string();
+        assert_eq!(text.matches("\nserver = ").count(), 1);
+        assert_eq!(
+            text.matches(server_note().lines().next().unwrap()).count(),
+            1
+        );
+        let s = parse(&text).unwrap();
+        assert_eq!(s.server, "relay.example.org:4433");
+        if DEFAULT_SERVER_FP.is_empty() {
+            assert!(!text.contains("\nserver_fp = "));
+        } else {
+            assert!(text.contains("\nserver_fp = \"\""));
+            assert_eq!(s.server_fp, "");
+        }
+        // 文件被删掉重新生成：服务器设置还在
+        let again = parse(&regenerate(Some(&text)).unwrap().to_string()).unwrap();
+        assert_eq!((again.server, again.server_fp), (s.server, s.server_fp));
+
+        // 改回编译进程序的：两项都去掉，文件回到原来的样子
+        let mut doc: DocumentMut = text.parse().unwrap();
+        put_server(
+            &mut doc,
+            &ServerChoice::new(DEFAULT_SERVER, DEFAULT_SERVER_FP).unwrap(),
+        );
+        let text = doc.to_string();
+        assert_eq!(text, tpl);
+        assert_eq!(parse(&text).unwrap(), Settings::default());
+
+        // 前面已经有别的设置（界面语言）时也一样：去掉之后开头的说明还在第一行，别的设置不动
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_server(&mut doc, &mine);
+        put_language(&mut doc, Lang::En);
+        put_server(
+            &mut doc,
+            &ServerChoice::new(DEFAULT_SERVER, DEFAULT_SERVER_FP).unwrap(),
+        );
+        let text = doc.to_string();
+        assert!(
+            text.starts_with(tpl.lines().next().unwrap()),
+            "开头的说明不在第一行了"
+        );
+        for line in tpl.lines().filter(|l| !l.is_empty()) {
+            assert!(text.contains(line), "少了 {line:?}");
+        }
+        assert!(
+            !text.contains("\nserver = ") && !text.contains(server_note().lines().next().unwrap())
+        );
+        let s = parse(&text).unwrap();
+        assert_eq!(s.language, Some(Lang::En));
+        assert_eq!(s.server, DEFAULT_SERVER);
+
+        // 用户自己写的 server（没有我们的说明）：改的时候只改值，留着他的注释
+        let hand = tpl.replacen(
+            "# server = \"relay.example.com:4433\"",
+            "# 我的服务器\nserver = \"relay.example.com:4433\"",
+            1,
+        );
+        let mut doc: DocumentMut = hand.parse().unwrap();
+        put_server(&mut doc, &mine);
+        let text = doc.to_string();
+        assert!(text.contains("# 我的服务器\nserver = \"relay.example.net:4433\""));
     }
 
     /// macOS 的配置目录以 bundle ID 命名，要和 tauri.conf.json 一致
