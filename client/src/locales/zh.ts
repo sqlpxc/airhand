@@ -41,7 +41,7 @@ export default {
 
   // 设置（标签栏右侧的齿轮）
   "menu.title": "设置",
-  "menu.version": "v{version} · 控制端模式",
+  "menu.version": "v{version} · 桌面控制台",
   "menu.versionWeb": "v{version} · 网页控制台",
   "menu.name": "本机名称",
   "menu.nameHintWeb": "对方电脑上显示的控制端名称（AIRHAND_NAME）",
@@ -50,8 +50,6 @@ export default {
   "menu.configHint": "设置和我的设备都保存在这个文件里",
   "menu.copy": "复制",
   "menu.copied": "已复制",
-  "menu.toHost": "切换为被控端",
-  "menu.toHostHint": "关闭控制台，让这台电脑可以被别人控制",
   "menu.shortcuts": "键盘快捷键",
   "menu.shortcutsHint": "没有在操作远程电脑时可用",
   "shortcut.newTab": "新建连接",
@@ -92,13 +90,10 @@ export default {
   "update.problem.noPermission": "没有权限替换 Airhand，请用管理员账户更新，或者从发布页面手动下载",
   "update.problem.install": "安装失败（{detail}）",
 
-  // 关闭控制台 / 切换为被控端之前确认
+  // 关闭控制台之前确认
   "confirm.close.title": "关闭控制台？",
-  "confirm.close.body": "将断开 {n} 个远程连接，本机回到被控端模式。",
+  "confirm.close.body": "将断开 {n} 个远程连接。本机照样可以被控制。",
   "confirm.close.ok": "断开并关闭",
-  "confirm.toHost.title": "切换为被控端？",
-  "confirm.toHost.body": "将断开 {n} 个远程连接并关闭控制台。",
-  "confirm.toHost.ok": "断开并切换",
   "confirm.cancel": "取消",
 
   // 新建连接

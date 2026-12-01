@@ -37,7 +37,7 @@ const en: Record<MsgKey, Msg> = {
   "server.unpinnedHint": "No certificate fingerprint configured: the server's certificate was remembered on the first connection, and a different one is refused.",
 
   "menu.title": "Settings",
-  "menu.version": "v{version} · Controller mode",
+  "menu.version": "v{version} · Desktop console",
   "menu.versionWeb": "v{version} · Web console",
   "menu.name": "This computer",
   "menu.nameHintWeb": "The name remote computers see for this console (AIRHAND_NAME)",
@@ -46,8 +46,6 @@ const en: Record<MsgKey, Msg> = {
   "menu.configHint": "Settings and My devices are saved in this file",
   "menu.copy": "Copy",
   "menu.copied": "Copied",
-  "menu.toHost": "Switch to host",
-  "menu.toHostHint": "Close the console and let others control this computer",
   "menu.shortcuts": "Keyboard shortcuts",
   "menu.shortcutsHint": "Available when you're not controlling a remote computer",
   "shortcut.newTab": "New connection",
@@ -89,12 +87,8 @@ const en: Record<MsgKey, Msg> = {
 
   "confirm.close.title": "Close the console?",
   "confirm.close.body": (p) =>
-    `${p.n} remote ${plural(p.n, "connection", "connections")} will be disconnected, and this computer goes back to host mode.`,
+    `${p.n} remote ${plural(p.n, "connection", "connections")} will be disconnected. This computer can still be controlled.`,
   "confirm.close.ok": "Disconnect and close",
-  "confirm.toHost.title": "Switch to host?",
-  "confirm.toHost.body": (p) =>
-    `${p.n} remote ${plural(p.n, "connection", "connections")} will be disconnected and the console will close.`,
-  "confirm.toHost.ok": "Disconnect and switch",
   "confirm.cancel": "Cancel",
 
   "connect.title": "Connect to a remote computer",

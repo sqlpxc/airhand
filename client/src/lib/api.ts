@@ -444,8 +444,6 @@ export interface Backend {
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
   localClipboardText(): Promise<string>;
-  /** 切换到被控端（只有桌面版） */
-  switchToHost(): Promise<void>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */
   setLanguage(lang: Lang): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
@@ -502,7 +500,7 @@ export interface WindowFrame {
   onResized(cb: () => void): () => void;
   /** 请求关闭：和点系统的关闭按钮、Alt+F4 一样，先经过 onCloseRequested */
   close(): Promise<void>;
-  /** 直接关闭，不再询问（关闭控制台 = 回到被控端模式） */
+  /** 直接关闭，不再询问（关闭控制台 = 断开所有会话；本机的被控端不受影响） */
   destroy(): Promise<void>;
   /** 用户要关闭窗口：回调返回 false 时先不关（界面询问之后再调用 destroy）。返回取消订阅的函数 */
   onCloseRequested(cb: () => boolean): () => void;

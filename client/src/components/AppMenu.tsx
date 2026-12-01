@@ -1,16 +1,16 @@
 // 标签栏右侧的两个按钮：
 // * 服务器状态（ServerIndicator）：一直写着在线 / 连接中 / 离线，点开是服务器的详情，弹出层就在它下面；
-// * 设置（SettingsButton）：本机名称、语言、配置文件、更新（桌面版）、切换为被控端、快捷键说明。
+// * 设置（SettingsButton）：本机名称、语言、配置文件、更新（桌面版）、快捷键说明。
 //   找到了新版本时齿轮上有个小点。
 //
 // 以前主菜单在最左边的 Logo 上：macOS 上和系统的红绿灯按钮挤在一起，点服务器状态也会在最左边弹出菜单。
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { api, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { focusActive, requestToHost } from "../lib/actions";
+import { focusActive } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { serverStatus, useStore } from "../lib/store";
-import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconSwap, IconWarn } from "./Icons";
+import { IconCheck, IconChevron, IconCopy, IconKeyboard, IconRefresh, IconServer, IconSettings, IconWarn } from "./Icons";
 import { Logo } from "./Logo";
 import { Popover } from "./Popover";
 
@@ -91,24 +91,9 @@ function AppMenu({ onClose }: { onClose: () => void }) {
 
       <UpdateGroup />
 
-      {/* 网页版没有被控端模式，浏览器也会拦下这些快捷键 */}
+      {/* 网页版：浏览器会拦下这些快捷键。桌面版没有“切换为被控端”：被控端一直运行，打开控制台时本机照样能被控制 */}
       {!web && (
         <div className="am-actions">
-          <button
-            className="am-item"
-            onClick={() => {
-              onClose();
-              requestToHost();
-            }}
-          >
-            <span className="am-item-icon">
-              <IconSwap size={16} />
-            </span>
-            <span className="am-item-text">
-              {t("menu.toHost")}
-              <span className="muted small block">{t("menu.toHostHint")}</span>
-            </span>
-          </button>
           <button className={`am-item ${keys ? "open" : ""}`} aria-expanded={keys} onClick={() => setKeys((k) => !k)}>
             <span className="am-item-icon">
               <IconKeyboard size={16} />

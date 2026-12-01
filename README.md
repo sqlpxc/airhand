@@ -133,7 +133,7 @@ The server address and fingerprint can also be changed later in [`config.toml`](
 
 1. Install Airhand on both computers (on Windows run the installer: installing for all users needs administrator rights, installing just for yourself doesn't but can't control the lock screen and UAC prompts; on macOS grant the permissions it asks for the first time)
 2. On the computer **to be controlled**, right-click the tray icon (on macOS, click the menu bar icon) to see its 6-digit **control code**
-3. On **your** computer, choose **Open console** from the tray menu (**Switch to controller** on macOS / Linux) and enter the code. The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed
+3. On **your** computer, choose **Open console** from the tray menu and enter the code (this computer can still be controlled while the console is open). The first time you connect to that computer, also enter the 6-digit **pairing code** from its tray menu; after that it isn't needed
 
 The full guide is in [Usage](docs/usage.md).
 

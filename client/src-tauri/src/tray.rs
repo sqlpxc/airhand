@@ -1,5 +1,6 @@
-//! 系统托盘：图标 + 右键菜单（模式、服务器状态、控制码、切换模式、开机自动启动 / 登录时自动启动（macOS、
+//! 系统托盘：图标 + 右键菜单（被控端的服务器状态、控制码、打开控制台、开机自动启动 / 登录时自动启动（macOS、
 //! Windows 仅为当前用户安装）、结束远程后锁屏、不自动睡眠（macOS）、远程控制时暂停隔空投送（macOS）、更新、语言、退出）。
+//! 被控端一直运行，打开控制台也不停：菜单和图标显示的总是被控端的状态（控制台自己显示它和服务器的连接）。
 
 use std::sync::OnceLock;
 
@@ -9,7 +10,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Wry};
 
 use crate::i18n::{self, Lang};
-use crate::status::{AppStatus, HOST_WITH_CONSOLE, Mode, ServiceStatus};
+use crate::status::{AppStatus, ServiceStatus};
 use crate::update::{Channel, UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::{Problem, ServerState};
 
@@ -95,7 +96,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<TrayIcon> {
                 TrayIconEvent::DoubleClick {
                     button: MouseButton::Left,
                     ..
-                } => crate::set_mode(tray.app_handle(), Mode::Controller),
+                } => crate::open_console(tray.app_handle()),
                 TrayIconEvent::Click {
                     button: MouseButton::Left,
                     button_state: MouseButtonState::Up,
@@ -160,8 +161,9 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
 
     match st.service {
         Some(svc) => service_items(app, &menu, st, svc)?,
-        // Windows 仅为当前用户安装、调试构建：被控端在本进程里，和服务里的一样一直运行，打开控制台也不停
-        None if HOST_WITH_CONSOLE => {
+        // 被控端在本进程里（macOS、Linux，Windows 仅为当前用户安装、调试构建）：和服务里的一样一直运行，
+        // 打开控制台也不停
+        None => {
             host_items(app, &menu, st)?;
             menu.append(&PredefinedMenuItem::separator(app)?)?;
             menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
@@ -176,47 +178,14 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
                     None::<&str>,
                 )?)?;
             }
-        }
-        // macOS / Linux：被控端和控制端轮流运行
-        None => {
-            let mode = match st.mode {
-                Mode::Host => tr!("当前模式：被控端", "Mode: Host"),
-                Mode::Controller => tr!("当前模式：控制端", "Mode: Controller"),
-            };
-            menu.append(&label(app, mode)?)?;
-            if st.mode == Mode::Host {
-                host_items(app, &menu, st)?;
-            } else {
-                menu.append(&label(app, server_line(&st.controller))?)?;
-            }
-            menu.append(&PredefinedMenuItem::separator(app)?)?;
-            match st.mode {
-                Mode::Host => {
-                    menu.append(&item(
-                        app,
-                        "to_controller",
-                        tr!("切换为控制端", "Switch to controller"),
-                    )?)?;
-                }
-                Mode::Controller => {
-                    menu.append(&item(app, "console", tr!("打开控制台", "Open console"))?)?;
-                    menu.append(&item(
-                        app,
-                        "to_host",
-                        tr!("切换为被控端", "Switch to host"),
-                    )?)?;
-                }
-            }
             #[cfg(target_os = "macos")]
             if let Some(s) = st.login_item {
                 menu.append(&login_item_entry(app, s)?)?;
             }
         }
     }
-    // 被控端的设置：被控端在运行（Windows 安装版：连上了服务里的被控端）、知道现在的设置时才有
-    if st.shows_host()
-        && let Some(on) = st.host.lock_on_end
-    {
+    // 被控端的设置：知道现在的设置时才有（被控端启动了；Windows 安装版：连上了服务里的被控端）
+    if let Some(on) = st.host.lock_on_end {
         menu.append(&CheckMenuItem::with_id(
             app,
             "lock_on_end",
@@ -226,10 +195,8 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // 不自动睡眠（macOS，见 host::power）：同上，只在被控端在运行、知道现在的设置时才有
-    if st.shows_host()
-        && let Some(on) = st.host.prevent_sleep
-    {
+    // 不自动睡眠（macOS，见 host::power）：同上，只在知道现在的设置时才有
+    if let Some(on) = st.host.prevent_sleep {
         menu.append(&CheckMenuItem::with_id(
             app,
             "prevent_sleep",
@@ -239,7 +206,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算，两种模式里都有
+    // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算
     #[cfg(target_os = "macos")]
     awdl_items(app, &menu)?;
     #[cfg(target_os = "macos")]
@@ -789,11 +756,7 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     }
     // Windows 安装版：没连上服务里的被控端时，被控端的状态没有意义
     let host_known = st.service.is_none_or(|s| s.connected);
-    let online = if st.shows_host() {
-        host_known && st.host.server == ServerState::Connected
-    } else {
-        st.controller == ServerState::Connected
-    };
+    let online = host_known && st.host.server == ServerState::Connected;
     let _ = tray.set_icon(Some(if online {
         icon_online()
     } else {
@@ -803,39 +766,31 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
         let code = airhand_proto::format_code(code);
         tr!("控制码 {code}", "Control code {code}")
     };
-    let (shown, server, code) = if st.shows_host() {
-        (Mode::Host, &st.host.server, st.host.code)
-    } else {
-        (Mode::Controller, &st.controller, None)
-    };
     let controllers = st.host.controllers.len();
-    let tip = match (shown, server, code) {
-        (Mode::Host, _, _) if !host_known => match st.service {
+    let tip = match (&st.host.server, st.host.code) {
+        _ if !host_known => match st.service {
             Some(s) if s.running => tr!("Airhand · 被控端", "Airhand · Host"),
             _ => tr!(
                 "Airhand · 被控端服务未运行",
                 "Airhand · Host service not running"
             ),
         },
-        (Mode::Host, ServerState::Connected, Some(code)) if controllers > 0 => {
+        (ServerState::Connected, Some(code)) if controllers > 0 => {
             format!(
                 "Airhand · {}\n{}",
                 controlled_by(controllers),
                 code_line(code)
             )
         }
-        (Mode::Host, ServerState::Connected, Some(code)) => {
+        (ServerState::Connected, Some(code)) => {
             format!("Airhand · {}\n{}", tr!("被控端", "Host"), code_line(code))
         }
-        (Mode::Host, ServerState::Connected, None) => tr!("Airhand · 被控端", "Airhand · Host"),
-        (Mode::Controller, ServerState::Connected, _) => {
-            tr!("Airhand · 控制端", "Airhand · Controller")
-        }
-        (_, ServerState::Connecting, _) => tr!(
+        (ServerState::Connected, None) => tr!("Airhand · 被控端", "Airhand · Host"),
+        (ServerState::Connecting, _) => tr!(
             "Airhand · 正在连接服务器…",
             "Airhand · Connecting to server…"
         ),
-        (_, ServerState::Disconnected { .. }, _) => tr!(
+        (ServerState::Disconnected { .. }, _) => tr!(
             "Airhand · 未连接服务器",
             "Airhand · Not connected to server"
         ),

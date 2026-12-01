@@ -1,34 +1,20 @@
-//! 全局运行状态（模式 / 被控端 / 控制端与服务器的连接），托盘菜单据此刷新。
+//! 全局运行状态（被控端、控制台开没开），托盘菜单据此刷新。
+//!
+//! 被控端和控制端不互斥：被控端一直运行（本进程里，或者 Windows 安装版的系统服务里），打开控制台时本机照样能被控制。
 
 use std::sync::Arc;
 
 use airhand_link::ServerState;
-use airhand_link::net::Report;
 use airhand_proto::signal::Peer;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Mode {
-    /// 被控端（默认）：控制台没有打开。Windows 上被控端一直在运行（见 [`HOST_WITH_CONSOLE`]），这里只表示控制台没有打开
-    Host,
-    /// 控制端（控制台打开着）
-    Controller,
-}
-
-/// 打开控制台（控制端模式）时被控端照常运行，本机照样能被控制：Windows 上被控端不管在系统服务里
-/// （为所有用户安装）还是在本进程里（仅为当前用户安装、调试构建）都一直运行，模式只表示控制台开没开。
-/// macOS / Linux 上本进程里的被控端和控制端轮流运行：打开控制台时被控端停下，关掉控制台再启动
-pub const HOST_WITH_CONSOLE: bool = cfg!(windows);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppStatus {
-    pub mode: Mode,
+    /// 控制台开着：控制端服务（控制台的身份）在运行。和被控端无关，被控端一直运行
+    pub console: bool,
     /// 被控端
     pub host: HostStatus,
-    /// 控制端与服务器的连接（控制端模式）
-    pub controller: ServerState,
     /// Windows 安装版：被控端运行在系统服务里（见 [`crate::winsvc`]）；被控端在本进程里运行时为 `None`
     pub service: Option<ServiceStatus>,
     /// Windows 仅为当前用户安装（见 `winsvc::user`）：登录时自动启动打开了没有。
@@ -41,29 +27,6 @@ pub struct AppStatus {
     pub(crate) login_item: Option<crate::login_item::State>,
     /// 自动更新（见 [`crate::update`]）：托盘菜单和控制台的设置里显示
     pub update: crate::update::UpdateStatus,
-}
-
-impl Default for AppStatus {
-    fn default() -> Self {
-        Self {
-            mode: Mode::Host,
-            host: HostStatus::default(),
-            controller: ServerState::Connecting,
-            service: None,
-            #[cfg(windows)]
-            user_autostart: None,
-            #[cfg(target_os = "macos")]
-            login_item: None,
-            update: crate::update::UpdateStatus::default(),
-        }
-    }
-}
-
-impl AppStatus {
-    /// 托盘要不要显示被控端的状态：被控端一直运行时（Windows）一直显示，否则只在被控端模式显示
-    pub fn shows_host(&self) -> bool {
-        HOST_WITH_CONSOLE || self.mode == Mode::Host
-    }
 }
 
 /// 被控端的状态。Windows 安装版由系统服务里的被控端经命名管道发给托盘（见 `winsvc::ipc`）
@@ -134,16 +97,4 @@ pub type StatusHub = Arc<watch::Sender<AppStatus>>;
 
 pub fn new_hub() -> StatusHub {
     Arc::new(watch::Sender::new(AppStatus::default()))
-}
-
-/// 把控制端与服务器的连接状态写进 `hub`
-pub fn controller_reporter(hub: &StatusHub) -> Report {
-    let hub = hub.clone();
-    Arc::new(move |s| {
-        hub.send_if_modified(|st| {
-            let changed = st.controller != s;
-            st.controller = s;
-            changed
-        });
-    })
 }

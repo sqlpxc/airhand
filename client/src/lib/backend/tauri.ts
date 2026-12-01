@@ -69,10 +69,6 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<string>("clipboard_text");
   }
 
-  switchToHost() {
-    return invoke<void>("switch_to_host");
-  }
-
   loadDevices() {
     return invoke<SavedDevice[]>("devices_load");
   }

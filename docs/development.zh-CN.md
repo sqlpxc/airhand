@@ -81,7 +81,8 @@ cargo test --lib clipfiles -- --ignored --test-threads=1
 ## 调试工具
 
 ```bash
-# client/：直接进入控制端的调试构建；AIRHAND_LOG 控制日志级别
+# client/：只当控制端的调试构建：直接打开控制台，不启动本机的被控端（免得和下面的 headless_host 抢同一个控制码）；
+# AIRHAND_LOG 控制日志级别
 AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev
 # client/：音画同步实测（被控端播放闪白 + 短音，用法见脚本开头）
 node scripts/measure-avsync.mjs <控制码> [配对码]

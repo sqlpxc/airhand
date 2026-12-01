@@ -82,7 +82,8 @@ cargo test --lib clipfiles -- --ignored --test-threads=1
 ## Debugging tools
 
 ```bash
-# client/: debug build that starts straight in controller mode; AIRHAND_LOG sets the log level
+# client/: controller-only debug build: opens the console right away and doesn't start this computer's host
+# (so it doesn't fight the headless_host below over the same control code); AIRHAND_LOG sets the log level
 AIRHAND_DEV_CONTROLLER=1 AIRHAND_LOG=debug npm run tauri dev
 # client/: A/V sync measurement (the host plays a white flash + short beep; usage at the top of the script)
 node scripts/measure-avsync.mjs <control-code> [pairing-code]

@@ -1,8 +1,8 @@
 //! Airhand 客户端：同一个二进制既是被控端也是控制端。
 //!
-//! * 启动后默认是**被控端**：只有托盘图标，没有任何窗口；
-//! * 托盘菜单可切换为**控制端**：打开现代化控制台，可同时控制多台电脑。Windows 上打开控制台时被控端照常运行，
-//!   macOS / Linux 上被控端暂停、关掉控制台再恢复（见 [`status::HOST_WITH_CONSOLE`]）；
+//! * **被控端**一直运行：启动后只有托盘图标，没有任何窗口；
+//! * 托盘菜单里**打开控制台**（控制端）：现代化控制台，可同时控制多台电脑。被控端和控制端不互斥，
+//!   控制台开着时本机照样能被控制，所以忘了关控制台也不会让本机连不上；
 //! * Windows 需要安装：为所有用户安装时被控端作为系统服务运行（见 `winsvc`），托盘只负责显示和操作；
 //!   仅为当前用户安装时（见 `winsvc::user`）没有系统服务，和调试构建直接运行时一样，被控端在本进程里运行。
 //!   macOS / Linux 的被控端一直在本进程里运行；
@@ -48,8 +48,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use airhand_link::Problem;
 use airhand_link::secure::Identity;
-use airhand_link::{Problem, ServerState};
 use serde::Serialize;
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -57,21 +57,19 @@ use tracing::{info, warn};
 
 use host::{HostCmd, HostCode, HostService};
 use i18n::Lang;
-use status::{HostStatus, Mode, StatusHub};
+use status::StatusHub;
 
 const CONSOLE: &str = "main";
 
-/// 正在退出（或卸载）：关掉控制台时不再切回被控端（见 [`on_console_destroyed`]）
+/// 正在退出（或卸载）：不再弹提示（见 `clipfiles::macos`）
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 pub struct AppState {
     hub: StatusHub,
     services: Mutex<Services>,
-    /// 本机的控制码：本进程里的被控端停下再启动（macOS / Linux 打开、关掉控制台）时接着用它
-    host_code: HostCode,
     console_opening: AtomicBool,
     webview_dirs: Mutex<Vec<PathBuf>>,
-    /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作），切换模式不影响它
+    /// Windows 安装版：被控端在系统服务里运行（托盘只负责显示和操作）
     #[cfg_attr(not(windows), allow(dead_code))]
     service_mode: bool,
     /// 控制台连过来的 WebSocket 地址（第一次要的时候开始监听，见 [`console`]）
@@ -83,7 +81,7 @@ pub struct AppState {
 #[derive(Default)]
 struct Services {
     host: Option<Hosting>,
-    /// 控制端模式：控制台的身份（端到端加密）。控制端服务每个控制台连接一个，在 [`console`] 里
+    /// 控制台开着时：控制台的身份（端到端加密）。控制端服务每个控制台连接一个，在 [`console`] 里
     controller: Option<Identity>,
 }
 
@@ -163,51 +161,29 @@ impl Hosting {
     }
 }
 
-// ───────────────────────────── 模式切换 ─────────────────────────────
+// ───────────────────────────── 控制台 ─────────────────────────────
 
-/// 切换后台服务（不涉及窗口）。Windows 上被控端一直运行（系统服务里，或者本进程里，见
-/// [`status::HOST_WITH_CONSOLE`]），只启停控制端；macOS / Linux 上本进程里的被控端和控制端轮流运行。
-fn switch_services(app: &AppHandle, mode: Mode) {
+/// 启停控制端服务（不涉及窗口）。被控端不受影响：它一直运行（本进程里，或者 Windows 安装版的系统服务里），
+/// 控制台开着时本机照样能被控制——以前 macOS / Linux 上打开控制台时被控端停下，忘了关控制台本机就连不上了
+fn set_console_service(app: &AppHandle, on: bool) {
     let state = app.state::<AppState>();
-    let current = state.hub.borrow().mode;
-    if current != mode {
-        info!(?mode, "switching mode");
-        // 被控端跟着模式启停（打开控制台时停下）
-        let host_follows = !status::HOST_WITH_CONSOLE;
-        let mut sv = state.services.lock().unwrap();
-        // 先停止旧服务（Drop 即中止并断开连接），再启动新服务
-        sv.controller = None;
-        if host_follows {
-            sv.host = None;
-        }
-        state.hub.send_modify(|s| {
-            s.mode = mode;
-            s.controller = ServerState::Connecting;
-            if host_follows {
-                s.host = HostStatus::default();
-            }
-        });
-        match mode {
-            Mode::Host if host_follows => {
-                sv.host = Some(Hosting::InProcess(HostService::start(
-                    state.hub.clone(),
-                    state.host_code.clone(),
-                )));
-                #[cfg(target_os = "macos")]
-                host::macos::request_permissions();
-            }
-            Mode::Host => {}
-            Mode::Controller => {
-                // 控制台的身份（端到端加密）：第一次用时生成，记进 config.toml。
-                // 控制端服务在控制台连上来时启动（见 console）
-                let (identity, new_key) = config::controller_identity();
-                if let Some(key) = new_key {
-                    save_controller_key(&sv, key);
-                }
-                sv.controller = Some(identity);
-            }
-        }
+    if state.hub.borrow().console == on {
+        return;
     }
+    info!(console = on, "console service");
+    let mut sv = state.services.lock().unwrap();
+    // 关掉：控制台连过来的连接和它的会话随之停下（见 console）
+    sv.controller = None;
+    if on {
+        // 控制台的身份（端到端加密）：第一次用时生成，记进 config.toml。
+        // 控制端服务在控制台连上来时启动（见 console）
+        let (identity, new_key) = config::controller_identity();
+        if let Some(key) = new_key {
+            save_controller_key(&sv, key);
+        }
+        sv.controller = Some(identity);
+    }
+    state.hub.send_modify(|s| s.console = on);
 }
 
 /// 记下控制台新生成的身份。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
@@ -225,16 +201,10 @@ fn save_controller_key(sv: &Services, key: String) {
     });
 }
 
-fn set_mode(app: &AppHandle, mode: Mode) {
-    switch_services(app, mode);
-    match mode {
-        Mode::Controller => open_console(app),
-        Mode::Host => {
-            if let Some(w) = app.get_webview_window(CONSOLE) {
-                let _ = w.destroy();
-            }
-        }
-    }
+/// 打开控制台（已经开着的话带到前台）。关掉控制台就是关掉它的窗口（见 [`on_console_destroyed`]）
+pub(crate) fn open_console(app: &AppHandle) {
+    set_console_service(app, true);
+    show_console_window(app);
 }
 
 /// macOS：是否在程序坞里显示图标（也决定能不能用 Command+Tab 切换到控制台）。
@@ -249,7 +219,7 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
     let _ = app.set_activation_policy(policy);
 }
 
-fn open_console(app: &AppHandle) {
+fn show_console_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
     if let Some(w) = app.get_webview_window(CONSOLE) {
@@ -396,11 +366,8 @@ fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
 }
 
 fn on_console_destroyed(app: &AppHandle) {
-    // 关闭控制台 = 回到默认的被控端模式。退出、卸载时关掉的不算：不要再启动被控端
-    //（卸载时它连上服务器会把控制码写回配置文件）
-    if !EXITING.load(Ordering::Acquire) {
-        switch_services(app, Mode::Host);
-    }
+    // 关掉控制台：控制端服务和它的会话停下。被控端照常运行
+    set_console_service(app, false);
     // 弹出窗口里的画面是控制台画的，控制台没了它们也就没用了
     popout::close_all(app);
     #[cfg(target_os = "macos")]
@@ -418,9 +385,8 @@ fn on_console_destroyed(app: &AppHandle) {
 
 pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     match id {
-        // Windows 安装版从被控端模式打开控制台时，也要启动控制端服务，不能只创建窗口。
-        "to_controller" | "console" => set_mode(app, Mode::Controller),
-        "to_host" => set_mode(app, Mode::Host),
+        // 也要启动控制端服务，不能只创建窗口
+        "console" => open_console(app),
         "lang_zh" => set_lang(app, Lang::Zh),
         "lang_en" => set_lang(app, Lang::En),
         "update_install" | "update_check" | "update_page" => {
@@ -597,8 +563,9 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
     }
 }
 
+/// 单击托盘图标：控制台开着的话带到前台（打开控制台在菜单里，Windows 上还可以双击）
 pub(crate) fn on_tray_left_click(app: &AppHandle) {
-    if app.state::<AppState>().hub.borrow().mode == Mode::Controller {
+    if app.state::<AppState>().hub.borrow().console {
         open_console(app);
     }
 }
@@ -787,13 +754,6 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
     set_update_prefs(&app, None, Some(on));
 }
 
-#[tauri::command]
-async fn switch_to_host(app: AppHandle) -> Result<(), Problem> {
-    let a = app.clone();
-    app.run_on_main_thread(move || set_mode(&a, Mode::Host))
-        .map_err(Problem::failed)
-}
-
 // ───────────────────────────── 入口 ─────────────────────────────
 
 pub fn run() {
@@ -887,7 +847,6 @@ pub fn run() {
         .manage(AppState {
             hub: hub.clone(),
             services: Mutex::default(),
-            host_code: HostCode::default(),
             console_opening: AtomicBool::new(false),
             webview_dirs: Mutex::default(),
             service_mode,
@@ -911,7 +870,6 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
-            switch_to_host,
             devices_load,
             devices_save,
             update_status,
@@ -934,29 +892,35 @@ pub fn run() {
                 let h = handle.clone();
                 winsvc::watch_quit(move || h.exit(0));
             }
-            // 默认以被控端启动
+            // 仅调试构建：只当控制端，方便开发时调试控制端：直接打开控制台，不启动本进程里的被控端。
+            // 同一台机器上调试用的 headless_host 和它读的是同一个配置文件、取回的是同一个控制码，
+            // 两个被控端一起登记会在服务器上互相顶替
+            let dev_controller =
+                cfg!(debug_assertions) && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some();
+            // 被控端一直运行，打开控制台也不停
             let hosting = if service_mode {
-                start_service_link(&handle, &hub)
+                Some(start_service_link(&handle, &hub))
+            } else if dev_controller {
+                None
             } else {
-                let code = app.state::<AppState>().host_code.clone();
-                Hosting::InProcess(HostService::start(hub.clone(), code))
+                Some(Hosting::InProcess(HostService::start(
+                    hub.clone(),
+                    HostCode::default(),
+                )))
             };
-            app.state::<AppState>().services.lock().unwrap().host = Some(hosting);
+            app.state::<AppState>().services.lock().unwrap().host = hosting;
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
             }
-            // 仅调试构建：方便开发时直接进入控制端
-            let dev_controller =
-                cfg!(debug_assertions) && std::env::var_os("AIRHAND_DEV_CONTROLLER").is_some();
             if dev_controller {
-                set_mode(&handle, Mode::Controller);
+                open_console(&handle);
             }
             #[cfg(target_os = "macos")]
             {
-                // 直接进入控制端时用不到被控端的权限，切回被控端时再请求
+                // 只当控制端时用不到被控端的权限
                 if !dev_controller {
                     host::macos::request_permissions();
                 }
@@ -1100,7 +1064,6 @@ fn watch_service_installed(app: AppHandle, instance: single_instance::Guard) {
             }
         }
         info!("Airhand got installed for all users, this copy steps aside");
-        // 关掉控制台时不要切回被控端（见 on_console_destroyed）
         EXITING.store(true, Ordering::Release);
         {
             let state = app.state::<AppState>();

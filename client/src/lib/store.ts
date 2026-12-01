@@ -30,8 +30,8 @@ export interface Recent {
   settings: QualitySettings;
 }
 
-/** 等用户确认的操作：关闭控制台 / 切换为被控端都会断开所有会话 */
-export type Confirm = null | { kind: "close" | "toHost"; sessions: number };
+/** 等用户确认的操作：关闭控制台会断开所有会话 */
+export type Confirm = null | { kind: "close"; sessions: number };
 
 interface State {
   /** 顺序就是标签的顺序 */

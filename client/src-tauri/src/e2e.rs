@@ -897,7 +897,7 @@ async fn e2e_mic() {
     let _ = ctl.send.finish();
 }
 
-/// 被控端停下再启动（macOS / Linux 打开控制台、再关掉，见 `switch_services`）：和托盘一样用同一个 [`HostCode`]。
+/// 被控端停下再启动：用同一个 [`HostCode`]（见它的说明）。
 /// 返回新的被控端、它的状态和它领到的控制码
 async fn restart_host(host: HostService, code: &HostCode) -> (HostService, status::StatusHub, u32) {
     drop(host);
