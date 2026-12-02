@@ -1,15 +1,20 @@
 # Airhand 网页控制台：控制端跑在容器里，用浏览器打开一个端口就能远程控制
 #   启动：AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose up -d
-#        （也可以把这些变量写进本目录的 .env 文件，见 .env.example）
+#        （也可以把这些变量写进本目录的 .env 文件，见 .env.example；拉取发布的镜像，拉不到时从源码构建）
+#   升级：docker compose pull && docker compose up -d
+#   从源码构建：docker compose up -d --build
 #   打开：在这台电脑上用 http://localhost:8080 ，在其它电脑上用 https://<这台电脑的地址>:8080
 #        （自签名证书，浏览器第一次会提示不安全，确认继续即可）
 name: airhand-web
 services:
   airhand-web:
+    # 每个版本发布到 GitHub Container Registry 的镜像（linux/amd64、linux/arm64）；latest 是最新的正式版，
+    # AIRHAND_VERSION 固定版本。本机没有这个镜像时 docker compose up 先拉取，拉不到才用下面的 build 从源码构建；
+    # --build 时总是从源码构建，构建出的镜像也用这个名字（之后 docker compose pull 会换回发布的镜像）
+    image: ghcr.io/sqlpxc/airhand-web:${AIRHAND_VERSION:-latest}
     build:
       context: ..
       dockerfile: web/Dockerfile
-    image: airhand-web:latest
     container_name: airhand-web
     restart: unless-stopped
     ports:

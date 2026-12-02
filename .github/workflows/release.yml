@@ -32,6 +32,15 @@
 #   airhand-server_V_linux-arm64.tar.gz
 #   airhand-server_V_windows-x64.zip
 #   SHA256SUMS.txt
+#
+# Docker 镜像（linux/amd64 + linux/arm64）推送到这个仓库的 GitHub Container Registry，显示在仓库首页右侧的 Packages 里：
+#   ghcr.io/<owner>/airhand-server       中转服务器（server/Dockerfile）
+#   ghcr.io/<owner>/airhand-web          网页控制台（web/Dockerfile）
+# 标签：每个版本都打 V（如 0.4.0-rc.1）；正式版另外更新 X.Y（如 0.4）和 latest。
+# 每个平台在原生机器上编译（不用 QEMU 模拟），先只按摘要推送、不打标签；所有平台都编译成功后，在 Publish 里公开 Release 之前
+# 合成多平台镜像、打上标签。用的是 GITHUB_TOKEN，不用另外配置 Secret。
+# 包第一次推送后默认是私有的：在仓库首页 Packages → 包 → Package settings → Change visibility 改成 Public（两个包各改一次），
+# 别人才能不登录直接 docker pull。
 name: Release
 
 on:
@@ -68,6 +77,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
 
@@ -100,13 +110,18 @@ jobs:
             echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
           fi
 
+          # 镜像名只能是小写
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
           {
             echo "### Airhand $version"
             echo "- Pre-release: $prerelease"
             echo "- Server: \`$AIRHAND_SERVER\`"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
+            echo "- Docker images: \`$registry/airhand-server\`, \`$registry/airhand-web\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ───────────── 桌面客户端 ─────────────
@@ -463,25 +478,110 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # ───────────── Docker 镜像 ─────────────
+
+  # 每个镜像、每个平台在原生机器上编译，只按摘要推送（不打标签）；摘要交给 Publish 合成多平台镜像、打标签（见文件开头）
+  docker:
+    name: Docker ${{ matrix.image }} ${{ matrix.arch }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [server, web]
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      # 网页控制台菜单里显示的版本号（web/Cargo.toml），和其它各端一样以 tag 为准
+      - name: Set version
+        run: node .github/scripts/set-version.mjs "$VERSION"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # 构建上下文是仓库根目录，和 docker-compose.yml / web/docker-compose.yml 一样。
+      # org.opencontainers.image.source 把包关联到这个仓库（从 workflow 推送时 GitHub 也会自动关联）
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ matrix.image }}/Dockerfile
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.title=airhand-${{ matrix.image }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digest"
+          echo "$DIGEST" > "$RUNNER_TEMP/digest/${{ matrix.image }}-${{ matrix.arch }}"
+          echo "$IMAGE@$DIGEST"
+
+      # 名字以 docker-digest- 开头：Publish 下载要发布的文件时按这个前缀排除
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest/*
+          if-no-files-found: error
+
   # ───────────── 发布 ─────────────
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows]
+    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
+      packages: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      REGISTRY: ${{ needs.prepare.outputs.registry }}
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # 要发布的文件；Docker 镜像的摘要（docker-digest-*）不放进 Release
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: "!docker-digest-*"
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: digests
+          pattern: docker-digest-*
           merge-multiple: true
 
       - name: Checksums
@@ -518,8 +618,61 @@ jobs:
           - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
           - Checksums: $(link SHA256SUMS.txt)
 
+          ## Docker images
+
+          linux/amd64 and linux/arm64. Stable releases also update the \`latest\` tag.
+
+          | | Image |
+          |---|---|
+          | Relay server | \`$REGISTRY/airhand-server:$v\` |
+          | Web console | \`$REGISTRY/airhand-web:$v\` |
+
+          The repository's \`docker-compose.yml\` and \`web/docker-compose.yml\` use these images: upgrade with \`docker compose pull && docker compose up -d\` (back up the relay's \`data/\` first). See [Deployment → Images and upgrades](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades).
+
           EOF
           cat notes.md
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # 把各平台按摘要推送的镜像合成一个多平台镜像、打上标签。在公开 Release 之前做：订阅者收到通知时镜像已经拉得到。
+      # 多平台镜像的说明和仓库链接要写在 index 的 annotation 里，GHCR 的包页面才显示
+      - name: Tag Docker images
+        run: |
+          base="${VERSION%%-*}" # 0.4.0-rc.1 → 0.4.0
+          for image in server web; do
+            repo="$REGISTRY/airhand-$image"
+            sources=()
+            for f in digests/"$image"-*; do
+              [ -f "$f" ] && sources+=("$repo@$(cat "$f")")
+            done
+            if [ "${#sources[@]}" -ne 2 ]; then
+              echo "::error::Expected 2 platform digests for airhand-$image, found ${#sources[@]}"
+              exit 1
+            fi
+            tags=(-t "$repo:$VERSION")
+            if [ "$PRERELEASE" = false ]; then
+              tags+=(-t "$repo:${base%.*}" -t "$repo:latest")
+            fi
+            case "$image" in
+              server) desc="Airhand relay server" ;;
+              web) desc="Airhand web console: the controller in a container, used from a browser" ;;
+            esac
+            docker buildx imagetools create "${tags[@]}" \
+              --annotation "index:org.opencontainers.image.title=airhand-$image" \
+              --annotation "index:org.opencontainers.image.description=$desc" \
+              --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GH_REPO" \
+              --annotation "index:org.opencontainers.image.version=$VERSION" \
+              --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+              --annotation "index:org.opencontainers.image.licenses=MIT" \
+              "${sources[@]}"
+            docker buildx imagetools inspect "$repo:$VERSION"
+          done
 
       # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
       - name: Publish

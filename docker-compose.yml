@@ -1,15 +1,21 @@
 # Airhand 中转服务器
-#   启动：docker compose up -d
+#   启动：docker compose up -d（拉取发布的镜像；拉不到时从源码构建）
 #   查看证书指纹：docker compose logs airhand | grep fingerprint
+#   升级：先备份 data/，再 docker compose pull && docker compose up -d
+#   从源码构建：docker compose up -d --build
+#   固定版本：在本目录的 .env 文件里写 AIRHAND_VERSION=0.4.2（见 docs/deploy.zh-CN.md 的“镜像与升级”）
 #   Linux 宿主机上先调大 UDP 缓冲区的上限（容器里改不了，见 docs/deploy.zh-CN.md）：
 #     sudo sysctl -w net.core.rmem_max=8388608 net.core.wmem_max=8388608
 # 网页控制台（在浏览器里使用的控制端）见 web/docker-compose.yml
 services:
   airhand:
+    # 每个版本发布到 GitHub Container Registry 的镜像（linux/amd64、linux/arm64）；latest 是最新的正式版。
+    # 本机没有这个镜像时 docker compose up 先拉取，拉不到才用下面的 build 从源码构建；--build 时总是从源码构建，
+    # 构建出的镜像也用这个名字（之后 docker compose pull 会换回发布的镜像）
+    image: ghcr.io/sqlpxc/airhand-server:${AIRHAND_VERSION:-latest}
     build:
       context: .
       dockerfile: server/Dockerfile
-    image: airhand-server:latest
     container_name: airhand-server
     restart: unless-stopped
     ports:

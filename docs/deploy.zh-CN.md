@@ -8,7 +8,7 @@
 
 客户端、网页控制台服务和中转服务器均使用信令 v10，请一起升级。视频每帧独占一条 QUIC 流。[帧流与参考帧失效](architecture.zh-CN.md#帧流与参考帧失效)
 
-新版本的服务器第一次启动时会把 `airhand.db` 升级到新的格式（加了一张记作废控制码的表），之后旧版本的服务器打不开它，不会启动。升级前请先备份 `data/` 目录，要退回旧版本时换回备份。
+新版本的服务器第一次启动时会把 `airhand.db` 升级到新的格式（加了一张记作废控制码的表），之后旧版本的服务器打不开它，不会启动。升级前请先备份 `data/` 目录，要退回旧版本时换回备份（再用 `AIRHAND_VERSION` 固定旧的版本，见[镜像与升级](#镜像与升级)）。
 
 环境变量（见 `docker-compose.yml`）：
 
@@ -25,7 +25,7 @@
 | `AIRHAND_MAX_FILE_SIZE` | `50MiB` | 剪贴板传文件时，一次粘贴经中转最多传多少（可以写 `512KiB`、`2GiB` 或字节数；`0`：中转不传文件；`unlimited`：不限）。两端直连通着时不经中转，不受它限制。服务器只看得到密文，按单条流兜底，这是资源上的限制，不是安全边界 |
 | `RUST_LOG` | `info` | 日志级别 |
 
-镜像基于 distroless，约 28 MB，容器里以 root 运行：挂载进来的 `data/` 不管属于谁都写得进去（目录不存在时 Docker 会替你建一个属于 root 的）。Linux 宿主机上用 rootful Docker 时，服务在里面生成的文件属于 root，读取、备份、删除要用 sudo。
+镜像（`ghcr.io/sqlpxc/airhand-server`，见[镜像与升级](#镜像与升级)）基于 distroless，约 28 MB，容器里以 root 运行：挂载进来的 `data/` 不管属于谁都写得进去（目录不存在时 Docker 会替你建一个属于 root 的）。Linux 宿主机上用 rootful Docker 时，服务在里面生成的文件属于 root，读取、备份、删除要用 sudo。
 
 **UDP 缓冲区**：服务器把 socket 的收发缓冲区设成 8 MiB（系统默认只有约 208 KB，几十 Mbps 的画面一个突发就能把它填满、整批丢包，表现为卡顿和延迟尖峰）。Linux 内核会把超过 `net.core.rmem_max` / `wmem_max` 的部分悄悄截掉（容器里改不了，要在宿主机上改），被截掉时服务器启动时会在日志里警告：
 
@@ -62,6 +62,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 | `AIRHAND_WEB_IDENTITY` | `AIRHAND_WEB_CERT` 所在目录里的 `controller-key.txt`（镜像里是 `/data/controller-key.txt`） | 网页控制台的端到端加密身份（所有标签页共用的一把私钥，文件权限 600）。和网页控制台配对过的电脑靠它认出网页控制台；没有地方保存时只在内存里，每次重启都要重新配对。端到端加密的终点是网页控制台，它所在的机器看得到画面（见[安全](security.zh-CN.md#端到端加密)） |
 | `AIRHAND_WEB_PASSWORD` | 空 | 访问密码：浏览器弹出登录框，用户名随意。留空则任何能访问这个端口的人都能使用控制台（连接每台电脑仍然需要它的控制码） |
 | `AIRHAND_WEB_PORT` | `8080` | 映射到宿主机的端口 |
+| `AIRHAND_VERSION` | `latest` | 使用的镜像版本（见[镜像与升级](#镜像与升级)） |
 | `AIRHAND_WEB_CERT_NAMES` | `localhost` | 自动生成 HTTPS 证书时写入的域名 / IP（逗号分隔）。想把证书导入系统信任时，填上实际访问用的地址 |
 | `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY` | `/data/cert.pem` / `/data/key.pem` | HTTPS 证书路径。用自己的证书时放进 `web/data/`（或者改这两个路径） |
 | `RUST_LOG` | `info` | 日志级别 |
@@ -71,4 +72,34 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<服务器证书指纹> 
 - 剪贴板用的是浏览器的剪贴板：对方复制的文本写进本机剪贴板（页面在前台时）；本机复制的文本在回到这个页面时发给对方，需要浏览器允许读取剪贴板（Chrome / Edge 第一次会询问）。Firefox 不允许网页自动读取剪贴板，只能从对方同步过来
 - 不全屏时，Ctrl+W、Ctrl+T 等快捷键会被浏览器拦截；全屏时 Chrome / Edge 会锁定键盘，Win、Alt+Tab 等也发给远端
 - 放在反向代理后面（例如用自己的域名和证书）：代理到容器的 `http://…:8080`，需要转发 WebSocket（`/ws`）并保留 `Host` 头（或设置 `X-Forwarded-Host`），否则会被当成跨站请求拒绝。可以放在子路径下
-- 镜像基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。只需要出站的 UDP（到中转服务器）和入站的这一个 TCP 端口
+- 镜像（`ghcr.io/sqlpxc/airhand-web`）基于 distroless，约 30 MB，容器里以 root 运行（和中转服务器的一样：挂载进来的 `web/data/` 不管属于谁都写得进去；用 rootful Docker 时里面的文件在宿主机上属于 root）。只需要出站的 UDP（到中转服务器）和入站的这一个 TCP 端口
+
+## 镜像与升级
+
+每次发布新版本时，中转服务器和网页控制台的 Docker 镜像也会发布到 GitHub Container Registry，支持 linux/amd64 和 linux/arm64：
+
+| 镜像 | 用途 |
+|---|---|
+| `ghcr.io/sqlpxc/airhand-server` | 中转服务器（`docker-compose.yml`） |
+| `ghcr.io/sqlpxc/airhand-web` | 网页控制台（`web/docker-compose.yml`） |
+
+每个版本都有版本号标签（`0.4.2`，预发布版是 `0.4.2-rc.1`）；正式版还会更新 `0.4` 这样的次版本标签和 `latest`。
+
+两个 Compose 文件默认用 `latest`，也就是最新的正式版。`docker compose up -d` 时本机还没有这个镜像就拉取，拉不到（例如这个平台没有发布的镜像）才从源码构建；本机已经有了就直接用，不会自己更新。
+
+- **升级**：
+
+  ```bash
+  docker compose pull     # 拉取最新的镜像
+  docker compose up -d    # 用新镜像重新创建容器，data/ 里的证书和数据库都保留
+  ```
+
+  中转服务器升级前先备份 `data/`（新版本可能会升级数据库的格式，见[中转服务器](#中转服务器)）。客户端、网页控制台和中转服务器要一起升级
+- **固定版本**：在 Compose 文件所在目录的 `.env` 文件里写 `AIRHAND_VERSION=0.4.2`（中转服务器是仓库根目录的 `.env`，网页控制台是 `web/.env`），之后的 `docker compose` 命令都用这个版本，`docker compose pull` 也不会换成更新的版本。升级时改这个版本号，再执行上面两条命令；退回旧版本时同样改回旧的版本号（中转服务器还要换回升级前备份的 `data/`）
+- **从源码构建**（改了代码，或者要用还没发布的改动）：`docker compose up -d --build`。构建出来的镜像也用上面的名字，之后执行 `docker compose pull` 会把它换回发布的镜像
+- 不用 Compose 也可以直接运行，例如中转服务器（环境变量用 `-e` 传入）：
+
+  ```bash
+  docker run -d --name airhand-server --restart unless-stopped \
+    -p 4433:4433/udp -v "$PWD/data:/data" ghcr.io/sqlpxc/airhand-server:latest
+  ```

@@ -4,6 +4,8 @@ client/dist/
 client/src-tauri/gen/
 *.log
 web/.env
+# 根目录的 .env：docker-compose.yml 的变量（如固定镜像版本的 AIRHAND_VERSION）
+/.env
 .DS_Store
 
 # docker compose 挂载的 data 目录：运行时自动生成的证书、私钥、SQLite 数据库等，不要提交
