@@ -12,6 +12,7 @@ import android.os.VibratorManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import androidx.annotation.RequiresApi
 import app.airhand.android.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -495,6 +496,8 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         }
     }
 
+    /** 一段 [RUMBLE_MS] 的震动：Android 8（API 26）才有，调用的地方都先看过系统版本 */
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun oneShot(amplitude: Int): VibrationEffect = VibrationEffect.createOneShot(RUMBLE_MS, amplitude.coerceIn(1, 255))
 
     companion object {
