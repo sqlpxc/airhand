@@ -2,8 +2,9 @@
 // 被控端为每个手柄插上一个虚拟的 Xbox 360 手柄，游戏让它震动时这里的手柄跟着震。
 //
 // * 整个网页一个 GamepadHub（navigator.getGamepads 是全局的），手柄交给当前在操作的会话（正在查看、画面可以操作，
-//   见 session.ts 的 syncGamepads）：同一时刻只有一个会话收到手柄。换了会话时，新的会话先收到一遍所有手柄的完整状态
-//   （之前那个会话失去焦点时已经让对方把手柄放回原位了），以及空着的编号的"拔掉了"（它可能还以为插着）；
+//   见 session.ts 的 syncGamepads）：同一时刻只有一个会话收到手柄。不再交给一个会话之前，先让它把按着的手柄放回原位
+//   （之后这里的变化它收不到；控制端服务还会把按着的隔一会儿再告诉它一次，见 airhand_link 的 controller::queue）。
+//   换了会话时，新的会话先收到一遍所有手柄的完整状态，以及空着的编号的"拔掉了"（它可能还以为插着）；
 // * 手柄的编号（pad，0..MAX_PADS-1）：先接上的用小的，拔掉之后它的编号空出来给下一个；
 // * 按 W3C 的标准布局（mapping "standard"）对应到 XInput：按钮的顺序、扳机是按钮 6 和 7 的 value、摇杆 Y 向下为正
 //   （XInput 向上为正，要反过来）。不是标准布局的手柄照同样的顺序猜；
@@ -65,6 +66,11 @@ export interface PadState {
   rightX: number;
   rightY: number;
 }
+
+/** 原位：什么也没按，摇杆在正中 */
+const REST: PadState = { buttons: 0, leftTrigger: 0, rightTrigger: 0, leftX: 0, leftY: 0, rightX: 0, rightY: 0 };
+
+const atRest = (s: PadState) => (Object.keys(REST) as (keyof PadState)[]).every((k) => s[k] === 0);
 
 type ButtonLike = Pick<GamepadButton, "pressed" | "value">;
 
@@ -205,9 +211,18 @@ export class GamepadHub {
     this.syncTimer();
   }
 
-  /** `t` 不再收手柄（不在前台了、断开了）。手柄放回原位由会话自己让对方做（releaseAll） */
+  /**
+   * `t` 不再收手柄（不在前台了、断开了）：先让对方把按着的手柄放回原位（之后这里的变化它收不到）。
+   * 不能只靠画面失去焦点时的 releaseAll：会话不在前台时画面不一定失去了焦点，而且 releaseAll 之后紧接着会重新发
+   * 手柄现在的样子（resync）
+   */
   release(t: GamepadTarget) {
     if (this.target !== t) return;
+    const rest: InputEvent[] = [];
+    this.sent.forEach((s, pad) => {
+      if (s && !atRest(s)) rest.push(padEvent(pad, REST));
+    });
+    if (rest.length) t.gamepadInput(rest, true);
     this.stopRumble();
     this.target = null;
     this.syncTimer();

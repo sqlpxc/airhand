@@ -583,6 +583,17 @@ pub(super) async fn run(
     let reporter_stats = stats.clone();
     let clip_in = local_clip.clone();
     let keyframe_tx = tx.clone();
+    // 按着的手柄隔一会儿再告诉被控端一次：它丢掉了晚到的输入、把手柄放回原位的话，这样就又按上了（见 queue 的 Pads）
+    let pads_tx = tx.clone();
+    let pads = async move {
+        let mut tick = tokio::time::interval(super::queue::PAD_REFRESH);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            // 队列失败了、会话结束了：写任务会结束会话
+            let _ = pads_tx.refresh_pads();
+        }
+    };
     let acker = feedback.clone();
     let on_direct = video_direct.clone();
     let video_stats = recv.video_stats();
@@ -966,6 +977,7 @@ pub(super) async fn run(
         () = direct => Ok(()),
         () = mic => Ok(()),
         () = notices => Ok(()),
+        () = pads => Ok(()),
         r = writer => r.and(Err(Problem::SessionEnded.into())),
         r = bulk_writer => r.and(Err(Problem::SessionEnded.into())),
     };

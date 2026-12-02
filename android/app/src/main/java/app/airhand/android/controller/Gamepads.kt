@@ -174,17 +174,23 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
     /** 这里接着的、用过的手柄（按编号） */
     val pads: StateFlow<List<LocalPad>> = _pads.asStateFlow()
 
-    /** 把手柄交给对方（会话 Live、对方能接、开关打开）。不是的时候手柄照常给系统 */
+    /** 把手柄交给对方（会话 Live、对方能接、开关打开、窗口在前台有焦点）。不是的时候手柄照常给系统 */
     @Volatile
     var active = false
         set(v) {
             if (field == v) return
+            if (!v) settle()
             field = v
             if (v) resync() else stopRumble()
         }
 
-    /** 暂时不拦（电视上开着菜单、对话框：用手柄选） */
+    /** 暂时不拦（电视上开着菜单、对话框：用手柄选）。开始暂停时和 [active] 变成 false 一样让对方放回原位 */
     var paused = false
+        set(v) {
+            if (field == v) return
+            if (v) settle()
+            field = v
+        }
 
     /** 拦下来了、但对方接不了手柄时（按下按钮）：界面说一声为什么 */
     var onRefused: (() -> Unit)? = null
@@ -218,6 +224,29 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
     fun release() {
         input.unregisterInputDeviceListener(this)
         stopRumble()
+    }
+
+    /**
+     * 不再把手柄交给对方之前（[active] 变成 false、[paused]）：让对方把按着的手柄放回原位，之后这里的变化它收不到。
+     * 攒着的按键、轴也清掉：窗口不在前台、菜单开着时收不到它们的松开，留着的话下次交给对方（[resync]）会把早就松开的
+     * 又按下去。实体手柄从原位重新攒起（摇杆要动一下才知道它在哪）；画面上的手柄以 GameControls 说的为准
+     */
+    private fun settle() {
+        val events = ArrayList<Any>()
+        for (pad in 0 until MAX_PADS) {
+            val id = slots[pad] ?: continue
+            if (id != SCREEN) {
+                keyButtons[pad] = 0
+                hatButtons[pad] = 0
+                digitalTriggers[pad] = 0
+                axes[pad] = null
+            }
+            val prev = sent[pad] ?: continue
+            if (prev == PadState()) continue
+            sent[pad] = PadState()
+            events += Input.gamepad(pad, PadState())
+        }
+        if (active && !paused && !refuse && events.isNotEmpty()) send(events, true)
     }
 
     /** 对方把手柄放回了原位（释放所有按键）、刚能接手柄：下次有输入时把完整的状态发一遍 */

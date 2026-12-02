@@ -257,7 +257,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 |---|---|
 | 状态 | 桌面被控端在 `Hello` 之后说它能不能接手柄（`HostMsg::Gamepad`：不支持 / 缺驱动 / 没有权限 / 能接 / 出错了，带技术信息），之后有变化再说。不说的被控端（手机）不接手柄，控制端也就不发 |
 | 采集 | 控制台：Gamepad API，整个网页一个轮询（每 4 ms），交给正在查看的会话（`client/src/lib/gamepad.ts`）；Android：手柄设备的按键和摇杆事件（`controller/Gamepads.kt`，电视也是）；iOS：GameController（`Controller/Gamepads.swift`）。都换成 XInput 的格式（按钮按位置、扳机 0–255、摇杆 Y 向上为正）。手机上游戏按键里画面上的手柄（手柄的按钮、摇杆，`GameControls.kt` / `GameLayer.swift`）是同一个 `Gamepads` 里的又一个手柄：按着的手柄按钮、推着的摇杆拼成它的状态，第一次按下时分编号，方案里没有了就拔掉 |
-| 传输 | 和键盘鼠标一样是控制通道上的输入（`InputEvent::Gamepad` 是一个手柄完整的状态，`GamepadRemoved` 拔掉它）。只在变了的时候发（摇杆不到量程 1/1024 的抖动不算）；每个队列里同一个手柄、按钮一样的相邻状态只留最后一个，不会越过按钮的变化。过时的输入换成“释放所有按键”，对方把手柄都放回原位，控制端随后重发现在的状态 |
+| 传输 | 和键盘鼠标一样是控制通道上的输入（`InputEvent::Gamepad` 是一个手柄完整的状态，`GamepadRemoved` 拔掉它）。只在变了的时候发（摇杆不到量程 1/1024 的抖动不算）；每个队列里同一个手柄、按钮一样的相邻状态只留最后一个，不会越过按钮的变化。过时的输入换成“释放所有按键”，对方把手柄都放回原位。按着不动的手柄不会再发什么，所以控制端服务把不在原位的手柄每 500 ms 再发一次，自己丢掉排着的输入时补的“释放所有按键”里带着每个手柄现在的样子（以及丢掉的“拔掉了”）；过时的 `GamepadRemoved` 被控端照样执行。界面不再把手柄交给一个会话之前，先让它把手柄放回原位 |
 | 虚拟手柄 | [airhand-dock](https://github.com/sqlpxc/airhand-dock)（`client/src-tauri/src/host/gamepad.rs`）：整个进程一个，第一次用时打开；插拔都在一个线程上（插一个要几十毫秒）。Windows：usbip-win2 把本机回环 USB/IP 服务器上的设备插上，系统用自带的 `xusb22` 驱动，安装包带着 usbip-win2 自己的安装程序、安装时问要不要装（`client/src-tauri/windows/usbip/`）；Linux：root 时用 `vhci-hcd`，否则用 `uinput`，airhand-dock 自己当 USB 主机、做 `xpad` 驱动做的事。macOS 不行 |
 | 归属 | 手柄属于控制端（端到端握手里的身份），不属于会话：断线重连接着用。它的最后一个会话正常结束时马上拔掉，断掉的等 30 秒没连回来再拔 |
 | 震动 | airhand-dock 报告游戏设置的马达，被控端发 `HostMsg::Rumble` 给这个控制端最新的会话（每个手柄只留最新值，排在前面）。控制台用 `vibrationActuator`（震着时每 4 秒重放），Android 用手柄设备的振动器，iOS 用手柄两侧的 CoreHaptics；画面上的手柄用手机自己的马达 |

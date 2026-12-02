@@ -100,10 +100,15 @@ test("交给正在操作的会话：编号按接上的先后，变了才发，�
   hub.resync(b);
   hub.poll();
   assert.deepEqual(b.got.at(-1), [[{ type: "gamepad", pad: 0 }, { type: "gamepad", pad: 1, buttons: BUTTONS.a | BUTTONS.b }], true]);
+  // 不再收手柄：先让对方把按着的放回原位（第 0 个本来就在原位，不用说），之后不再收
   hub.release(b);
+  assert.deepEqual(b.got.at(-1), [[{ type: "gamepad", pad: 1 }], true]);
   pads[0].press(2);
   hub.poll();
-  assert.equal(b.got.length, 4, "放开之后不再收");
+  assert.equal(b.got.length, 5, "放开之后不再收");
+  hub.claim(a);
+  hub.release(a);
+  assert.deepEqual(a.got.at(-1), [[{ type: "gamepad", pad: 1 }], true], "按着的放回原位");
 });
 
 test("震动：只认正在操作的会话的；震着时定时重新放；换了会话、拔掉时停下", () => {

@@ -1294,7 +1294,7 @@ export class RemoteSession implements GamepadTarget {
 
   /**
    * 手柄：正在查看、画面可以操作、连着、对方说了它能不能接时，本机的手柄交给这个会话（接不了的也要：按下按钮时说一声为什么）。
-   * 不再交给它时，对方的手柄在它失去焦点时已经放回了原位（releaseAll）
+   * 不再交给它时，GamepadHub 先让对方把按着的手柄放回原位
    */
   private syncGamepads() {
     const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;

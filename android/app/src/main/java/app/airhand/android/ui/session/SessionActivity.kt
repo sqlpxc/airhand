@@ -94,6 +94,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     /** 界面在前台（手柄的输入只在这时候来） */
     private val started = MutableStateFlow(false)
 
+    /**
+     * 窗口有焦点：通知栏、对话框、分屏时别的窗口拿走了焦点，手柄的按键、摇杆（包括正按着的那几个的松开）就不来了，
+     * 这时也不把手柄交给对方（交出去之前让对方放回原位，见 [Gamepads.active]）
+     */
+    private val focused = MutableStateFlow(false)
+
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
     ) { events -> session?.input(events, true) }
@@ -198,8 +204,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             }
         }
         lifecycleScope.launch {
-            combine(s.phase, s.gamepadState, s.gamepadEnabled, started) { phase, st, on, fg ->
-                Triple(phase == RemoteSession.Phase.Live && st != null && on && fg, st, on)
+            combine(s.phase, s.gamepadState, s.gamepadEnabled, started, focused) { phase, st, on, fg, focus ->
+                Triple(phase == RemoteSession.Phase.Live && st != null && on && fg && focus, st, on)
             }.collect { (active, st, _) ->
                 pads.refuse = st?.usable != true
                 pads.active = active
@@ -265,6 +271,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         super.onStop()
         session?.setBackground(true)
         started.value = false
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        focused.value = hasFocus
     }
 
     /**

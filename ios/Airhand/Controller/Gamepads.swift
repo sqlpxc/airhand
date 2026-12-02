@@ -88,8 +88,9 @@ final class Gamepads {
     /// 这里接着的、用过的手柄（按编号）
     private(set) var pads: [LocalPad] = []
 
-    /// 把手柄交给对方（会话 live、对方说了能不能接、开关打开、画面在屏幕上）
+    /// 把手柄交给对方（会话 live、对方说了能不能接、开关打开、画面在屏幕上）。不再交给对方之前先让它把按着的放回原位
     @ObservationIgnored var active = false {
+        willSet { if active && !newValue { settle() } }
         didSet {
             guard active != oldValue else { return }
             if active { resync() } else { stopRumble() }
@@ -144,6 +145,18 @@ final class Gamepads {
         observers = []
         for c in GCController.controllers() { c.extendedGamepad?.valueChangedHandler = nil }
         stopRumble()
+    }
+
+    /// 不再把手柄交给对方之前：让它把按着的放回原位，之后这里的变化它收不到（控制端服务还会把按着的隔一会儿再告诉它一次）。
+    /// 再交给它时 [resync] 从手柄上读现在的样子
+    private func settle() {
+        var events: [JSON] = []
+        for pad in 0..<Self.maxPads {
+            guard let s = sent[pad], s != PadState() else { continue }
+            sent[pad] = PadState()
+            events.append(Input.gamepad(pad, PadState()))
+        }
+        if !refuse && !events.isEmpty { send(events, true) }
     }
 
     /// 对方把手柄放回了原位（释放所有按键）、刚能接手柄：把完整的状态发一遍，空着的编号说"拔掉了"
