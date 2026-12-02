@@ -2,6 +2,9 @@ target/
 node_modules/
 client/dist/
 client/src-tauri/gen/
+# Windows 安装包带的 usbip-win2：打包前由 client/scripts/fetch-usbip-win2.mjs 下载（见 client/src-tauri/windows/usbip/README.md）
+client/src-tauri/windows/usbip/usbip-win2-setup.exe*
+client/src-tauri/windows/usbip/usbip-win2.nsh
 *.log
 web/.env
 # 根目录的 .env：docker-compose.yml 的变量（如固定镜像版本的 AIRHAND_VERSION）

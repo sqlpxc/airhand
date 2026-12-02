@@ -320,7 +320,7 @@ const en: Record<MsgKey, Msg> = {
   "privacy.startingMac": "Turning on",
   "gamepad.send": "Plug gamepads into the remote computer",
   "gamepad.ready": "Each gamepad connected here shows up on the remote computer as an Xbox 360 controller while you're viewing this connection. Games can make it vibrate",
-  "gamepad.noDriverWindows": "The remote computer needs usbip-win2 (a free, signed driver) for virtual gamepads: install it there from github.com/vadimgrn/usbip-win2/releases, no need to restart Airhand",
+  "gamepad.noDriverWindows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",
   "gamepad.noDriverLinux": "The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there",
   "gamepad.noPermission": "Airhand on the remote computer can't use /dev/uinput: install Steam's controller rules (steam-devices) or add the udev rule from the Airhand docs",
   "gamepad.failed": "The remote computer couldn't plug in a virtual gamepad ({detail}). It tries again when you use the gamepad",

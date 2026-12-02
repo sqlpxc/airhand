@@ -348,7 +348,7 @@
     <string name="gamepads">手柄</string>
     <string name="gamepad_toggle">把手柄插到对方电脑上</string>
     <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
-    <string name="gamepad_no_driver_windows">对方电脑要先装 usbip-win2（免费、有签名的驱动）才能插虚拟手柄：在那台电脑上从 github.com/vadimgrn/usbip-win2/releases 下载安装，不用重启 Airhand</string>
+    <string name="gamepad_no_driver_windows">对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand</string>
     <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
     <string name="gamepad_no_permission">对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则</string>
     <string name="gamepad_failed">对方电脑没能插上虚拟手柄（%1$s），再用手柄时会重试</string>
@@ -359,6 +359,9 @@
     <string name="gamepad_no_rumble">%1$d. %2$s（不能震动）</string>
     <string name="gamepad_refused">手柄没有发给对方：%1$s</string>
     <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
+    <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
+    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：菜单 → 键盘与输入里的“手柄”关着</string>
+    <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>
@@ -381,6 +384,8 @@
     <string name="game_tpl_skills_desc">Q W E R、D F、物品 1–4、B、空格；点画面就是点击</string>
     <string name="game_tpl_arrows">方向键（横版 / 模拟器）</string>
     <string name="game_tpl_arrows_desc">方向键摇杆、Z X C、空格、回车、Esc</string>
+    <string name="game_tpl_gamepad">手柄（Xbox）</string>
+    <string name="game_tpl_gamepad_desc">画面上的 Xbox 360 手柄：左右摇杆、方向键、A B X Y、LB RB LT RT、Back、Start；对方电脑要能接手柄</string>
     <string name="game_tpl_blank">空白</string>
     <string name="game_tpl_blank_desc">自己添加按钮</string>
     <string name="game_add">添加</string>
@@ -409,6 +414,10 @@
     <string name="game_sprint_none">不加</string>
     <string name="game_floating">从按下的地方开始</string>
     <string name="game_floating_desc">拇指不用正好落在摇杆中间</string>
+    <string name="game_pad_dpad">手柄方向键</string>
+    <string name="game_pad_left_stick">手柄左摇杆</string>
+    <string name="game_pad_right_stick">手柄右摇杆</string>
+    <string name="game_pad_note">手柄的按钮、摇杆发给对方电脑上的虚拟 Xbox 360 手柄（和这里接着的手柄一样），对方要能接手柄（Windows 要装 usbip-win2）</string>
     <string name="game_opacity">不透明度</string>
     <string name="game_look_speed">转视角灵敏度</string>
     <string name="game_look_speed_desc">空白处拖动、能转视角的按钮都按这个</string>
@@ -426,6 +435,7 @@
     <string name="game_group_nav">方向和编辑</string>
     <string name="game_group_symbols">符号</string>
     <string name="game_group_numpad">小键盘</string>
+    <string name="game_group_pad">手柄（Xbox）</string>
     <string name="game_mouse_left">左键</string>
     <string name="game_mouse_right">右键</string>
     <string name="game_mouse_middle">中键</string>
@@ -442,6 +452,8 @@
     <string name="game_tip_look_desc">游戏隐藏了光标时转视角，否则照常操作</string>
     <string name="game_tip_aim">按住开火键拖动</string>
     <string name="game_tip_aim_desc">一边开火一边瞄准</string>
+    <string name="game_tip_pad">手柄按钮</string>
+    <string name="game_tip_pad_desc">A B X Y、摇杆、方向键：画面上的 Xbox 手柄，插在对方电脑上</string>
     <string name="game_tip_edit">菜单 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
 
     <!-- 快捷键 -->

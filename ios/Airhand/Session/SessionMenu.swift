@@ -551,6 +551,7 @@ struct GamePage: View {
             Button(L.t("game_tpl_shooter")) { create(GameTemplates.shooter()) }
             Button(L.t("game_tpl_skills")) { create(GameTemplates.skills()) }
             Button(L.t("game_tpl_arrows")) { create(GameTemplates.arrows()) }
+            Button(L.t("game_tpl_gamepad")) { create(GameTemplates.gamepad()) }
             Button(L.t("game_tpl_blank")) { create(GameTemplates.blank()) }
         }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {

@@ -46,6 +46,15 @@
 ;   防窥撤下的显示器放回去。模板自己的确认页上加不了勾选框（它的 un.ConfirmShow 画了"删除应用程序数据"），
 ;   这个文件又在模板声明页面之前引入，所以这一页排在确认页前面。
 ;
+; 手柄驱动 usbip-win2（它自己的安装程序，打包前由 scripts/fetch-usbip-win2.mjs 下载到 windows/usbip/，见那里的 README.md）：
+; 控制端的手柄插到这台电脑上要用它（src/host/gamepad.rs）。两种安装方式都能用（装好之后不要管理员权限）：
+; * 这台电脑没装、是 x64 的 Windows 10 1903 以上：交互安装时问一次（不记住答案：当时没装的话，重新运行安装程序还会问，
+;   这就是以后再装的办法）。静默、被动安装（自动更新）不问不装，命令行里有 /USBIP 就不问直接装；
+; * 装的时候解压到临时目录，很安静地运行它（只装驱动和命令行工具，不重启）。它要管理员权限：安装程序没有提升权限时
+;   （普通账户仅为我安装）它自己弹出 UAC 确认。在启动服务、托盘之前装，被控端一开始就看得到；
+; * 已经装了（不管是谁装的、哪个版本）不动它；卸载 Airhand 时也不动：它是单独的程序，在“设置 → 应用”里卸载；
+; * 打包时没有它的安装程序（本机构建时下载不了）：安装包不带它，也不问。
+;
 ; 这个文件在模板的大部分定义之前引入：模板的 ${UNINSTKEY} 这些还没定义、语言还没加载，$MultiUser.InstallMode 也还没声明。
 ; 所以这里的函数用不了它们（插在安装、卸载步骤里的 NSIS_HOOK_* 宏展开得晚，可以用），LangString 直接用语言 ID
 ; （2052 简体中文、1033 英语，和 tauri.conf.json 的 languages 对应）。
@@ -62,6 +71,17 @@
 !define AIRHAND_VDDKEY "Software\Airhand\VirtualDisplay"
 
 !include nsDialogs.nsh
+!include WinVer.nsh
+
+; usbip-win2 的安装程序（见文件开头）：下载好了才带上。usbip-win2.nsh 里是它的版本 AIRHAND_USBIP_VERSION
+!if /FileExists "${__FILEDIR__}\usbip\usbip-win2-setup.exe"
+  !if /FileExists "${__FILEDIR__}\usbip\usbip-win2.nsh"
+    !include "${__FILEDIR__}\usbip\usbip-win2.nsh"
+    !define AIRHAND_USBIP_SETUP "${__FILEDIR__}\usbip\usbip-win2-setup.exe"
+  !endif
+!endif
+; usbip-win2 的卸载信息（它的 Inno Setup 安装程序的 AppId）：有就是装了
+!define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
 ; 1：有管理员权限（安装 / 卸载程序已经提升了权限）
 Var AirhandAdmin
@@ -112,6 +132,14 @@ LangString AirhandVddPageText 2052 "安装 Airhand 时装了虚拟显示器驱�
 LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand: remote control while the monitor is off and privacy mode use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
 LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
+
+; 手柄驱动 usbip-win2（见文件开头）
+LangString AirhandAskUsbip 2052 "要安装手柄驱动 usbip-win2 吗？$\r$\n$\r$\n装上之后，控制端接着的手柄（电脑、手机、平板上的）和手机屏幕上的虚拟手柄可以作为 Xbox 360 手柄插到这台电脑上玩游戏，游戏也能让手柄震动。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
+LangString AirhandAskUsbip 1033 "Install the gamepad driver usbip-win2?$\r$\n$\r$\nWith it, gamepads on the controller's side (on a computer, phone or tablet) and the on-screen gamepad of the phone app are plugged into this computer as Xbox 360 controllers for games, and games can make them vibrate.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
+LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
+LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
+LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能接控制端的手柄。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
+LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0), so this computer can't take the controller's gamepads for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
 LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
@@ -337,6 +365,29 @@ Function AirhandShareVersion
   Pop $0
 FunctionEnd
 
+!ifdef AIRHAND_USBIP_VERSION
+; 要不要提 usbip-win2（见文件开头），结果在 $0（1：这台电脑装得了、还没装）。它的安装程序只认 x64 的 Windows 10 1903
+; （build 18362）以上；装没装看它的卸载信息（64 位安装程序写在 64 位的注册表里，32 位的也看一眼）
+Function AirhandUsbipMissing
+  Push $1
+  StrCpy $0 0
+  ${If} ${IsNativeAMD64}
+  ${AndIf} ${AtLeastBuild} 18362
+    SetRegView 64
+    ReadRegStr $1 HKLM "${AIRHAND_USBIP_UNINSTKEY}" "UninstallString"
+    SetRegView 32
+    ${If} $1 == ""
+      ReadRegStr $1 HKLM "${AIRHAND_USBIP_UNINSTKEY}" "UninstallString"
+    ${EndIf}
+    SetRegView default
+    ${If} $1 == ""
+      StrCpy $0 1
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+FunctionEnd
+!endif
+
 ; 静默安装在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
 Function AirhandQuitBeforeInstall
   SetOutPath $TEMP
@@ -401,6 +452,49 @@ FunctionEnd
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  ; 手柄驱动 usbip-win2（见文件开头）：在启动服务、托盘之前装好
+  !ifdef AIRHAND_USBIP_VERSION
+    Call AirhandUsbipMissing
+    ${If} $0 == 1
+      StrCpy $1 0
+      ClearErrors
+      ${GetOptions} $CMDLINE "/USBIP" $2
+      ${IfNot} ${Errors}
+        StrCpy $1 1
+      ${ElseIfNot} ${Silent}
+      ${AndIf} $PassiveMode <> 1
+        StrCpy $2 "$(AirhandAskUsbip)"
+        ${If} $AirhandAdmin != 1
+          StrCpy $2 "$2$\r$\n$\r$\n$(AirhandUsbipNeedsAdmin)"
+        ${EndIf}
+        MessageBox MB_YESNO|MB_ICONQUESTION "$2" IDNO airhand_usbip_asked
+        StrCpy $1 1
+        airhand_usbip_asked:
+      ${EndIf}
+      ${If} $1 == 1
+        DetailPrint "Installing usbip-win2 ${AIRHAND_USBIP_VERSION} (the gamepad driver)…"
+        InitPluginsDir
+        File "/oname=$PLUGINSDIR\usbip-win2-setup.exe" "${AIRHAND_USBIP_SETUP}"
+        ; 只装驱动和命令行工具（main、client），不装图形界面、SDK、调试符号；不重启。要重启时它也返回 0
+        ClearErrors
+        ExecWait '"$PLUGINSDIR\usbip-win2-setup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /COMPONENTS=main,client' $0
+        ${If} ${Errors}
+          StrCpy $0 "can't run it"
+        ${EndIf}
+        Delete "$PLUGINSDIR\usbip-win2-setup.exe"
+        ${If} $0 == 0
+          DetailPrint "usbip-win2 is installed"
+        ${ElseIf} $0 == 2
+        ${OrIf} $0 == 5
+          ; 2：用户在 UAC 确认里选了否（它提升权限被取消时是这个）；5：安装中被取消。不用再说
+          DetailPrint "usbip-win2 wasn't installed (cancelled)"
+        ${Else}
+          DetailPrint "usbip-win2 couldn't be installed ($0)"
+          MessageBox MB_ICONEXCLAMATION "$(AirhandUsbipFailed)" /SD IDOK
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !endif
   ${If} $MultiUser.InstallMode == "CurrentUser"
     DetailPrint "Setting up Airhand for this user…"
     nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install-user'

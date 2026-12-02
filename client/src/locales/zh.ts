@@ -335,7 +335,7 @@ export default {
   // 手柄：这里接着的手柄插到对方电脑上，成为虚拟的 Xbox 360 手柄（见 lib/gamepad.ts）
   "gamepad.send": "把手柄插到对方电脑上",
   "gamepad.ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上（正在查看这个连接时），游戏可以让它震动",
-  "gamepad.noDriverWindows": "对方电脑要先装 usbip-win2（免费、有签名的驱动）才能插虚拟手柄：在那台电脑上从 github.com/vadimgrn/usbip-win2/releases 下载安装，不用重启 Airhand",
+  "gamepad.noDriverWindows": "对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",
   "gamepad.noDriverLinux": "对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput",
   "gamepad.noPermission": "对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则",
   "gamepad.failed": "对方电脑没能插上虚拟手柄（{detail}），再用手柄时会重试",

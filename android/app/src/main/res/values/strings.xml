@@ -355,7 +355,7 @@
     <string name="gamepads">Gamepads</string>
     <string name="gamepad_toggle">Plug gamepads into the remote computer</string>
     <string name="gamepad_ready">Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate</string>
-    <string name="gamepad_no_driver_windows">The remote computer needs usbip-win2 (a free, signed driver) for virtual gamepads: install it there from github.com/vadimgrn/usbip-win2/releases, no need to restart Airhand</string>
+    <string name="gamepad_no_driver_windows">The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand</string>
     <string name="gamepad_no_driver_linux">The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there</string>
     <string name="gamepad_no_permission">Airhand on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand docs</string>
     <string name="gamepad_failed">The remote computer couldn\'t plug in a virtual gamepad (%1$s). It tries again when you use the gamepad</string>
@@ -366,6 +366,9 @@
     <string name="gamepad_no_rumble">%1$d. %2$s (can\'t vibrate)</string>
     <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
     <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
+    <string name="gamepad_screen">On-screen gamepad (game keys)</string>
+    <string name="gamepad_screen_off">The on-screen gamepad isn\'t sent: Gamepads is turned off in the menu (Keyboard &amp; input)</string>
+    <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
     <string name="game_show">Show on the screen</string>
@@ -388,6 +391,8 @@
     <string name="game_tpl_skills_desc">Q W E R, D F, items 1–4, B, Space; tap the picture to click</string>
     <string name="game_tpl_arrows">Arrow keys (platformer / emulator)</string>
     <string name="game_tpl_arrows_desc">Arrow-key joystick, Z X C, Space, Enter, Esc</string>
+    <string name="game_tpl_gamepad">Gamepad (Xbox)</string>
+    <string name="game_tpl_gamepad_desc">An on-screen Xbox 360 controller: both sticks, D-pad, A B X Y, LB RB LT RT, Back, Start. The remote computer needs to take gamepads</string>
     <string name="game_tpl_blank">Blank</string>
     <string name="game_tpl_blank_desc">Add your own buttons</string>
     <string name="game_add">Add</string>
@@ -416,6 +421,10 @@
     <string name="game_sprint_none">Nothing</string>
     <string name="game_floating">Center where you touch</string>
     <string name="game_floating_desc">Your thumb doesn\'t need to land in the middle</string>
+    <string name="game_pad_dpad">D-pad</string>
+    <string name="game_pad_left_stick">Left stick</string>
+    <string name="game_pad_right_stick">Right stick</string>
+    <string name="game_pad_note">Gamepad controls go to a virtual Xbox 360 controller on the remote computer (like a gamepad connected here), so it needs to take gamepads (Windows: usbip-win2)</string>
     <string name="game_opacity">Opacity</string>
     <string name="game_look_speed">View turning speed</string>
     <string name="game_look_speed_desc">For dragging on empty space and on buttons that turn the view</string>
@@ -433,6 +442,7 @@
     <string name="game_group_nav">Arrows and editing</string>
     <string name="game_group_symbols">Symbols</string>
     <string name="game_group_numpad">Numpad</string>
+    <string name="game_group_pad">Gamepad (Xbox)</string>
     <string name="game_mouse_left">L-click</string>
     <string name="game_mouse_right">R-click</string>
     <string name="game_mouse_middle">M-click</string>
@@ -449,6 +459,8 @@
     <string name="game_tip_look_desc">Turns the view when the game hides the cursor; otherwise works as usual</string>
     <string name="game_tip_aim">Hold fire and drag</string>
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
+    <string name="game_tip_pad">Gamepad buttons</string>
+    <string name="game_tip_pad_desc">A B X Y, sticks, D-pad: an on-screen Xbox controller plugged into the remote computer</string>
     <string name="game_tip_edit">Menu → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
 
     <!-- Shortcuts -->

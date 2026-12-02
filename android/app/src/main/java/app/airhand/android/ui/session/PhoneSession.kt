@@ -263,6 +263,9 @@ fun PhoneSession(
         val live = phase == RemoteSession.Phase.Live && video != null
         val showGame = gameOn && live && !covered && !imeVisible && editor == null
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
+        // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
+        val padLayout = gameOn && gameLayout?.usesPad == true
+        LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +

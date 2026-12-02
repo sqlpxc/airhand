@@ -1,18 +1,26 @@
 import UIKit
 
-/// 游戏按键发出去的东西：同一个键被几处按着（摇杆的 W 和一个 W 按钮）时都松开才松开
+/// 游戏按键发出去的东西：同一个键被几处按着（摇杆的 W 和一个 W 按钮）时都松开才松开。
+/// 画面上的手柄（`pad:` 的按钮、手柄的摇杆）有变化就把它整个现在的样子交出去（[pad]），由 Gamepads 插到对方电脑上
 final class GameOutput {
     var send: ([JSON]) -> Void = { _ in }
     /// 拖动转视角：移动了多少点（交给画面换算成相对移动）
     var look: (CGFloat, CGFloat) -> Void = { _, _ in }
+    /// 画面上的手柄现在的样子（变了才给）
+    var pad: (PadState) -> Void = { _ in }
     var haptics = true
     private var counts: [String: Int] = [:]
     private var wheels: [String: Timer] = [:]
+    /// 按着的手柄的摇杆：哪一边（left / right）、推到哪里（-1...1，Y 向上为正）
+    private var sticks: [ObjectIdentifier: (side: String, x: Float, y: Float)] = [:]
+    private var padSent = PadState()
 
     func press(_ k: String) {
         counts[k, default: 0] += 1
         guard counts[k] == 1 else { return }
-        if k.hasPrefix("mouse:") {
+        if k.hasPrefix("pad:") {
+            pushPad()
+        } else if k.hasPrefix("mouse:") {
             send([Input.button(String(k.dropFirst(6)), true)])
         } else if k.hasPrefix("wheel:") {
             let dy = k == "wheel:up" ? 120 : -120
@@ -28,7 +36,9 @@ final class GameOutput {
         guard let n = counts[k] else { return }
         if n > 1 { counts[k] = n - 1; return }
         counts[k] = nil
-        if k.hasPrefix("mouse:") {
+        if k.hasPrefix("pad:") {
+            pushPad()
+        } else if k.hasPrefix("mouse:") {
             send([Input.button(String(k.dropFirst(6)), false)])
         } else if k.hasPrefix("wheel:") {
             wheels.removeValue(forKey: k)?.invalidate()
@@ -37,11 +47,45 @@ final class GameOutput {
         }
     }
 
+    /// 手柄的摇杆 `owner` 推到了 (`x`, `y`)；都是 0 就是放开了
+    func stick(_ owner: AnyObject, side: String, x: Float, y: Float) {
+        let id = ObjectIdentifier(owner)
+        if x == 0 && y == 0 { sticks[id] = nil } else { sticks[id] = (side: side, x: x, y: y) }
+        pushPad()
+    }
+
+    /// 全部松开，画面上的手柄放回原位
     func releaseAll() {
         for k in Array(counts.keys) {
             counts[k] = 1
             release(k)
         }
+        sticks.removeAll()
+        pushPad()
+    }
+
+    /// 画面上的手柄现在的样子：按着的手柄按钮、扳机（按到底），手柄的摇杆推到哪里（同一边两个摇杆时加起来）
+    private func pushPad() {
+        var b = 0, lt = 0, rt = 0
+        for k in counts.keys {
+            guard let name = GameItem.padButton(k) else { continue }
+            switch name {
+            case "lt": lt = 255
+            case "rt": rt = 255
+            default: b |= XInput.names[name] ?? 0
+            }
+        }
+        var l: (Float, Float) = (0, 0), r: (Float, Float) = (0, 0)
+        for s in sticks.values {
+            if s.side == "right" { r.0 += s.x; r.1 += s.y } else { l.0 += s.x; l.1 += s.y }
+        }
+        let state = PadState(
+            buttons: b, leftTrigger: lt, rightTrigger: rt,
+            leftX: PadState.stick(l.0), leftY: PadState.stick(l.1), rightX: PadState.stick(r.0), rightY: PadState.stick(r.1)
+        )
+        guard state != padSent else { return }
+        padSent = state
+        pad(state)
     }
 
     func tick() {
@@ -134,7 +178,8 @@ final class GameButton: GameControl {
         layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
         layer.borderWidth = 1.5
         label.text = item.title(os: os)
-        label.textColor = .white
+        // 手柄的 A B X Y：和 Xbox 手柄上一样的颜色
+        label.textColor = item.label.isEmpty ? GameButton.padColor(item.keys) ?? .white : .white
         label.font = .systemFont(ofSize: max(11, min(18, item.size * 0.26)), weight: .bold)
         label.adjustsFontSizeToFitWidth = true
         label.minimumScaleFactor = 0.5
@@ -196,6 +241,18 @@ final class GameButton: GameControl {
         setPressed(false)
     }
 
+    /// Xbox 手柄上 A B X Y 的颜色（按钮只按其中一个时）
+    static func padColor(_ keys: [String]) -> UIColor? {
+        guard keys.count == 1 else { return nil }
+        switch GameItem.padButton(keys[0]) {
+        case "a": return UIColor(red: 0.49, green: 0.83, blue: 0.13, alpha: 1)
+        case "b": return UIColor(red: 1, green: 0.35, blue: 0.31, alpha: 1)
+        case "x": return UIColor(red: 0.29, green: 0.66, blue: 1, alpha: 1)
+        case "y": return UIColor(red: 1, green: 0.82, blue: 0.18, alpha: 1)
+        default: return nil
+        }
+    }
+
     private func setPressed(_ p: Bool) {
         UIView.animate(withDuration: 0.08) {
             self.transform = p ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
@@ -204,10 +261,15 @@ final class GameButton: GameControl {
     }
 }
 
-/// 摇杆：8 个方向（斜着推同时按两个），方向边界和中间的死区都有回差；推出边缘时可以加按一个键
+/// 摇杆：8 个方向（斜着推同时按两个），方向边界和中间的死区都有回差；推出边缘时可以加按一个键。
+/// 手柄的摇杆（`item.analog`）推多远发多远：中间一点死区，推到边缘是推到底，摇杆头上写着 L / R
 final class GameStick: GameControl {
+    /// 手柄的摇杆中间的死区（半径的比例）：拇指放着不动、轻轻一碰不算推
+    static let analogDead: CGFloat = 0.06
+
     private let base = UIView()
     private let knob = UIView()
+    private let knobLabel = UILabel()
     private var origin: CGPoint = .zero
     private var dir: Int? // 0..7，0 = 右，逆时针
     private var sprinting = false
@@ -223,6 +285,13 @@ final class GameStick: GameControl {
         knob.isUserInteractionEnabled = false
         addSubview(base)
         addSubview(knob)
+        if let side = item.analog {
+            knobLabel.text = side == "right" ? "R" : "L"
+            knobLabel.textColor = UIColor(white: 0, alpha: 0.7)
+            knobLabel.font = .systemFont(ofSize: max(11, item.size * 0.14), weight: .bold)
+            knobLabel.textAlignment = .center
+            knob.addSubview(knobLabel)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -241,6 +310,7 @@ final class GameStick: GameControl {
         let k = radius * 0.8
         knob.frame = CGRect(x: p.x - k / 2, y: p.y - k / 2, width: k, height: k)
         knob.layer.cornerRadius = k / 2
+        knobLabel.frame = knob.bounds
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -260,6 +330,7 @@ final class GameStick: GameControl {
     override func reset() {
         set(dir: nil)
         setSprint(false)
+        if let side = item.analog { output.stick(self, side: side, x: 0, y: 0) }
         active = false
         origin = CGPoint(x: bounds.midX, y: bounds.midY)
         place(knobAt: origin)
@@ -270,6 +341,16 @@ final class GameStick: GameControl {
         let dist = hypot(dx, dy)
         let clamped = dist > radius ? CGPoint(x: origin.x + dx / dist * radius, y: origin.y + dy / dist * radius) : p
         place(knobAt: clamped)
+        if let side = item.analog {
+            // 手柄的摇杆：死区以外按比例到边缘；Y 向上为正
+            let d0 = GameStick.analogDead
+            let m = dist <= radius * d0 || radius <= 0 ? 0 : (min(dist / radius, 1) - d0) / (1 - d0)
+            output.stick(self, side: side, x: Float(m > 0 ? dx / dist * m : 0), y: Float(m > 0 ? -dy / dist * m : 0))
+            if item.sprint != nil {
+                if m > 0 && dist > radius * 0.95 { setSprint(true) } else if dist < radius * 0.8 { setSprint(false) }
+            }
+            return
+        }
         // 死区有回差：按着方向时 0.18 以下才松开，没按时 0.28 以上才按下
         let dead = radius * (dir == nil ? 0.28 : 0.18)
         if dist < dead {

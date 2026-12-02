@@ -51,6 +51,12 @@ enum XInput {
     static let b = 0x2000
     static let x = 0x4000
     static let y = 0x8000
+
+    /// 游戏按键里手柄按钮的名字（`GameItem.padButtons`）→ XInput 的按钮（扳机 lt / rt 不是按钮，另外处理）
+    static let names: [String: Int] = [
+        "a": a, "b": b, "x": x, "y": y, "lb": leftShoulder, "rb": rightShoulder, "back": back, "start": start,
+        "guide": guide, "ls": leftThumb, "rs": rightThumb, "up": dpadUp, "down": dpadDown, "left": dpadLeft, "right": dpadRight,
+    ]
 }
 
 /// 这台设备接着的一个手柄（界面列出来）
@@ -70,7 +76,9 @@ struct LocalPad: Identifiable, Equatable {
 ///   Menu → Start，Options → Back，Home → 西瓜键（不让系统拿去打开游戏中心）。只在变了的时候发，按钮变了马上发，
 ///   只是摇杆动了合并着发（见 [InputSender]）；
 /// * 震动：CoreHaptics，有左右两个马达的手柄（Xbox、DualSense）左边是大马达、右边是小马达，只有一个的用它；
-///   一直震到下一次设置（循环的连续振动，用强度参数调）。
+///   一直震到下一次设置（循环的连续振动，用强度参数调）；
+/// * 画面上的手柄（游戏按键里的手柄按钮、摇杆，见 [screen]）也是这样一个手柄：第一次按下时分一个编号，方案里不再有手柄时
+///   拔掉；游戏让它震动时 iPhone 自己震（方案里开着“按下时振动”的话）。
 ///
 /// 都在主线程上用（GameController 的回调默认在主队列）。
 @Observable
@@ -95,11 +103,28 @@ final class Gamepads {
 
     @ObservationIgnored var onRefused: (() -> Void)?
 
+    /// 按了画面上的手柄，却没有交给对方（开关关着、对方没说它能不能接）：界面说一声为什么
+    @ObservationIgnored var onScreenIdle: (() -> Void)?
+
     @ObservationIgnored private let send: ([JSON], Bool) -> Void
     @ObservationIgnored private var slots: [GCController?] = Array(repeating: nil, count: Gamepads.maxPads)
     @ObservationIgnored private var sent: [PadState?] = Array(repeating: nil, count: Gamepads.maxPads)
     @ObservationIgnored private var rumblers: [Rumbler?] = Array(repeating: nil, count: Gamepads.maxPads)
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// 画面上的手柄的编号（第一次按下时分）、现在的样子、游戏让它震动时 iPhone 跟不跟着震
+    @ObservationIgnored private var screenSlot: Int?
+    @ObservationIgnored private var screenState = PadState()
+    @ObservationIgnored private var screenRumble = true
+    /// iPhone 自己的振动（替画面上的手柄震；iPad 没有），第一次用到时建
+    @ObservationIgnored private var phoneRumbler: Rumbler?
+    @ObservationIgnored private var phoneChecked = false
+    private var phone: Rumbler? {
+        if !phoneChecked {
+            phoneChecked = true
+            phoneRumbler = Rumbler(phone: ())
+        }
+        return phoneRumbler
+    }
 
     init(send: @escaping ([JSON], Bool) -> Void) {
         self.send = send
@@ -125,7 +150,10 @@ final class Gamepads {
     func resync() {
         var events: [JSON] = []
         for pad in 0..<Self.maxPads {
-            if let c = slots[pad], let g = c.extendedGamepad {
+            if pad == screenSlot {
+                sent[pad] = screenState
+                events.append(Input.gamepad(pad, screenState))
+            } else if let c = slots[pad], let g = c.extendedGamepad {
                 let s = Self.read(g)
                 sent[pad] = s
                 events.append(Input.gamepad(pad, s))
@@ -137,10 +165,62 @@ final class Gamepads {
         if active && !refuse { send(events, true) }
     }
 
+    /// 画面上的手柄（游戏按键里的手柄按钮、摇杆）现在的样子：和接着的手柄一样占一个编号，第一次按下时分。
+    /// nil：方案里不再有手柄了（关掉了游戏按键、换了方案），拔掉。收起、松开时发的是放回原位的样子，不拔掉：
+    /// 游戏不会以为手柄断开了。`rumble`：游戏让它震动时 iPhone 跟着震
+    func screen(_ s: PadState?, rumble: Bool = true) {
+        guard let s else {
+            if let pad = screenSlot {
+                screenSlot = nil
+                phoneRumbler?.stop()
+                let wasSent = sent[pad] != nil
+                sent[pad] = nil
+                publish()
+                if active && !refuse && wasSent { send([Input.gamepadRemoved(pad)], true) }
+            }
+            screenState = PadState()
+            return
+        }
+        if screenRumble != rumble {
+            screenRumble = rumble
+            if !rumble { phoneRumbler?.stop() }
+        }
+        screenState = s
+        guard active else {
+            if s.buttons != 0 || s.leftTrigger != 0 || s.rightTrigger != 0 { onScreenIdle?() }
+            return
+        }
+        let pad: Int
+        if let p = screenSlot {
+            pad = p
+        } else {
+            // 没用过（放回原位的样子）不插
+            guard s != PadState(), let free = freeSlot() else { return }
+            screenSlot = free
+            sent[free] = nil
+            publish()
+            pad = free
+        }
+        let prev = sent[pad]
+        guard s.differs(from: prev) else { return }
+        sent[pad] = s
+        if refuse {
+            if s.buttons != 0 && s.buttons != prev?.buttons { onRefused?() }
+            return
+        }
+        send([Input.gamepad(pad, s)], prev == nil || prev?.buttons != s.buttons)
+    }
+
     /// 被控端让第 `pad` 个手柄震动（会话的线程上来）
     func rumble(_ pad: Int, large: Int, small: Int) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.active, (0..<Self.maxPads).contains(pad), let c = self.slots[pad] else { return }
+            guard let self, self.active, (0..<Self.maxPads).contains(pad) else { return }
+            if pad == self.screenSlot {
+                // iPhone 只有一个马达：按大、小马达里大的震
+                if self.screenRumble { self.phone?.set(large: large, small: small) }
+                return
+            }
+            guard let c = self.slots[pad] else { return }
             if self.rumblers[pad] == nil { self.rumblers[pad] = Rumbler(c) }
             self.rumblers[pad]?.set(large: large, small: small)
         }
@@ -169,10 +249,15 @@ final class Gamepads {
         send([Input.gamepad(pad, s)], prev == nil || prev?.buttons != s.buttons)
     }
 
+    /// 空着的编号（没有接着的手柄、也不是画面上的手柄）
+    private func freeSlot() -> Int? {
+        (0..<Self.maxPads).first { slots[$0] == nil && $0 != screenSlot }
+    }
+
     /// 这个手柄的编号（第一次用到时分一个空着的）。满了是 nil
     private func assign(_ c: GCController) -> Int? {
         if let i = slots.firstIndex(where: { $0 === c }) { return i }
-        guard let free = slots.firstIndex(where: { $0 == nil }) else { return nil }
+        guard let free = freeSlot() else { return nil }
         slots[free] = c
         sent[free] = nil
         publish()
@@ -192,6 +277,7 @@ final class Gamepads {
 
     private func publish() {
         pads = slots.enumerated().compactMap { pad, c in
+            if pad == screenSlot { return LocalPad(pad: pad, name: L.t("gamepad_screen"), rumble: phone != nil) }
             guard let c else { return nil }
             return LocalPad(pad: pad, name: c.vendorName ?? c.productCategory, rumble: c.haptics != nil)
         }
@@ -200,6 +286,7 @@ final class Gamepads {
     private func stopRumble() {
         for r in rumblers { r?.stop() }
         rumblers = Array(repeating: nil, count: Self.maxPads)
+        phoneRumbler?.stop()
     }
 
     /// 按位置读（见类的说明）
@@ -247,15 +334,25 @@ private final class Rumbler {
         let localities: [(GCHapticsLocality, Float)] = both ? [(.leftHandle, 0.2), (.rightHandle, 0.8)] : [(.default, 0.5)]
         for (l, s) in localities {
             guard let e = h.createEngine(withLocality: l) else { continue }
-            let i = engines.count
-            // 引擎被系统停掉、重置了：播放器不能再用，下次重新建（回调在别的线程上）
-            e.resetHandler = { [weak self] in DispatchQueue.main.async { self?.players[i] = nil } }
-            e.stoppedHandler = { [weak self] _ in DispatchQueue.main.async { self?.players[i] = nil } }
-            engines.append(e)
-            players.append(nil)
-            sharpness.append(s)
+            add(e, sharpness: s)
         }
         if engines.isEmpty { return nil }
+    }
+
+    /// 这台 iPhone 自己的马达（画面上的手柄震动时用）；没有（iPad）是 nil
+    init?(phone: Void) {
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics, let e = try? CHHapticEngine() else { return nil }
+        add(e, sharpness: 0.4)
+    }
+
+    private func add(_ e: CHHapticEngine, sharpness s: Float) {
+        let i = engines.count
+        // 引擎被系统停掉、重置了：播放器不能再用，下次重新建（回调在别的线程上）
+        e.resetHandler = { [weak self] in DispatchQueue.main.async { self?.players[i] = nil } }
+        e.stoppedHandler = { [weak self] _ in DispatchQueue.main.async { self?.players[i] = nil } }
+        engines.append(e)
+        players.append(nil)
+        sharpness.append(s)
     }
 
     func set(large: Int, small: Int) {

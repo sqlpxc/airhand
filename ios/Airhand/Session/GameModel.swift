@@ -3,6 +3,8 @@ import Observation
 
 /// 游戏按键：叠在画面上的按钮和摇杆（控制电脑时用），和 Android 版的功能一样。
 /// 按钮发的是协议里已有的按键、鼠标键、滚轮和相对移动，被控端不用做什么。
+/// 按钮、摇杆也可以是画面上的手柄（Xbox 360 手柄）的按钮（`pad:a` 这样）、方向键、左右摇杆：和接着的手柄一样
+/// 插到对方电脑上（见 Gamepads.swift），对方要能接手柄。
 struct GameItem: Codable, Identifiable, Equatable {
     enum Kind: String, Codable { case button, stick }
 
@@ -13,8 +15,8 @@ struct GameItem: Codable, Identifiable, Equatable {
     var y: Double
     /// 直径（点）
     var size: Double
-    /// 按钮：按下的键（最多 3 个，组合键按顺序按下、倒序松开）：W3C 的 code，或者 `mouse:left`、`wheel:up` 这样的；
-    /// 摇杆：上、左、下、右
+    /// 按钮：按下的键（最多 3 个，组合键按顺序按下、倒序松开）：W3C 的 code，或者 `mouse:left`、`wheel:up`、`pad:a` 这样的；
+    /// 摇杆：上、左、下、右（也可以是手柄的方向键 [dpad]）
     var keys: [String]
     var label: String = ""
     /// 点一下切换（按下 / 松开），否则按住
@@ -25,18 +27,76 @@ struct GameItem: Codable, Identifiable, Equatable {
     var sprint: String? = nil
     /// 摇杆从拇指落下的地方开始
     var floating = true
+    /// 摇杆是画面上的手柄的左 / 右摇杆（`left` / `right`）：推多远发多远，不按 [keys]。
+    /// 可选的：旧版本存的没有这一项，旧版本读到时当作 WASD 摇杆
+    var analog: String? = nil
 
     static let wasd = ["KeyW", "KeyA", "KeyS", "KeyD"]
     static let arrows = ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]
+    /// 手柄的方向键（摇杆按方向键，8 个方向）
+    static let dpad = ["pad:up", "pad:left", "pad:down", "pad:right"]
+
+    /// 画面上的手柄的按钮（XInput 的按钮位见 `XInput.names`；扳机 lt / rt 按着是按到底）
+    static let padButtons = ["a", "b", "x", "y", "lb", "rb", "lt", "rt", "back", "start", "guide", "ls", "rs", "up", "down", "left", "right"]
+
+    /// 手柄按钮上写的（和 Xbox 手柄一样）；方向键前面加个 D，和键盘的方向键分开
+    private static let padNames = [
+        "a": "A", "b": "B", "x": "X", "y": "Y", "lb": "LB", "rb": "RB", "lt": "LT", "rt": "RT",
+        "back": "Back", "start": "Start", "guide": "Xbox", "ls": "LS", "rs": "RS",
+        "up": "D↑", "down": "D↓", "left": "D←", "right": "D→",
+    ]
+
+    /// 手柄按钮的名字（`a`、`lt`……）；不是手柄的按钮时为 nil
+    static func padButton(_ k: String) -> String? {
+        guard k.hasPrefix("pad:") else { return nil }
+        let b = String(k.dropFirst(4))
+        return padButtons.contains(b) ? b : nil
+    }
+
+    /// 用到了画面上的手柄（手柄的按钮、方向键、摇杆）
+    var usesPad: Bool {
+        analog != nil || keys.contains { GameItem.padButton($0) != nil } || sprint.flatMap(GameItem.padButton) != nil
+    }
+
+    /// 摇杆推出边缘时可以加按的键：手柄的摇杆是按下摇杆（LS / RS），别的是 Shift、Ctrl、Alt、空格
+    var sprintKeys: [String] { analog != nil ? ["pad:ls", "pad:rs"] : ["ShiftLeft", "ControlLeft", "AltLeft", "Space"] }
+
+    /// 摇杆的哪一种：`wasd`、`arrows`、`dpad`、`left`、`right`（设置里选）
+    var stickKind: String {
+        get {
+            if let analog { return analog }
+            if keys == GameItem.dpad { return "dpad" }
+            return keys == GameItem.arrows ? "arrows" : "wasd"
+        }
+        set {
+            switch newValue {
+            case "left", "right": analog = newValue; keys = GameItem.wasd
+            case "dpad": analog = nil; keys = GameItem.dpad
+            case "arrows": analog = nil; keys = GameItem.arrows
+            default: analog = nil; keys = GameItem.wasd
+            }
+            // 换了一种摇杆，原来加按的键不合适了就去掉
+            if let s = sprint, !sprintKeys.contains(s) { sprint = nil }
+        }
+    }
 
     /// 按钮上显示的文字
     func title(os: OsKind) -> String {
         if !label.isEmpty { return label }
-        if kind == .stick { return keys == GameItem.arrows ? "↑←↓→" : "WASD" }
+        if kind == .stick {
+            switch stickKind {
+            case "left": return L.t("game_pad_left_stick")
+            case "right": return L.t("game_pad_right_stick")
+            case "dpad": return L.t("game_pad_dpad")
+            case "arrows": return "↑←↓→"
+            default: return "WASD"
+            }
+        }
         return keys.map { GameItem.keyLabel($0, os: os) }.joined(separator: "+")
     }
 
     static func keyLabel(_ k: String, os: OsKind) -> String {
+        if let b = padButton(k) { return padNames[b] ?? b }
         switch k {
         case "mouse:left": return L.t("game_mouse_left")
         case "mouse:right": return L.t("game_mouse_right")
@@ -57,6 +117,9 @@ struct GameLayout: Codable, Identifiable, Equatable {
     var lookSpeed: Double = 1.0
     var haptics = true
     var items: [GameItem] = []
+
+    /// 有画面上的手柄的按钮、摇杆（没有了的话拔掉画面上的手柄）
+    var usesPad: Bool { items.contains { $0.usesPad } }
 }
 
 /// 每台设备的选择：开没开、用哪个方案
@@ -145,7 +208,7 @@ final class GameStore {
     }
 }
 
-/// 模板：射击、技能、方向键、空白（坐标按横屏摆）
+/// 模板：射击、技能、方向键、手柄、空白（坐标按横屏摆）
 enum GameTemplates {
     static func button(_ x: Double, _ y: Double, _ size: Double, _ keys: [String], label: String = "", toggle: Bool = false, look: Bool = false) -> GameItem {
         GameItem(kind: .button, x: x, y: y, size: size, keys: keys, label: label, toggle: toggle, look: look)
@@ -200,6 +263,33 @@ enum GameTemplates {
             button(0.84, 0.90, 56, ["Space"]),
             button(0.94, 0.86, 50, ["Enter"]),
             button(0.06, 0.13, 44, ["Escape"]),
+        ])
+    }
+
+    /// 画面上的 Xbox 360 手柄（和 Android 版的一样摆）：左手左摇杆、方向键，右手 A B X Y、右摇杆，
+    /// 肩键扳机在上面两角，Back / 西瓜键 / Start 在中间
+    static func gamepad() -> GameLayout {
+        func pad(_ x: Double, _ y: Double, _ size: Double, _ b: String) -> GameItem { button(x, y, size, ["pad:" + b]) }
+        func analog(_ x: Double, _ y: Double, _ size: Double, _ side: String) -> GameItem {
+            GameItem(kind: .stick, x: x, y: y, size: size, keys: GameItem.wasd, floating: true, analog: side)
+        }
+        return GameLayout(name: L.t("game_tpl_gamepad"), items: [
+            analog(0.12, 0.58, 140, "left"),
+            GameItem(kind: .stick, x: 0.30, y: 0.80, size: 110, keys: GameItem.dpad, floating: false),
+            analog(0.64, 0.80, 110, "right"),
+            pad(0.875, 0.76, 54, "a"),
+            pad(0.949, 0.60, 54, "b"),
+            pad(0.801, 0.60, 54, "x"),
+            pad(0.875, 0.44, 54, "y"),
+            pad(0.06, 0.11, 50, "lt"),
+            pad(0.15, 0.11, 50, "lb"),
+            pad(0.82, 0.11, 50, "rb"),
+            pad(0.91, 0.11, 50, "rt"),
+            pad(0.42, 0.11, 40, "back"),
+            pad(0.50, 0.11, 40, "guide"),
+            pad(0.58, 0.11, 40, "start"),
+            pad(0.27, 0.45, 42, "ls"),
+            pad(0.52, 0.66, 42, "rs"),
         ])
     }
 

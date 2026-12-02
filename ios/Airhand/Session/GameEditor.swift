@@ -86,11 +86,16 @@ struct GameEditor: View {
         }
         .confirmationDialog(L.t("game_add"), isPresented: $adding, titleVisibility: .visible) {
             Button(L.t("game_key")) { picking = true }
-            Button(L.t("game_stick")) {
-                snapshot()
-                let s = GameTemplates.stick(0.2, 0.68, GameItem.wasd, sprint: "ShiftLeft")
-                layout.items.append(s)
-                selected = s.id
+            Button(L.t("game_stick")) { addStick(GameTemplates.stick(0.2, 0.68, GameItem.wasd, sprint: "ShiftLeft")) }
+            // 画面上的手柄：方向键（不浮动，和手柄上的一样按在哪个方向就是哪个）、左右摇杆
+            Button(L.t("game_pad_dpad")) {
+                addStick(GameItem(kind: .stick, x: 0.3, y: 0.75, size: 110, keys: GameItem.dpad, floating: false))
+            }
+            Button(L.t("game_pad_left_stick")) {
+                addStick(GameItem(kind: .stick, x: 0.2, y: 0.68, size: 140, keys: GameItem.wasd, analog: "left"))
+            }
+            Button(L.t("game_pad_right_stick")) {
+                addStick(GameItem(kind: .stick, x: 0.65, y: 0.75, size: 120, keys: GameItem.wasd, analog: "right"))
             }
         }
         .confirmationDialog(L.t("game_discard_title"), isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -237,6 +242,12 @@ struct GameEditor: View {
         .accessibilityLabel(label)
     }
 
+    private func addStick(_ s: GameItem) {
+        snapshot()
+        layout.items.append(s)
+        selected = s.id
+    }
+
     private func duplicate(_ id: UUID) {
         guard let i = index(id) else { return }
         snapshot()
@@ -266,7 +277,11 @@ struct ItemSettings: View {
     let willChange: () -> Void
     @State private var picking = false
 
-    private let sprintKeys = ["", "ShiftLeft", "ControlLeft", "AltLeft", "Space"]
+    /// 摇杆的几种：键盘的 WASD / 方向键，画面上的手柄的方向键 / 左摇杆 / 右摇杆（GameItem.stickKind）
+    private let stickKinds: [(String, String)] = [
+        ("wasd", "W A S D"), ("arrows", "↑ ← ↓ →"),
+        ("dpad", L.t("game_pad_dpad")), ("left", L.t("game_pad_left_stick")), ("right", L.t("game_pad_right_stick")),
+    ]
 
     var body: some View {
         NavigationStack {
@@ -291,19 +306,20 @@ struct ItemSettings: View {
                                 Text(L.t("game_look_desc")).font(.caption).foregroundStyle(Theme.sub)
                             }
                         }
+                    } footer: {
+                        if item.usesPad { Text(L.t("game_pad_note")) }
                     }
                 } else {
                     Section {
-                        Picker(L.t("game_stick_keys"), selection: change(\.keys)) {
-                            Text("W A S D").tag(GameItem.wasd)
-                            Text("↑ ← ↓ →").tag(GameItem.arrows)
+                        Picker(L.t("game_stick_keys"), selection: change(\.stickKind)) {
+                            ForEach(stickKinds, id: \.0) { kind, title in Text(title).tag(kind) }
                         }
                         Picker(L.t("game_sprint"), selection: Binding(get: { item.sprint ?? "" }, set: { v in
                             willChange()
                             item.sprint = v.isEmpty ? nil : v
                         })) {
-                            ForEach(sprintKeys, id: \.self) { k in
-                                Text(k.isEmpty ? L.t("game_sprint_none") : KeyMap.label(k, os: os)).tag(k)
+                            ForEach([""] + item.sprintKeys, id: \.self) { k in
+                                Text(k.isEmpty ? L.t("game_sprint_none") : GameItem.keyLabel(k, os: os)).tag(k)
                             }
                         }
                         Toggle(isOn: change(\.floating)) {
@@ -312,6 +328,8 @@ struct ItemSettings: View {
                                 Text(L.t("game_floating_desc")).font(.caption).foregroundStyle(Theme.sub)
                             }
                         }
+                    } footer: {
+                        if item.usesPad { Text(L.t("game_pad_note")) }
                     }
                 }
                 Section(L.t("game_size")) {
@@ -395,6 +413,8 @@ struct KeyPicker: View {
         ("game_group_function", (1...12).map { "F\($0)" }),
         ("game_group_nav", ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Insert", "Delete"]),
         ("game_group_symbols", ["Backquote", "Minus", "Equal", "BracketLeft", "BracketRight", "Backslash", "Semicolon", "Quote", "Comma", "Period", "Slash"]),
+        // 画面上的手柄（Xbox 360 手柄）的按钮
+        ("game_group_pad", GameItem.padButtons.map { "pad:" + $0 }),
     ]
 
     var body: some View {

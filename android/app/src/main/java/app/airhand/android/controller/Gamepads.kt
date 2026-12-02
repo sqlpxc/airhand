@@ -7,9 +7,12 @@ import android.os.CombinedVibration
 import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import app.airhand.android.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,6 +88,25 @@ object XInput {
         KeyEvent.KEYCODE_DPAD_LEFT to DPAD_LEFT,
         KeyEvent.KEYCODE_DPAD_RIGHT to DPAD_RIGHT,
     )
+
+    /** 游戏按键里手柄按钮的名字（`GameBind.PAD_BUTTONS`）→ XInput 的按钮（扳机 lt / rt 不是按钮，另外处理） */
+    val NAMES: Map<String, Int> = mapOf(
+        "a" to A,
+        "b" to B,
+        "x" to X,
+        "y" to Y,
+        "lb" to LEFT_SHOULDER,
+        "rb" to RIGHT_SHOULDER,
+        "back" to BACK,
+        "start" to START,
+        "guide" to GUIDE,
+        "ls" to LEFT_THUMB,
+        "rs" to RIGHT_THUMB,
+        "up" to DPAD_UP,
+        "down" to DPAD_DOWN,
+        "left" to DPAD_LEFT,
+        "right" to DPAD_RIGHT,
+    )
 }
 
 /** 这台设备接着的一个手柄（界面列出来） */
@@ -102,14 +124,35 @@ data class LocalPad(val pad: Int, val name: String, val rumble: Boolean)
  * * 交出去的事件不再给系统（方向键不会变成画面上的方向键，B 不会变成返回）。[paused] 时不拦（电视上打开菜单时用手柄选），
  *   返回键、主页键从来不拦；
  * * 震动：手柄自己的震动马达（Android 12 起每个马达单独控制，大马达是第一个），震着的时候每 [RUMBLE_REFRESH_MS] 重新放一次
- *   （网页一样：一次只能放一段时间）。
+ *   （网页一样：一次只能放一段时间）；
+ * * 画面上的手柄（游戏按键里的手柄按钮、摇杆，见 [screen]）也是这样一个手柄：第一次按下时分一个编号，方案里不再有手柄时
+ *   拔掉；游戏让它震动时手机自己震（方案里开着"按下时振动"的话）。
  *
  * 在主线程上用（按键、轴从窗口来）；[rumble] 可以从会话的线程来。
  */
 class Gamepads(context: Context, private val send: (events: List<Any>, now: Boolean) -> Unit) :
     InputManager.InputDeviceListener {
+    private val app = context.applicationContext
     private val input = context.getSystemService(Context.INPUT_SERVICE) as InputManager
     private val main = Handler(Looper.getMainLooper())
+
+    /** 手机自己的振动马达：游戏让画面上的手柄震动时用 */
+    private val phone: Vibrator? by lazy {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                app.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                app.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()?.takeIf { it.hasVibrator() }
+    }
+
+    /** 画面上的手柄现在的样子（[screen]） */
+    private var screenState = PadState()
+
+    /** 游戏让画面上的手柄震动时手机跟着震（方案里的"按下时振动"） */
+    private var screenRumble = true
 
     /** 每个编号的手柄是哪个设备（[InputDevice.getId]）；null = 空着 */
     private val slots = arrayOfNulls<Int>(MAX_PADS)
@@ -157,6 +200,9 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
 
     /** 同时按下 Select + Start：电视上打开菜单（只用手柄的人也能出来） */
     var onMenuChord: (() -> Unit)? = null
+
+    /** 按了画面上的手柄，却没有交给对方（开关关着、对方没说它能不能接）：界面说一声为什么 */
+    var onScreenIdle: (() -> Unit)? = null
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -244,6 +290,32 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         return true
     }
 
+    /**
+     * 画面上的手柄（游戏按键里的手柄按钮、摇杆）现在的样子：和接着的手柄一样占一个编号，第一次按下时分。
+     * `null`：方案里不再有手柄了（关掉了游戏按键、换了方案），拔掉。收起、松开时发的是放回原位的样子，不拔掉：
+     * 游戏不会以为手柄断开了。[rumble]：游戏让它震动时手机跟着震
+     */
+    fun screen(s: PadState?, rumble: Boolean = true) {
+        val pad = slots.indexOf(SCREEN).takeIf { it >= 0 }
+        if (s == null) {
+            pad?.let(::free)
+            screenState = PadState()
+            return
+        }
+        if (screenRumble != rumble) {
+            screenRumble = rumble
+            if (!rumble && pad != null && rumbles[pad] != null) vibrate(pad, 0, 0)
+        }
+        screenState = s
+        if (!active) {
+            if (s.buttons != 0 || s.leftTrigger != 0 || s.rightTrigger != 0) onScreenIdle?.invoke()
+            return
+        }
+        // 没用过（放回原位的样子）不插
+        val p = pad ?: (if (s == PadState()) null else assign(SCREEN)) ?: return
+        update(p, false)
+    }
+
     /** 被控端让第 `pad` 个手柄震动（会话的线程上来） */
     fun rumble(pad: Int, large: Int, small: Int) {
         if (pad !in 0 until MAX_PADS) return
@@ -258,6 +330,7 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
 
     /** 第 `pad` 个手柄现在的样子 */
     private fun state(pad: Int): PadState {
+        if (slots[pad] == SCREEN) return screenState
         val a = axes[pad] ?: PadState()
         val t = digitalTriggers[pad]
         return a.copy(
@@ -296,6 +369,7 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
 
     private fun publish() {
         _pads.value = slots.mapIndexedNotNull { pad, id ->
+            if (id == SCREEN) return@mapIndexedNotNull LocalPad(pad, app.getString(R.string.gamepad_screen), phone != null)
             val d = id?.let { InputDevice.getDevice(it) } ?: return@mapIndexedNotNull null
             LocalPad(pad, d.name, hasRumble(d))
         }
@@ -306,7 +380,13 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
     override fun onInputDeviceChanged(deviceId: Int) = publish()
 
     override fun onInputDeviceRemoved(deviceId: Int) {
-        val pad = slots.indexOf(deviceId).takeIf { it >= 0 } ?: return
+        slots.indexOf(deviceId).takeIf { it >= 0 }?.let(::free)
+    }
+
+    /** 第 `pad` 个手柄拔掉了：编号空出来，告诉对方 */
+    private fun free(pad: Int) {
+        // 手机在替画面上的手柄震：停下（接着的手柄拔掉了就不震了）
+        if (slots[pad] == SCREEN && rumbles[pad] != null) vibrate(pad, 0, 0)
         slots[pad] = null
         rumbles[pad] = null
         val wasSent = sent[pad] != null
@@ -328,6 +408,10 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
     private fun device(pad: Int): InputDevice? = slots[pad]?.let { InputDevice.getDevice(it) }
 
     private fun vibrate(pad: Int, large: Int, small: Int) {
+        if (slots[pad] == SCREEN) {
+            vibratePhone(if (screenRumble) max(large, small) else 0)
+            return
+        }
         val d = device(pad) ?: return
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -362,11 +446,34 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         }
     }
 
+    /** 画面上的手柄震动：手机自己的马达只有一个，按大、小马达里大的震（调不了强弱的手机只能震或者不震） */
+    private fun vibratePhone(amplitude: Int) {
+        val v = phone ?: return
+        runCatching {
+            if (amplitude <= 0) {
+                v.cancel()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v.vibrate(
+                    VibrationEffect.createOneShot(
+                        RUMBLE_MS,
+                        if (v.hasAmplitudeControl()) amplitude.coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE,
+                    ),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                v.vibrate(RUMBLE_MS)
+            }
+        }
+    }
+
     private fun oneShot(amplitude: Int): VibrationEffect = VibrationEffect.createOneShot(RUMBLE_MS, amplitude.coerceIn(1, 255))
 
     companion object {
         /** 最多同时接几个手柄（`airhand_proto::session::MAX_GAMEPADS`） */
         const val MAX_PADS = 4
+
+        /** 画面上的手柄在 [slots] 里的"设备"（真的设备的 ID 不会是负数） */
+        private const val SCREEN = Int.MIN_VALUE
 
         /** 一次震动放多久；震着的时候提前重新放 */
         const val RUMBLE_MS = 5000L

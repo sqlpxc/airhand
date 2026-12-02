@@ -53,6 +53,7 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
 - **Upgrading, reinstalling**: the installer keeps the way Airhand was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
 - **Switching between the two**: uninstall first, then install again
+- **Gamepad driver**: the installer includes [usbip-win2](https://github.com/vadimgrn/usbip-win2) and asks whether to install it when the computer doesn't have it yet (both ways of installing), see [Gamepads](#gamepads)
 
 ### For all users
 
@@ -146,6 +147,8 @@ After these steps nothing of Airhand is left on the computer (except two things 
 Settings → Apps → Airhand → Uninstall. The uninstaller stops and removes the Airhand service (when installed just for you, it closes the tray instead) and the startup entry (including whether it was enabled or disabled under Startup apps in Task Manager; otherwise it would still be disabled after reinstalling), and deletes the install directory (including `config.toml`), the registry keys the installer wrote, the Windows Firewall rules added for `airhand.exe`, and the console's temporary directories. Nothing else to do by hand.
 
 If the [virtual display](#virtual-display) driver was installed, a page before the confirmation offers "Also remove the virtual display driver", unticked by default: unticked keeps the disabled driver (with the record that recognizes it, `HKLM\SOFTWARE\Airhand\VirtualDisplay`, and its settings in `%ProgramData%\Airhand\VirtualDisplay`) for a later reinstall; ticked removes it too.
+
+The [gamepad driver usbip-win2](#gamepads), if it was installed with Airhand, is a separate program and stays when Airhand is uninstalled; uninstall USBip under Settings → Apps if you no longer need it (all USB devices disconnect for a moment, and it recommends restarting afterwards).
 
 (Choosing "uninstall the old version first" during an upgrade isn't an uninstall: `config.toml` is kept, see [Windows installation](#windows-installation).)
 
@@ -348,7 +351,9 @@ Keeps the people at the remote computer from seeing what you do: all of its moni
 
 Gamepads connected to the computer or phone you control from (Xbox, PlayStation, Switch Pro, the built-in pad of a handheld…) are plugged into the remote computer as wired **Xbox 360 controllers**: games see a real USB gamepad (XInput, DirectInput, Windows.Gaming.Input, SDL, Steam, evdev), and when a game makes it vibrate, your gamepad vibrates. On by default; each connection has its own switch.
 
-- **Windows hosts** need [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases) (a free USB/IP driver signed by Microsoft) installed once; no administrator rights are needed afterwards, and it also works for the lock screen and the system service. Airhand notices when it gets installed, no restart needed
+- **Windows hosts** need [usbip-win2](https://github.com/vadimgrn/usbip-win2) (a free, open-source USB/IP driver, BSD license, signed by Microsoft) installed once, and **the Airhand installer comes with it**: when it isn't installed yet and the computer runs x64 Windows 10 1903 or later, installing Airhand asks whether to install it (also when installing just for you; Windows then asks for administrator rights). While it installs, the computer's USB devices disconnect for a second or two; usbip-win2 recommends restarting once afterwards
+  - If you said No, running the Airhand installer again asks again; you can also install it from its [Releases](https://github.com/vadimgrn/usbip-win2/releases). Silent (`/S`) and passive (`/P`, used by updates) installs don't ask and don't install it; add `/USBIP` to the command line to install it without asking
+  - It's a separate program (USBip under Settings → Apps): an existing installation is left alone, and uninstalling Airhand keeps it. No administrator rights are needed afterwards, and it also works for the lock screen and the system service. Airhand notices when it gets installed, no restart needed
 - **Linux hosts** use the kernel's `vhci-hcd` when Airhand runs as root, otherwise `uinput`: Airhand needs access to `/dev/uinput`. Steam's controller rules (`steam-devices`) already grant it to the user at the seat; otherwise add a udev rule:
   ```bash
   echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-airhand-uinput.rules
@@ -358,6 +363,7 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
 - **Console** (desktop and web): the gamepad button appears in the toolbar once a gamepad has been used here (browsers only report gamepads after a button press). Its menu has the switch, says why when the remote computer can't take gamepads (for example "needs usbip-win2"), and lists the gamepads. Gamepads go to the connection you're viewing; switching tabs puts the remote gamepads back to rest
 - **Android**: menu → **Keyboard & input** → **Gamepads**. On a TV, gamepads are sent too (play the computer's games on the TV); press **Select + Start** on the gamepad to open the menu, where the gamepad navigates as usual
 - **iPhone / iPad**: menu → **Gamepads**
+- **On-screen gamepad** (Android, iPhone / iPad): game keys can have gamepad buttons and sticks (the Gamepad (Xbox) template is a whole Xbox 360 controller). They count as one more gamepad of the phone: plugged in with its own number the first time you press one, unplugged when you turn game keys off or switch to a layout without them. When a game makes it vibrate, the phone vibrates (not if Vibrate on press is off in the layout). The switch above covers it too. See [Android → Game keys](android.md#game-keys)
 - Up to four gamepads per controller. Buttons map by position (A at the bottom, as on an Xbox pad), whatever the labels on yours. When a gamepad is unplugged here, the remote one is unplugged too. If the connection drops, the remote gamepads stay plugged for 30 seconds so a reconnect doesn't make the game see them disconnect; disconnecting unplugs them right away
 
 ## Language

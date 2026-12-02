@@ -33,6 +33,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.airhand.android.controller.CursorState
 import app.airhand.android.controller.Input
+import app.airhand.android.controller.PadState
 import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
@@ -66,6 +67,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
+
+        /**
+         * 游戏按键里画面上的手柄现在的样子（交给 Gamepads，和接着的手柄一样插到对方电脑上）；null：方案里没有手柄了，拔掉。
+         * [rumble]：游戏让它震动时手机跟着震（方案里的"按下时振动"）
+         */
+        fun onScreenPad(state: PadState?, rumble: Boolean)
         val keyboard: KeyboardController
     }
 
@@ -144,6 +151,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         override fun button(button: String, down: Boolean) = host.onInput(listOf(Input.button(button, down)), true)
         override fun wheel(dy: Int) = host.onInput(listOf(Input.wheel(0, dy)), true)
         override fun look(dx: Float, dy: Float) = lookBy(dx, dy)
+        override fun pad(state: PadState) = host.onScreenPad(state, game.layout?.haptics != false)
         override fun haptic() {
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
         }
@@ -702,6 +710,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         gestures.lookGain = layout?.look
         updateGestureExclusion()
     }
+
+    /** 画面上的手柄不用了（关掉了游戏按键、换了没有手柄的方案）：对方拔掉它。只是收起（打开键盘、编辑）时不拔 */
+    fun screenPadGone() = host.onScreenPad(null, false)
 
     /**
      * 摇杆、贴着屏幕边的按钮不让系统的返回手势抢走（Android 10+ 的手势导航：从左右边缘滑入是返回，

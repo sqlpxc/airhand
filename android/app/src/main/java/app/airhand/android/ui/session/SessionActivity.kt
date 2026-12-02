@@ -58,6 +58,7 @@ import androidx.lifecycle.lifecycleScope
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.Gamepads
+import app.airhand.android.controller.PadState
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
@@ -166,7 +167,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     /**
      * 手柄：会话连着、对方说了它能不能接、开关打开、界面在前台时拦下手柄的输入：对方能接就发给它，
-     * 接不了就在按下按钮时说一声为什么（每次对方的说法变了只说一次）。游戏让它震动时这里跟着震
+     * 接不了就在按下按钮时说一声为什么（每次对方的说法变了只说一次）。游戏让它震动时这里跟着震。
+     * 游戏按键里画面上的手柄也交给它（[onScreenPad]）：开关关着、对方没说它能不能接（旧版本）时按下也说一声
      */
     private fun startGamepads(s: RemoteSession): Gamepads {
         val pads = Gamepads(this) { events, now -> s.gamepad(events, now) }
@@ -182,6 +184,19 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 Toast.makeText(this, getString(R.string.gamepad_refused, hint), Toast.LENGTH_LONG).show()
             }
         }
+        var screenTold = false
+        pads.onScreenIdle = {
+            val text = when {
+                s.phase.value != RemoteSession.Phase.Live -> null
+                !s.gamepadEnabled.value -> R.string.gamepad_screen_off
+                s.gamepadState.value == null -> R.string.gamepad_screen_unknown
+                else -> null
+            }
+            if (!screenTold && text != null) {
+                screenTold = true
+                Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+            }
+        }
         lifecycleScope.launch {
             combine(s.phase, s.gamepadState, s.gamepadEnabled, started) { phase, st, on, fg ->
                 Triple(phase == RemoteSession.Phase.Live && st != null && on && fg, st, on)
@@ -189,6 +204,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 pads.refuse = st?.usable != true
                 pads.active = active
                 if (st == null) told = false
+                // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
+                screenTold = false
             }
         }
         lifecycleScope.launch { pads.pads.collect { s.localPads.value = it } }
@@ -305,6 +322,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onToggleKeyboard() {
         keyboardOpen.value = !keyboardOpen.value
+    }
+
+    override fun onScreenPad(state: PadState?, rumble: Boolean) {
+        gamepads?.screen(state, rumble)
     }
 }
 
