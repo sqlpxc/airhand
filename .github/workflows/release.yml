@@ -502,6 +502,9 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-${{ matrix.image }}
+      # build-push-action 默认把构建记录传成 artifact（<owner>~<repo>~<id>.dockerbuild），用不上，
+      # 而且会被 Publish 当成要发布的文件（v0.4.2-rc.3 就这样多了 4 个附件）；构建摘要仍然显示在任务页面上
+      DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v6
 
@@ -546,7 +549,7 @@ jobs:
           echo "$DIGEST" > "$RUNNER_TEMP/digest/${{ matrix.image }}-${{ matrix.arch }}"
           echo "$IMAGE@$DIGEST"
 
-      # 名字以 docker-digest- 开头：Publish 下载要发布的文件时按这个前缀排除
+      # 名字以 docker-digest- 开头：Publish 下载要发布的文件时按这个前缀排除（见 Publish 的第一步）
       - uses: actions/upload-artifact@v7
         with:
           name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
@@ -571,11 +574,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # 要发布的文件；Docker 镜像的摘要（docker-digest-*）不放进 Release
+      # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
+      # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: "!docker-digest-*"
+          pattern: "!{docker-digest-*,*.dockerbuild}"
           merge-multiple: true
 
       - uses: actions/download-artifact@v8
