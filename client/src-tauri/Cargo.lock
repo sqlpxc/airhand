@@ -56,6 +56,7 @@ dependencies = [
 name = "airhand"
 version = "0.4.1"
 dependencies = [
+ "airhand-dock",
  "airhand-link",
  "airhand-proto",
  "anyhow",
@@ -108,6 +109,16 @@ dependencies = [
  "x11rb",
  "yuvutils-rs",
  "zip",
+]
+
+[[package]]
+name = "airhand-dock"
+version = "0.2.0"
+source = "git+https://github.com/sqlpxc/airhand-dock?tag=v0.2.0#3b3cc9291a819fdbe9d808f12d5985da6b1754f4"
+dependencies = [
+ "libc",
+ "log",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

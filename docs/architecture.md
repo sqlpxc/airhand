@@ -249,6 +249,18 @@ The controller's microphone can go the other way, into a virtual microphone on t
 
 `e2e_mic` sends a 1 kHz tone from a protocol-level controller through a real relay, deliberately drops datagrams and checks the frequency and continuity recorded from the host’s audio device on each platform. `native_mic_cleanup` checks crash recovery, disconnect and uninstall on Mac and Linux.
 
+## Gamepads
+
+Gamepads on the controller are plugged into the host as wired Xbox 360 controllers (see "Gamepads" in `airhand_proto::session`):
+
+| Stage | How |
+|---|---|
+| State | After `Hello` a desktop host says whether it can take gamepads (`HostMsg::Gamepad`: unsupported / no driver / no permission / ready / failed, with a technical detail) and again when that changes. Hosts that don't say (phones) take no gamepad input; the controllers don't send any |
+| Capture | Console: the Gamepad API, polled every 4 ms by one hub for the whole page and handed to the session you're viewing (`client/src/lib/gamepad.ts`); Android: key and joystick events of gamepad input devices (`controller/Gamepads.kt`, TVs included); iOS: GameController (`Controller/Gamepads.swift`). All map to XInput's layout (buttons by position, triggers 0–255, sticks with Y up) |
+| Transport | Input events on the control lane like keys and the mouse (`InputEvent::Gamepad` carries the whole state of one pad, `GamepadRemoved` unplugs it). Only changes are sent (stick noise below 1/1024 of the range isn't); consecutive states of one pad with the same buttons are coalesced at every queue, never across a button change. Stale input becomes "release all", which puts every remote pad back to rest; the controller then resends the current state |
+| Virtual pad | [airhand-dock](https://github.com/sqlpxc/airhand-dock) (`client/src-tauri/src/host/gamepad.rs`): one dock per process, opened on first use; plugging and unplugging on one worker thread (plugging takes tens of milliseconds). Windows: usbip-win2 attaches the device served on a loopback USB/IP server, Windows binds its own `xusb22`. Linux: `vhci-hcd` as root, otherwise `uinput`, where airhand-dock plays the USB host and the `xpad` driver itself. macOS can't |
+| Ownership | Pads belong to the controller (its identity from the end-to-end handshake), not to a session: a reconnect keeps them. When its last session ends normally they're unplugged at once; when it drops, after 30 s without a reconnect |
+| Rumble | airhand-dock reports the motors the game set; the host sends `HostMsg::Rumble` to the controller's latest session (latest value per pad, ahead of queued messages). The console uses `vibrationActuator` (refreshed every 4 s while on), Android the input device's vibrators, iOS CoreHaptics on the pad's handles |
 ## A/V sync (optional, off by default)
 
 Audio goes through a jitter buffer while video is shown as soon as it arrives, so by default audio lags video slightly: about **70 ms** in our measurements (same machine, local relay, 4K output at 1080p; 49–78 ms per run). That's barely noticeable while working, but may be when watching video.

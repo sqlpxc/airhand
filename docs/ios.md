@@ -52,6 +52,10 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 
 For computers, Menu → **Game controls** overlays buttons and sticks (same as Android): hold buttons (keys, mouse buttons, wheel, combos of up to 3 keys; tap-to-toggle; drag-to-look), WASD / arrow sticks with 8 directions, hysteresis and an edge key (Shift to sprint), floating start; dragging on empty space turns the view when the game hides the cursor. Templates: shooter, skills (MOBA / ARPG), arrow keys; per-computer on/off and layout. The editor dims the picture with a dot grid; drag to place (snaps to other buttons and the center lines with guides and a tick), pinch to resize, tap to edit, undo, add, layout settings (name, opacity, look sensitivity, haptics).
 
+### Gamepads
+
+Gamepads connected to the iPhone / iPad (Xbox, PlayStation, Switch Pro, MFi) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate through the controller's haptics (see [Usage → Gamepads](usage.md#gamepads)). Menu → **Gamepads** has the switch, the reason when the computer can't take them, and the gamepads in use. The Home, Menu and Options buttons go to the computer instead of the system.
+
 ## Share
 
 Tap **Start sharing the screen** on the Share page and choose “Start Broadcast” in the system sheet. Then:

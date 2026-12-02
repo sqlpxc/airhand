@@ -344,6 +344,22 @@
     <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
+    <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
+    <string name="gamepads">手柄</string>
+    <string name="gamepad_toggle">把手柄插到对方电脑上</string>
+    <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
+    <string name="gamepad_no_driver_windows">对方电脑要先装 usbip-win2（免费、有签名的驱动）才能插虚拟手柄：在那台电脑上从 github.com/vadimgrn/usbip-win2/releases 下载安装，不用重启 Airhand</string>
+    <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
+    <string name="gamepad_no_permission">对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则</string>
+    <string name="gamepad_failed">对方电脑没能插上虚拟手柄（%1$s），再用手柄时会重试</string>
+    <string name="gamepad_unsupported">对方电脑不能接手柄</string>
+    <string name="gamepad_unsupported_mac">对方是 Mac：macOS 不允许插虚拟手柄</string>
+    <string name="gamepad_none">在这台设备接着的手柄上按一下按键就开始用它</string>
+    <string name="gamepad_item">%1$d. %2$s</string>
+    <string name="gamepad_no_rumble">%1$d. %2$s（不能震动）</string>
+    <string name="gamepad_refused">手柄没有发给对方：%1$s</string>
+    <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
+
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
     <string name="game_show">在画面上显示</string>
     <string name="game_show_desc">按住按钮就是按着对应的键；其他地方照常操作，游戏隐藏了光标时拖动就是转视角</string>

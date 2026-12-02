@@ -169,6 +169,25 @@ enum PrivacyState: String, CaseIterable {
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
+/// 被控端能不能接本机的手柄（Rust 的 `GamepadSupport`，见 Gamepads.swift）
+enum GamepadSupport: String, CaseIterable {
+    /// 对方的平台不支持（macOS）
+    case unsupported
+    /// 缺驱动：Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput
+    case noDriver
+    /// Linux 上对方的 Airhand 不能用 /dev/uinput
+    case noPermission
+    case ready
+    /// 插不上虚拟手柄（detail 是原因），对方在用到时重试
+    case failed
+
+    /// 不认识的（对方版本新增的；Rust 那边已经报成 unsupported）当作不支持
+    static func fromWire(_ s: String?) -> GamepadSupport { s.flatMap(GamepadSupport.init(rawValue:)) ?? .unsupported }
+
+    /// 手柄的输入发得过去（插不上的也发：对方在用到时重试）
+    var usable: Bool { self == .ready || self == .failed }
+}
+
 struct HostHello {
     var hostname: String
     var os: String

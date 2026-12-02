@@ -29,6 +29,8 @@ cargo test --lib ltr_probe -- --ignored --nocapture
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
 # Windows：控制端的麦克风写进 Steam Streaming Microphone（这台电脑上要有它），从它的录音端录回 1 kHz 的声音
 cargo test --lib mic_reaches_steam_streaming_microphone -- --ignored --nocapture
+# 经 airhand-dock 插上、拔掉一个虚拟的 Xbox 360 手柄（Windows 要装好 usbip-win2；Linux 要 root 或者能用 /dev/uinput）
+cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux（PipeWire、pactl）：检查强退后的清理、断开和转发期间卸载
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows：列出现在的显示器、哪些是虚拟显示器、本机主显示器的分辨率（只读，不改显示设置）

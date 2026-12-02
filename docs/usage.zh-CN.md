@@ -344,6 +344,22 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 - 对方电脑前的人要结束它：断开那台电脑的网络，会话断开之后按一下键盘（锁着屏），或者重启它（Windows 上 Airhand 启动时会把显示器恢复原样；Mac 上 Airhand 一退出就恢复了）
 - 不想让别人对这台电脑开防窥模式：在它的 `config.toml` 里写上 `privacy_mode = false`（见[配置文件](#配置文件)）
 
+### 手柄
+
+接在你这边的电脑或手机上的手柄（Xbox、PlayStation、Switch Pro、掌机自带的手柄……）会作为有线的 **Xbox 360 手柄**插到对方电脑上：游戏看到的就是一个真的 USB 手柄（XInput、DirectInput、Windows.Gaming.Input、SDL、Steam、evdev），游戏让它震动时，你手里的手柄跟着震。默认打开，每个连接各有一个开关。
+
+- **Windows 被控端**要先装一次 [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases)（免费的 USB/IP 驱动，有微软的签名）；之后不需要管理员权限，锁屏界面、系统服务里也能用。装好之后 Airhand 自己会发现，不用重启
+- **Linux 被控端**：Airhand 以 root 运行时用内核的 `vhci-hcd`，否则用 `uinput`，需要能读写 `/dev/uinput`。装了 Steam 的手柄规则（`steam-devices`）就已经给了坐在电脑前的用户；否则加一条 udev 规则：
+  ```bash
+  echo 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/60-airhand-uinput.rules
+  sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
+  ```
+- **macOS、Android、iOS 被控端**不能接手柄（macOS 没有办法让应用插上虚拟手柄）
+- **控制台**（桌面版、网页版）：在这边用过手柄之后（浏览器要在手柄上按过键才说它接上了），工具栏里出现手柄按钮。菜单里有开关、对方接不了时的原因（例如“要先装 usbip-win2”）和手柄列表。手柄只给正在查看的连接；切换标签时对方的手柄放回原位
+- **Android**：菜单 → **键盘与输入** → **手柄**。电视上也发手柄（在电视上玩电脑里的游戏）；在手柄上同时按 **Select + Start** 打开菜单，菜单里手柄照常用来选
+- **iPhone / iPad**：菜单 → **手柄**
+- 每个控制端最多四个手柄。按键按位置对应（和 Xbox 手柄一样 A 在下面），不管你的手柄上印的是什么。这边拔掉手柄，对方的也跟着拔掉。连接断掉时，对方的手柄继续插着 30 秒，重连上来游戏不会以为手柄断开了；主动断开则马上拔掉
+
 ## 界面语言
 
 控制台和托盘菜单支持**简体中文**和**英文**。默认跟随系统显示语言：系统是中文就用中文，否则用英文。可以在托盘菜单“语言 / Language”或控制台菜单（左上角的图标）里的“中文 / EN”随时切换。选的语言记在 `config.toml` 里（`language`），以后一直用它；删掉这一项就重新跟随系统语言。

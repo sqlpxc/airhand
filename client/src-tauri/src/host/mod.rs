@@ -8,6 +8,7 @@ mod cursor;
 pub(crate) mod desktop;
 pub mod encoder;
 pub(crate) mod ending;
+pub(crate) mod gamepad;
 pub mod gate;
 mod input;
 #[cfg(target_os = "macos")]

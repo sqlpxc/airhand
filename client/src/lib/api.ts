@@ -322,6 +322,13 @@ export type MicState = "unsupported" | "noDevice" | "ready" | "busy" | "failed" 
  */
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
 
+/**
+ * 被控端能不能接本机的手柄（airhand_proto::session::GamepadSupport）：unsupported = 那个平台不支持（macOS），
+ * noDriver = 缺驱动（Windows 没装 usbip-win2，Linux 没有 vhci-hcd / uinput），noPermission = Linux 上不能用 /dev/uinput，
+ * failed = 插不上（下次用手柄时再试）。
+ */
+export type GamepadSupport = "unsupported" | "noDriver" | "noPermission" | "ready" | "failed";
+
 /** 系统操作（手机的导航键等），与 airhand_proto::session::SystemAction 对应 */
 export type SystemAction =
   | "back"
@@ -380,6 +387,10 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
+  | { type: "gamepad"; state: GamepadSupport; detail: string | null }
+  /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
+  | { type: "rumble"; pad: number; large: number; small: number }
   /** 被控端复制了文件（只有网页版会收到；桌面版直接放进本机剪贴板）：要内容时用 remoteList / remoteRead 取 */
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
@@ -403,7 +414,24 @@ export type InputEvent =
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
   | { type: "system"; action: SystemAction }
-  | { type: "releaseAll" };
+  | { type: "releaseAll" }
+  /**
+   * 第 pad 个手柄现在的样子（同 XInput 的 XINPUT_GAMEPAD）：buttons 是 XInput 的位，扳机 0-255，摇杆 -32768..32767、
+   * Y 向上为正。是 0 的可以不写。只发给说了能接手柄的被控端（见 gamepad.ts）
+   */
+  | {
+      type: "gamepad";
+      pad: number;
+      buttons?: number;
+      leftTrigger?: number;
+      rightTrigger?: number;
+      leftX?: number;
+      leftY?: number;
+      rightX?: number;
+      rightY?: number;
+    }
+  /** 第 pad 个手柄拔掉了：被控端拔掉对应的虚拟手柄 */
+  | { type: "gamepadRemoved"; pad: number };
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */
 export type Command =

@@ -73,6 +73,10 @@ When controlling a computer, **Game keys** under On-screen keys in the menu lays
 - **Edit layout** (Game keys → Edit layout): the picture dims under a dot grid. Drag buttons to move them (they snap to other buttons and the middle of the screen, with an alignment line and a light tick), pinch with two fingers to resize the selected one, and tap a button to open its settings on the other side of the screen (key, text on the button, hold / tap to toggle, drag to turn the view, size; for the joystick: directions, key pressed past the edge, center where you touch, size), or duplicate / delete it. The toolbar has undo (every step can be undone), add (a key, or a joystick), layout settings (name, opacity, view turning speed, vibrate on press), cancel and done; drag it by the handle on its left when it covers a button. You edit a copy: nothing is saved until Done, and cancelling with changes asks first
 - A short explanation is shown the first time
 
+### Gamepads
+
+Gamepads connected to the phone (Bluetooth, USB, the built-in controls of a handheld) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate (see [Usage → Gamepads](usage.md#gamepads)). Menu → **Keyboard & input** → **Gamepads** has the switch and says why when the computer can't take them (for example usbip-win2 isn't installed there). While they're sent, the gamepad's D-pad and buttons only go to the computer; Back and Home still work as usual.
+
 ## Phone: Share screen (be controlled)
 
 On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
@@ -118,6 +122,7 @@ Like on computers, Airhand checks GitHub Releases ([sqlpxc/airhand](https://gith
 
 - Enter the control code on the left with the remote's number keys or the on-screen keypad; recent devices are on the right (arrow keys to pick, OK to connect); to remove a device, use the delete button next to it, or hold OK / press Menu on it (asks first); Settings (server, fingerprint, device name, [updates](#updates)) is at the top right
 - The picture is full screen with sound on. **OK / Menu** opens the side menu: sound, A/V sync, displays, quality (each press picks the next preset), video format (auto / each format both sides support, each press picks the next one), picture size (fit / fill, cropping the edges / stretch), connection info, disconnect; video format and picture size are remembered for later connections; **left / right** switch the remote display; **Back** closes the menu, and asks before disconnecting
+- **Gamepads** connected to the TV are plugged into Windows and Linux computers (play the computer's games on the TV, see [Usage → Gamepads](usage.md#gamepads)); press **Select + Start** on the gamepad to open the side menu, where it navigates as usual; the menu has a Gamepads switch
 - TVs only watch, so there's no warning when the other side hasn't allowed remote control (the phone's accessibility service, the Mac's Accessibility permission)
 
 ## Where the data is stored

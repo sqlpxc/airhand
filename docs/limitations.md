@@ -16,6 +16,7 @@
 - One stream per video frame also needs a v10 relay server: older servers still work, but video stays a single stream, so one lost packet holds up the frames behind it
 - Showing several displays at once (see [Usage → Multiple displays](usage.md#multiple-displays)) is limited to 4; each display is captured and encoded on its own, so the host's encoding load and the bandwidth roughly scale with the number of displays (the quality settings apply to each one). When the GPU can't run that many hardware encoders at once, the extra streams fall back to software encoding. A/V sync delays all of them together. The Android host has a single screen, and the Android controller shows one remote display at a time
 - Later frame streams can arrive first. Frames that depend on a missing reference still wait for retransmission or recovery, so long, lossy paths can stutter.
+- Gamepads (see [Usage → Gamepads](usage.md#gamepads)) can only be plugged into Windows hosts with usbip-win2 installed and Linux hosts where Airhand can use `/dev/uinput` (or runs as root); macOS, Android and iOS hosts can't take them. The remote pad is an Xbox 360 controller: gyro, touchpads, extra paddles, adaptive triggers and light bars aren't passed on, and the button labels of other pads map by position. Up to four per controller (XInput itself only sees four pads per computer). Browsers only report a gamepad after one of its buttons was pressed in the page, and the Linux desktop console sees gamepads only when WebKitGTK was built with gamepad support (libmanette)
 
 ## Windows
 

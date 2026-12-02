@@ -249,6 +249,18 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
 
+## 手柄
+
+控制端的手柄作为有线 Xbox 360 手柄插到被控端上（见 `airhand_proto::session` 的“手柄”）：
+
+| 环节 | 怎么做 |
+|---|---|
+| 状态 | 桌面被控端在 `Hello` 之后说它能不能接手柄（`HostMsg::Gamepad`：不支持 / 缺驱动 / 没有权限 / 能接 / 出错了，带技术信息），之后有变化再说。不说的被控端（手机）不接手柄，控制端也就不发 |
+| 采集 | 控制台：Gamepad API，整个网页一个轮询（每 4 ms），交给正在查看的会话（`client/src/lib/gamepad.ts`）；Android：手柄设备的按键和摇杆事件（`controller/Gamepads.kt`，电视也是）；iOS：GameController（`Controller/Gamepads.swift`）。都换成 XInput 的格式（按钮按位置、扳机 0–255、摇杆 Y 向上为正） |
+| 传输 | 和键盘鼠标一样是控制通道上的输入（`InputEvent::Gamepad` 是一个手柄完整的状态，`GamepadRemoved` 拔掉它）。只在变了的时候发（摇杆不到量程 1/1024 的抖动不算）；每个队列里同一个手柄、按钮一样的相邻状态只留最后一个，不会越过按钮的变化。过时的输入换成“释放所有按键”，对方把手柄都放回原位，控制端随后重发现在的状态 |
+| 虚拟手柄 | [airhand-dock](https://github.com/sqlpxc/airhand-dock)（`client/src-tauri/src/host/gamepad.rs`）：整个进程一个，第一次用时打开；插拔都在一个线程上（插一个要几十毫秒）。Windows：usbip-win2 把本机回环 USB/IP 服务器上的设备插上，系统用自带的 `xusb22` 驱动；Linux：root 时用 `vhci-hcd`，否则用 `uinput`，airhand-dock 自己当 USB 主机、做 `xpad` 驱动做的事。macOS 不行 |
+| 归属 | 手柄属于控制端（端到端握手里的身份），不属于会话：断线重连接着用。它的最后一个会话正常结束时马上拔掉，断掉的等 30 秒没连回来再拔 |
+| 震动 | airhand-dock 报告游戏设置的马达，被控端发 `HostMsg::Rumble` 给这个控制端最新的会话（每个手柄只留最新值，排在前面）。控制台用 `vibrationActuator`（震着时每 4 秒重放），Android 用手柄设备的振动器，iOS 用手柄两侧的 CoreHaptics |
 ## 音画同步（可选，默认关闭）
 
 声音要经过抖动缓冲，画面则是一到就显示，所以默认声音会比画面晚一点：实测约 **70 ms**（同机、本地中转、4K 屏输出 1080p；单次 49~78 ms）。操作电脑时几乎察觉不到，看视频时可能会。

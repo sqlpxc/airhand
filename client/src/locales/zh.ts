@@ -233,6 +233,8 @@ export default {
   "session.micOn": "麦克风（正在发给对方）",
   "session.privacy": "防窥模式",
   "session.privacyOn": "防窥模式（对方的显示器黑屏）",
+  "session.gamepad": "手柄",
+  "session.gamepadOn": "手柄（插在对方电脑上）",
   "session.mouse": "鼠标：{mode}",
   "session.mouseLocked": "鼠标已锁定在画面上，长按 Esc 放开",
   "session.clickToLock": "点击画面锁定鼠标",
@@ -330,6 +332,20 @@ export default {
   "privacy.startingMac": "正在打开",
   "privacy.unavailableMac": "对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）",
 
+  // 手柄：这里接着的手柄插到对方电脑上，成为虚拟的 Xbox 360 手柄（见 lib/gamepad.ts）
+  "gamepad.send": "把手柄插到对方电脑上",
+  "gamepad.ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上（正在查看这个连接时），游戏可以让它震动",
+  "gamepad.noDriverWindows": "对方电脑要先装 usbip-win2（免费、有签名的驱动）才能插虚拟手柄：在那台电脑上从 github.com/vadimgrn/usbip-win2/releases 下载安装，不用重启 Airhand",
+  "gamepad.noDriverLinux": "对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput",
+  "gamepad.noPermission": "对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则",
+  "gamepad.failed": "对方电脑没能插上虚拟手柄（{detail}），再用手柄时会重试",
+  "gamepad.unsupported": "对方电脑不能接手柄",
+  "gamepad.unsupportedMac": "对方是 Mac：macOS 不允许插虚拟手柄",
+  "gamepad.pads": "这里接着的手柄",
+  "gamepad.pad": "{n}. {name}",
+  "gamepad.noRumble": "（不能震动）",
+  "gamepad.note": "手柄只给正在查看的连接；Xbox、PlayStation、Switch Pro 等手柄的按键都按 Xbox 的位置对应",
+
   // 快捷键
   "combo.winStart": "Win 开始菜单",
   "combo.altTab": "Alt + Tab 切换窗口",
@@ -376,6 +392,7 @@ export default {
   "notice.androidNoInput": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在 Airhand 的“共享本机”页里开启",
   "notice.fileError": "“{name}”传不了：{reason}",
   "notice.filesUnsupported": "对方的 Airhand 版本较旧，不能通过剪贴板传文件",
+  "notice.gamepadUnavailable": "手柄没有发给对方：{reason}",
   "fileError.notFound": "文件不在了（被删除或改了名）",
   "fileError.denied": "没有权限读取",
   "fileError.changed": "复制之后文件变了，请重新复制",

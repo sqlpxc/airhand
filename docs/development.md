@@ -29,6 +29,8 @@ cargo test --lib ltr_probe -- --ignored --nocapture
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
 # Windows: the controller's microphone into Steam Streaming Microphone (needs it on this computer), recorded back as a 1 kHz tone
 cargo test --lib mic_reaches_steam_streaming_microphone -- --ignored --nocapture
+# a virtual Xbox 360 gamepad plugged and unplugged through airhand-dock (Windows: needs usbip-win2; Linux: root or access to /dev/uinput)
+cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux with PipeWire and pactl: crash recovery, disconnect and uninstall during forwarding
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows: list the current displays, which ones are virtual, and the main monitor's mode (read-only, changes nothing)

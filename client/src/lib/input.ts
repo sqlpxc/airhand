@@ -166,6 +166,8 @@ export class RemoteInput {
    * 不设置时粘贴键和别的键一样直接发（桌面版的剪贴板由 Rust 端自己同步）
    */
   onPaste: ((e: ClipboardEvent) => void) | null = null;
+  /** 让对方释放了所有按键（对方也把手柄放回了原位）：会话据此把手柄现在的样子重新发一遍（见 gamepad.ts） */
+  onReleaseAll: (() => void) | null = null;
 
   /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面 */
   constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
@@ -267,6 +269,7 @@ export class RemoteInput {
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
+    this.onReleaseAll?.();
   }
   focus() { this.canvas.focus({ preventScroll: true }); }
   /**
@@ -283,8 +286,13 @@ export class RemoteInput {
     if (!this.connected()) return;
     for (const event of events) {
       const last = this.queue[this.queue.length - 1];
-      // 连续的绝对移动只留最后一个，连续的相对移动加起来（不越过点击和按键）
+      // 连续的绝对移动只留最后一个，连续的相对移动加起来（不越过点击和按键）；同一个手柄连续几个按钮没变的状态只留最后一个
       if (event.type === "mouseMove" && last?.type === "mouseMove") {
+        this.queue[this.queue.length - 1] = event;
+      } else if (
+        event.type === "gamepad" && last?.type === "gamepad"
+        && last.pad === event.pad && (last.buttons ?? 0) === (event.buttons ?? 0)
+      ) {
         this.queue[this.queue.length - 1] = event;
       } else if (event.type === "mouseDelta" && last?.type === "mouseDelta") {
         this.queue[this.queue.length - 1] = { type: "mouseDelta", dx: last.dx + event.dx, dy: last.dy + event.dy };

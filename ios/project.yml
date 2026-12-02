@@ -49,6 +49,8 @@ targets:
       - sdk: VideoToolbox.framework
       - sdk: ReplayKit.framework
       - sdk: GameController.framework
+      # 手柄的震动：游戏让被控端的虚拟手柄震动时，这里接着的手柄跟着震（Gamepads.swift）
+      - sdk: CoreHaptics.framework
       - sdk: AudioToolbox.framework
     entitlements:
       path: Airhand/Airhand.entitlements

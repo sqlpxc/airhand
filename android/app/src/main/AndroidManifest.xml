@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 被控端：有人在看的时候保持屏幕亮着 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 游戏让手柄震动：接着的手柄自己的马达（InputDevice 的 Vibrator） -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 自动更新：下载的新版本交给系统安装（系统会问用户），见 core/Update.kt -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />

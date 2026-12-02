@@ -7,6 +7,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
@@ -56,12 +57,14 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.Gamepads
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
@@ -83,6 +86,12 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val landscape = mutableStateOf(true)
     private var autoRotate = true
     private var manualLandscape: Boolean? = null
+
+    /** 这台设备接着的手柄：对方能接时插到对方电脑上（见 [Gamepads]） */
+    private var gamepads: Gamepads? = null
+
+    /** 界面在前台（手柄的输入只在这时候来） */
+    private val started = MutableStateFlow(false)
 
     override val keyboard = KeyboardController(
         swapCtrlCommand = { session?.let { it.os == OsKind.MAC && it.swapCtrlCommand.value } == true },
@@ -143,15 +152,47 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         lifecycleScope.launch {
             s.clipboardIn.collect { Toast.makeText(this@SessionActivity, R.string.clipboard_received, Toast.LENGTH_SHORT).show() }
         }
+        val pads = startGamepads(s)
         setContent {
             AirhandTheme(dark = true) {
                 if (tv) {
-                    TvSession(s, view, onExit = ::exit)
+                    TvSession(s, view, pads, onExit = ::exit)
                 } else {
                     PhoneSession(s, view, keyboard, keyboardOpen, landscape.value, onRotate = ::rotate, onExit = ::exit)
                 }
             }
         }
+    }
+
+    /**
+     * 手柄：会话连着、对方说了它能不能接、开关打开、界面在前台时拦下手柄的输入：对方能接就发给它，
+     * 接不了就在按下按钮时说一声为什么（每次对方的说法变了只说一次）。游戏让它震动时这里跟着震
+     */
+    private fun startGamepads(s: RemoteSession): Gamepads {
+        val pads = Gamepads(this) { events, now -> s.gamepad(events, now) }
+        gamepads = pads
+        s.onRumble = pads::rumble
+        s.onReleaseAll = { runOnUiThread { pads.resync() } }
+        var told = false
+        pads.onRefused = {
+            val st = s.gamepadState.value
+            if (!told && st != null) {
+                told = true
+                val hint = Messages.gamepadHint(this, st, s.os, s.gamepadDetail.value)
+                Toast.makeText(this, getString(R.string.gamepad_refused, hint), Toast.LENGTH_LONG).show()
+            }
+        }
+        lifecycleScope.launch {
+            combine(s.phase, s.gamepadState, s.gamepadEnabled, started) { phase, st, on, fg ->
+                Triple(phase == RemoteSession.Phase.Live && st != null && on && fg, st, on)
+            }.collect { (active, st, _) ->
+                pads.refuse = st?.usable != true
+                pads.active = active
+                if (st == null) told = false
+            }
+        }
+        lifecycleScope.launch { pads.pads.collect { s.localPads.value = it } }
+        return pads
     }
 
     /** 对方画面的尺寸：收到的画面；还没收到时用对方当前显示器的尺寸 */
@@ -200,11 +241,13 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     override fun onStart() {
         super.onStart()
         session?.setBackground(false)
+        started.value = true
     }
 
     override fun onStop() {
         super.onStop()
         session?.setBackground(true)
+        started.value = false
     }
 
     /**
@@ -215,6 +258,11 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
      */
     override fun onDestroy() {
         val s = session
+        gamepads?.release()
+        if (s != null && s.onRumble != null) {
+            s.onRumble = null
+            s.onReleaseAll = null
+        }
         if (s != null && isFinishing && !isChangingConfigurations && app.session.value === s) {
             android.util.Log.i("airhand", "the session screen went away (task removed), disconnecting")
             app.endSession(s)
@@ -231,8 +279,16 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 手柄的按键先给手柄（对方能接时）：方向键不要变成键盘的方向键
+        if (gamepads?.key(event) == true) return true
         if (::view.isInitialized && session?.phase?.value == RemoteSession.Phase.Live && view.hardwareKey(event)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    /** 手柄的摇杆、扳机（对方能接时）；别的（鼠标、触控板）照常给画面 */
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (gamepads?.motion(ev) == true) return true
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun onSurface(surface: Surface?) {

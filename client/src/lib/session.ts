@@ -17,6 +17,7 @@
 // * 画面增强（可选）：要放大时在 Worker 里用显卡放大、锐化，canvas 就是显示的大小（见 enhance.ts）；
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
 // * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
+// * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
 // * 防窥模式（可选，默认关，装了虚拟显示器驱动的 Windows、允许了辅助功能的 macOS 被控端）：对方的显示器黑屏、键盘鼠标
 //   不起作用（Windows 的画面换成一块虚拟显示器）。开关跟着这个标签走：断线重连时在连接选项里带上，对方一直保持防窥；
 // * 音画同步（可选）：按采集时间把画面推迟到与声音对齐后再解码显示，见 avsync.ts（也在 Worker 里）。
@@ -36,6 +37,7 @@ import {
   type MicState,
   type Platform,
   type PrivacyState,
+  type GamepadSupport,
   type StreamView,
   type SystemAction,
   type FileEntry,
@@ -47,6 +49,7 @@ import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
+import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
 import type { MediaView } from "./console";
@@ -114,7 +117,7 @@ type TipKind = "awdl" | "windowsToGo";
 
 let nextId = 1;
 
-export class RemoteSession {
+export class RemoteSession implements GamepadTarget {
   readonly id = `s${nextId++}`;
   readonly code: string;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
@@ -173,6 +176,12 @@ export class RemoteSession {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
+  gamepadState: GamepadSupport | null = null;
+  /** 对方插不上虚拟手柄的原因（英文技术信息） */
+  gamepadDetail: string | null = null;
+  /** 把本机的手柄插到对方电脑上（用户开关，默认开；实际只在正在操作的会话上） */
+  gamepadEnabled = true;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
@@ -243,6 +252,10 @@ export class RemoteSession {
   private micOn = false;
   /** 在采集本机的麦克风（打开中也算） */
   private micCapturing = false;
+  /** 本机的手柄现在交给这个会话（GamepadHub 认它） */
+  private gamepadClaimed = false;
+  /** 这次连接里已经提示过对方接不了手柄 */
+  private gamepadTold = false;
   /** 音画同步是否生效 */
   private syncOn = false;
 
@@ -356,6 +369,10 @@ export class RemoteSession {
       this.emit();
     };
     input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
+    input.onReleaseAll = () => {
+      if (this.gamepadClaimed) gamepads.resync(this);
+    };
     input.onMouseMode = (mode) => {
       for (const other of this.inputs) if (other !== input && other.mode !== mode) other.setMode(mode, false);
       this.pushSettings();
@@ -416,6 +433,11 @@ export class RemoteSession {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    // 手柄也是：对方说了能接才发
+    this.gamepadState = null;
+    this.gamepadDetail = null;
+    this.gamepadTold = false;
+    this.syncGamepads();
     this.attemptAt = performance.now();
     let info;
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
@@ -528,6 +550,7 @@ export class RemoteSession {
     this.sid = null;
     this.syncAudio();
     this.syncMic();
+    this.syncGamepads();
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
     const kind = reason?.kind;
@@ -609,6 +632,7 @@ export class RemoteSession {
     this.state = "closed";
     this.audio.disable();
     this.syncMic();
+    this.syncGamepads();
     this.detach();
     for (const name of [...this.popouts.keys()]) this.dropPopout(name);
     for (const p of this.opening.values()) p.close();
@@ -677,6 +701,21 @@ export class RemoteSession {
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
+      case "gamepad": {
+        const could = this.gamepadSendable;
+        this.gamepadState = ev.state;
+        this.gamepadDetail = ev.detail;
+        // 刚能接（例如对方刚装好驱动）：把手柄现在的样子完整地发一遍，之前没发出去的也在里面
+        if (!could && this.gamepadSendable) {
+          if (this.notice?.kind === "gamepadUnavailable") this.notice = null;
+          if (this.gamepadClaimed) gamepads.resync(this);
+        }
+        this.syncGamepads();
+        break;
+      }
+      case "rumble":
+        gamepads.rumble(this, ev.pad, ev.large, ev.small);
+        return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
@@ -726,6 +765,7 @@ export class RemoteSession {
           this.sid = null;
           this.syncAudio();
           this.syncMic();
+          this.syncGamepads();
           this.closedReason = ev.reason;
           // 对方换了控制码 / 断开了所有控制端：凭证作废了（断开所有控制端时对方换了密钥），
           // 之后手动重连就是普通的连接请求
@@ -1233,6 +1273,52 @@ export class RemoteSession {
     this.foreground = v;
     this.syncAudio();
     this.syncMic();
+    this.syncGamepads();
+  }
+
+  /** 把本机的手柄插到对方电脑上（开关）。关掉时对方拔掉它们，打开时重新发一遍手柄现在的样子 */
+  setGamepadEnabled(v: boolean) {
+    if (this.gamepadEnabled === v) return;
+    this.gamepadEnabled = v;
+    if (!v && this.gamepadState !== null) {
+      this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
+    }
+    if (v && this.gamepadClaimed) gamepads.resync(this);
+    this.emit();
+  }
+
+  /** 本机的手柄发得过去：开关打开着，对方能接（插不上的也发：对方在用到时再试） */
+  get gamepadSendable(): boolean {
+    return this.gamepadEnabled && (this.gamepadState === "ready" || this.gamepadState === "failed");
+  }
+
+  /**
+   * 手柄：正在查看、画面可以操作、连着、对方说了它能不能接时，本机的手柄交给这个会话（接不了的也要：按下按钮时说一声为什么）。
+   * 不再交给它时，对方的手柄在它失去焦点时已经放回了原位（releaseAll）
+   */
+  private syncGamepads() {
+    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    if (want === this.gamepadClaimed) return;
+    this.gamepadClaimed = want;
+    if (want) gamepads.claim(this);
+    else gamepads.release(this);
+  }
+
+  /** 本机手柄的输入（GamepadHub 只在这个会话是正在操作的那个时交过来） */
+  gamepadInput(events: InputEvent[], urgent: boolean) {
+    if (this.gamepadSendable) {
+      this.enqueue(events, urgent);
+      return;
+    }
+    // 对方接不了：第一次按下按钮时说一声为什么（不盖住别的提示）
+    const pressed = events.some((e) => e.type === "gamepad" && (e.buttons ?? 0) !== 0);
+    if (pressed && this.gamepadEnabled && this.gamepadState !== null && !this.gamepadTold) {
+      this.gamepadTold = true;
+      if (!this.notice) {
+        this.notice = { kind: "gamepadUnavailable", state: this.gamepadState, platform: this.hostPlatform, detail: this.gamepadDetail };
+        this.emit();
+      }
+    }
   }
 
   /** 把本机麦克风发给对方（第一次打开时浏览器会问能不能用麦克风） */
@@ -1338,6 +1424,7 @@ export class RemoteSession {
     this.interactive = v;
     this.input.interactive = v;
     if (!v) this.releaseAll();
+    this.syncGamepads();
     this.layout();
   }
 

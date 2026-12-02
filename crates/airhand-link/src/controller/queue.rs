@@ -3,7 +3,7 @@
 //! * 只关心最新值的画质设置不排队：它占一个槽位，只留最新的一个，写任务**先发它**，再按顺序发排着队的
 //!   输入和其它命令。Ping、画面确认不在这里：它们是控制数据报（见 `super::session::Feedback`），不排在输入后面；
 //! * 连续的绝对移动只留最后一个，连续的相对移动加起来；移动只和紧挨着的移动合并，
-//!   不会越过点击、按键（松开按键不会被合并掉）；
+//!   不会越过点击、按键（松开按键不会被合并掉）。手柄也一样：同一个手柄连续几个按钮没变的状态只留最后一个；
 //! * 排着的输入太旧了（网络卡了一阵子，[`INPUT_MAX_AGE`]），或者队列满了：丢掉排着的输入、
 //!   补发一个"释放所有按键"（丢掉的里面可能有松开按键），会话照常继续——不在网络恢复时把一串过时的远程操作补发出去，
 //!   也不因为网络卡了一下就断开重连。真正失联由会话的超时处理。
@@ -40,6 +40,8 @@ enum Kind {
     Move,
     /// 只有相对移动：加起来
     Delta,
+    /// 只有第几个手柄、按着哪些按钮的状态：按钮一样的只留最后一个（只是摇杆、扳机动了）
+    Pad(u8, u16),
     /// 不是输入的命令（切换显示器、请求关键帧、剪贴板……）：不会过时，不丢
     Command,
 }
@@ -215,6 +217,7 @@ impl Sender {
             ControllerMsg::Input { t, events } => match events[..] {
                 [InputEvent::MouseMove { .. }] => (Kind::Move, (0, 0), *t),
                 [InputEvent::MouseDelta { dx, dy }] => (Kind::Delta, (dx, dy), *t),
+                [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
             _ => (Kind::Command, (0, 0), 0),
@@ -237,8 +240,10 @@ impl Sender {
             at: Instant::now(),
             t,
         };
-        // 移动只和紧挨着的移动合并（队尾只会是输入或命令，确认这类状态不在队列里）
-        if matches!(kind, Kind::Move | Kind::Delta) && m.back().is_some_and(|i| i.meta.kind == kind)
+        // 移动只和紧挨着的移动合并（队尾只会是输入或命令，确认这类状态不在队列里）；手柄只和紧挨着的、
+        // 同一个手柄按钮一样的状态合并
+        if matches!(kind, Kind::Move | Kind::Delta | Kind::Pad(..))
+            && m.back().is_some_and(|i| i.meta.kind == kind)
         {
             let old = m.pop_back().expect("checked above").meta;
             if kind == Kind::Delta {
@@ -515,6 +520,40 @@ mod tests {
         tx.send(input(vec![InputEvent::MouseDelta { dx: 1, dy: 1 }]))
             .unwrap();
         assert_eq!(queued(&tx).len(), 5);
+    }
+
+    /// 手柄：网络慢、排着的时候，只有摇杆、扳机变了的状态只留最新的；按钮变了的、别的手柄的不合并
+    #[test]
+    fn gamepad_states_coalesce_until_a_button_changes() {
+        let (tx, _rx) = channel();
+        let pad = |pad, buttons, left_x| {
+            input(vec![InputEvent::Gamepad {
+                pad,
+                buttons,
+                left_trigger: 0,
+                right_trigger: 0,
+                left_x,
+                left_y: 0,
+                right_x: 0,
+                right_y: 0,
+            }])
+        };
+        for x in 0..100 {
+            tx.send(pad(0, 0, x)).unwrap();
+        }
+        tx.send(pad(0, 0x1000, 100)).unwrap();
+        tx.send(pad(0, 0, 101)).unwrap();
+        tx.send(pad(1, 0, 102)).unwrap();
+        tx.send(pad(0, 0, 103)).unwrap();
+        let x = |m: &ControllerMsg| match events(m) {
+            [InputEvent::Gamepad { left_x, .. }] => *left_x,
+            other => panic!("{other:?}"),
+        };
+        let q = queued(&tx);
+        assert_eq!(
+            q.iter().map(x).collect::<Vec<_>>(),
+            [99, 100, 101, 102, 103]
+        );
     }
 
     /// 输入过时了：丢掉排着的输入、补一个"释放所有按键"，其它命令照发，会话继续

@@ -60,6 +60,19 @@ final class RemoteSession {
     private(set) var privacyState: PrivacyState?
     /// 没能打开防窥的原因（英文技术信息，对方给的）
     private(set) var privacyDetail: String?
+    /// 对方能不能接这里的手柄（Hello 之后对方会说，见 Gamepads.swift）。对方不能接（手机、旧版本）、还没说、
+    /// 重连的间隙里为 nil：不读手柄
+    private(set) var gamepadState: GamepadSupport?
+    /// 对方插不上虚拟手柄的原因（英文技术信息）
+    private(set) var gamepadDetail: String?
+    /// 把这里的手柄插到对方电脑上（开关，默认开）
+    private(set) var gamepadEnabled = true
+    /// 游戏让第 pad 个手柄震动（大、小马达 0-255；在会话的线程上）：界面交给 Gamepads
+    @ObservationIgnored var onRumble: ((Int, Int, Int) -> Void)?
+    /// 让对方释放了所有按键（对方也把手柄放回了原位）：界面让 Gamepads 重新发一遍手柄现在的样子
+    @ObservationIgnored var onReleaseAll: (() -> Void)?
+    /// 这里接着的手柄（会话界面建的，菜单里列出来）
+    @ObservationIgnored weak var gamepads: Gamepads?
     /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
@@ -283,9 +296,11 @@ final class RemoteSession {
             if !self.grantOs.isEmpty { self.hostOs = self.grantOs }
             self.micState = nil
             self.micOn = false
-            // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
+            // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
             self.privacyDetail = nil
+            self.gamepadState = nil
+            self.gamepadDetail = nil
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
@@ -462,6 +477,15 @@ final class RemoteSession {
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
             }
+        case "gamepad":
+            let state = GamepadSupport.fromWire(e.str("state"))
+            let detail = e.str("detail")
+            main {
+                self.gamepadDetail = detail
+                self.gamepadState = state
+            }
+        case "rumble":
+            onRumble?(e.int("pad") ?? 0, e.int("large") ?? 0, e.int("small") ?? 0)
         default: break
         }
     }
@@ -518,7 +542,23 @@ final class RemoteSession {
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
-        if !viewOnly, phase == .live { sender.send(events, now: now) }
+        guard !viewOnly, phase == .live else { return }
+        sender.send(events, now: now)
+        if events.contains(where: { $0.str("type") == "releaseAll" }) { onReleaseAll?() }
+    }
+
+    /// 这里的手柄的输入（Gamepads 拼好的）。`now=false` 的和后面的合并
+    func gamepad(_ events: [JSON], now: Bool) {
+        if phase == .live, gamepadEnabled { sender.send(events, now: now) }
+    }
+
+    /// 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们
+    func setGamepadEnabled(_ on: Bool) {
+        guard on != gamepadEnabled else { return }
+        if !on, phase == .live, gamepadState != nil {
+            sender.send((0..<Gamepads.maxPads).map { Input.gamepadRemoved($0) }, now: true)
+        }
+        gamepadEnabled = on
     }
 
     func setQuality(_ q: Quality) {

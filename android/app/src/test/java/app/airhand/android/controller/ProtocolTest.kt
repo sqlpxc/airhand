@@ -1,12 +1,14 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,6 +98,8 @@ class ProtocolTest {
             Input.releaseAll(),
             Input.touch(1, Input.DOWN, 0.25f, 0.75f),
             Input.system(SystemAction.BACK),
+            Input.gamepad(1, PadState(buttons = XInput.A or XInput.DPAD_UP, rightTrigger = 255, leftX = -32768, leftY = 32767, rightY = -1)),
+            Input.gamepadRemoved(1),
         )
         assertEquals(want.length(), have.size)
         for (i in have.indices) assertSame(want.get(i), have[i])
@@ -136,6 +140,44 @@ class ProtocolTest {
         assertEquals(
             listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED),
             PrivacyState.entries.filter { it.usable },
+        )
+    }
+
+    /** 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`，camelCase）；不认识的当作不支持 */
+    @Test
+    fun gamepadStatesMatchRust() {
+        assertEquals(
+            listOf("unsupported", "noDriver", "noPermission", "ready", "failed"),
+            GamepadSupport.entries.map { it.wire },
+        )
+        for (s in GamepadSupport.entries) assertEquals(s, GamepadSupport.fromWire(s.wire))
+        assertEquals(GamepadSupport.UNSUPPORTED, GamepadSupport.fromWire("somethingNew"))
+        assertEquals(listOf(GamepadSupport.READY, GamepadSupport.FAILED), GamepadSupport.entries.filter { it.usable })
+    }
+
+    /** 手柄：-1..1 换成 XInput 的范围，摇杆的小抖动不算变了，按钮变了的不和前面的合并（和控制台的 gamepad.ts 一样） */
+    @Test
+    fun gamepadStatesConvertAndCoalesce() {
+        assertEquals(-32768, PadState.stick(-1f))
+        assertEquals(32767, PadState.stick(1f))
+        assertEquals(16384, PadState.stick(0.5f))
+        assertEquals(255, PadState.trigger(2f))
+        val rest = PadState()
+        assertTrue(rest.differs(null))
+        assertTrue(PadState(leftX = 1).differs(rest))
+        assertFalse(PadState(leftX = 1000 + PadState.STICK_STEP - 1).differs(PadState(leftX = 1000)))
+        assertTrue(PadState(buttons = XInput.B).differs(rest))
+        val pending = ArrayList<Any>()
+        for (e in listOf(
+            Input.gamepad(0, PadState(leftX = 1)), Input.gamepad(0, PadState(leftX = 2)),
+            Input.gamepad(0, PadState(buttons = XInput.A, leftX = 3)), Input.gamepad(1, PadState(buttons = XInput.A)),
+        )) {
+            Input.append(pending, e)
+        }
+        assertSame(
+            JSONArray().put(Input.gamepad(0, PadState(leftX = 2))).put(Input.gamepad(0, PadState(buttons = XInput.A, leftX = 3)))
+                .put(Input.gamepad(1, PadState(buttons = XInput.A))),
+            JSONArray(pending),
         )
     }
 

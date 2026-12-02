@@ -131,15 +131,28 @@ enum Input {
         ["type": "touch", "id": id, "phase": phase, "x": min(max(x, 0), 1), "y": min(max(y, 0), 1)]
     }
     static func system(_ a: SystemAction) -> JSON { ["type": "system", "action": a.rawValue] }
+    /// 松开所有按着的键（对方也把手柄放回原位）
     static func releaseAll() -> JSON { ["type": "releaseAll"] }
+    /// 第 `pad` 个手柄现在的样子（XInput 的格式：按钮位、扳机 0-255、摇杆 -32768...32767 且 Y 向上为正，见 Gamepads.swift）
+    static func gamepad(_ pad: Int, _ s: PadState) -> JSON {
+        ["type": "gamepad", "pad": pad, "buttons": s.buttons, "leftTrigger": s.leftTrigger, "rightTrigger": s.rightTrigger,
+         "leftX": s.leftX, "leftY": s.leftY, "rightX": s.rightX, "rightY": s.rightY]
+    }
+    /// 第 `pad` 个手柄拔掉了：对方拔掉对应的虚拟手柄
+    static func gamepadRemoved(_ pad: Int) -> JSON { ["type": "gamepadRemoved", "pad": pad] }
 
     /// 按下再松开一组键（先按下修饰键，再按下主键，倒序松开）
     static func chord(_ codes: [String]) -> [JSON] { codes.map { key($0, true) } + codes.reversed().map { key($0, false) } }
 
-    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来（和 Rust 的 `InputEvent::coalesce` 一样）
+    /// 加到待发的一批里：紧挨着的绝对移动只留最后一个，相对移动加起来；同一个手柄紧挨着的、按钮没变的状态只留最后一个
+    /// （和 Rust 的 `InputEvent::coalesce` 一样）
     static func append(_ pending: inout [JSON], _ e: JSON) {
         if let last = pending.last, let t = e.str("type"), t == last.str("type") {
             if t == "mouseMove" { pending[pending.count - 1] = e; return }
+            if t == "gamepad", last.int("pad") == e.int("pad"), last.int("buttons") == e.int("buttons") {
+                pending[pending.count - 1] = e
+                return
+            }
             if t == "mouseDelta" {
                 pending[pending.count - 1] = delta((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
                 return

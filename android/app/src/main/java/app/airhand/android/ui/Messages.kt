@@ -4,6 +4,7 @@ import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import app.airhand.android.R
+import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -21,6 +22,19 @@ import app.airhand.android.core.Updater
  * Rust 端新增变体时要在这里补上，否则测试失败。
  */
 object Messages {
+    /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */
+    fun gamepadHint(ctx: Context, state: GamepadSupport, os: OsKind, detail: String?): String = when (state) {
+        GamepadSupport.READY -> ctx.getString(R.string.gamepad_ready)
+        GamepadSupport.NO_DRIVER -> ctx.getString(
+            if (os == OsKind.LINUX) R.string.gamepad_no_driver_linux else R.string.gamepad_no_driver_windows,
+        )
+        GamepadSupport.NO_PERMISSION -> ctx.getString(R.string.gamepad_no_permission)
+        GamepadSupport.FAILED -> ctx.getString(R.string.gamepad_failed, detail ?: "—")
+        GamepadSupport.UNSUPPORTED -> ctx.getString(
+            if (os == OsKind.MAC) R.string.gamepad_unsupported_mac else R.string.gamepad_unsupported,
+        )
+    }
+
     /**
      * 问题对应的文案。带 `detail` 的问题，文案里用 `%1$s` 显示它（不带的文案会忽略这个参数）。
      * 不认识的类型返回 null（显示成通用的"出错了"）

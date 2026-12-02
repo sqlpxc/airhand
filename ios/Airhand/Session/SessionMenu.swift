@@ -153,6 +153,13 @@ struct SessionMenu: View {
                     row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
                 }
             }
+            // 手柄：对方说了它能不能接才有；点开是开关、现在怎么样、这里用过的手柄
+            if let g = session.gamepadState {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { GamepadPage(session: session) } label: {
+                    row("gamecontroller.fill", L.t("gamepads"), value: L.t(session.gamepadEnabled && g == .ready ? "on" : "off"))
+                }
+            }
             if computer && !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamePage(app: app, session: session, edit: actions.editGame) } label: {
@@ -419,6 +426,60 @@ struct PrivacyPage: View {
         case .on: return L.t("privacy_on")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
+        }
+    }
+}
+
+// ───────────────────────────── 手柄 ─────────────────────────────
+
+/// 把这里接着的手柄插到对方电脑上（和桌面版工具栏的手柄菜单一样）：开关、现在怎么样（接不了的话为什么）、用过的手柄
+struct GamepadPage: View {
+    let session: RemoteSession
+
+    var body: some View {
+        List {
+            if let s = session.gamepadState {
+                Section {
+                    Toggle(isOn: Binding(get: { session.gamepadEnabled }, set: { session.setGamepadEnabled($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("gamepad_toggle"))
+                            Text(Self.hint(s, os: session.os, detail: session.gamepadDetail))
+                                .font(.caption).foregroundStyle(s == .ready ? Theme.sub : Theme.bad)
+                        }
+                    }
+                }
+                Section(L.t("gamepads")) {
+                    let pads = session.gamepads?.pads ?? []
+                    if pads.isEmpty {
+                        Text(L.t("gamepad_none")).foregroundStyle(Theme.sub)
+                    }
+                    ForEach(pads) { p in
+                        HStack {
+                            Text("\(p.pad + 1). \(p.name)")
+                            Spacer()
+                            if !p.rumble { Text(L.t("gamepad_no_rumble")).font(.caption).foregroundStyle(Theme.sub) }
+                        }
+                    }
+                }
+            } else {
+                Text(L.t("session_reconnecting")).foregroundStyle(Theme.sub)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle(L.t("gamepads"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    /// 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）
+    static func hint(_ s: GamepadSupport, os: OsKind, detail: String?) -> String {
+        switch s {
+        case .ready: return L.t("gamepad_ready")
+        case .noDriver: return L.t(os == .linux ? "gamepad_no_driver_linux" : "gamepad_no_driver_windows")
+        case .noPermission: return L.t("gamepad_no_permission")
+        case .failed: return L.t("gamepad_failed", detail ?? "—")
+        case .unsupported: return L.t(os == .mac ? "gamepad_unsupported_mac" : "gamepad_unsupported")
         }
     }
 }

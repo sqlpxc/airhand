@@ -351,6 +351,22 @@
     <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
 
+    <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
+    <string name="gamepads">Gamepads</string>
+    <string name="gamepad_toggle">Plug gamepads into the remote computer</string>
+    <string name="gamepad_ready">Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate</string>
+    <string name="gamepad_no_driver_windows">The remote computer needs usbip-win2 (a free, signed driver) for virtual gamepads: install it there from github.com/vadimgrn/usbip-win2/releases, no need to restart Airhand</string>
+    <string name="gamepad_no_driver_linux">The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there</string>
+    <string name="gamepad_no_permission">Airhand on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand docs</string>
+    <string name="gamepad_failed">The remote computer couldn\'t plug in a virtual gamepad (%1$s). It tries again when you use the gamepad</string>
+    <string name="gamepad_unsupported">The remote computer can\'t take gamepads</string>
+    <string name="gamepad_unsupported_mac">The remote is a Mac: macOS doesn\'t allow virtual gamepads</string>
+    <string name="gamepad_none">Press a button on a gamepad connected to this device to use it</string>
+    <string name="gamepad_item">%1$d. %2$s</string>
+    <string name="gamepad_no_rumble">%1$d. %2$s (can\'t vibrate)</string>
+    <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
+    <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
+
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
     <string name="game_show">Show on the screen</string>
     <string name="game_show_desc">Hold a button to hold its key. Everywhere else works as usual; when a game hides the cursor, dragging turns the view</string>

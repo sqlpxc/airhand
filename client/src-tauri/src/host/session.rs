@@ -10,6 +10,9 @@
 //! [`virtual_display`]：它改了显示设置就告诉会话，会话马上重新列出显示器（画面跟着换到虚拟显示器上、换回来）。
 //! 会话怎么结束的（正常结束还是出了错）交给 [`ending`]：远程控制结束了就锁屏、退出防窥模式。
 //!
+//! 控制端的手柄插成本机的虚拟 Xbox 360 手柄（[`gamepad`]）：手柄的输入不经过注入线程，直接交给它；
+//! 手柄属于控制端，会话断掉时等它重连，正常结束时马上拔掉。
+//!
 //! macOS：会话期间按"远程控制时暂停隔空投送"暂停 AWDL（见 `crate::awdl`）；走 Wi-Fi、AWDL 又开着的话告诉控制端
 //! （`Notice::Awdl`），它提示插网线或者打开这一项。
 
@@ -21,7 +24,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, MicState, Notice, QualitySettings, StreamView, stricter_short,
+    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
+    stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -33,6 +37,7 @@ use super::audio::{self, AudioSubscription};
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
+use super::gamepad::{self, Gamepads};
 use super::gate::DesktopGate;
 use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease};
@@ -63,6 +68,8 @@ const MIC_CHECK: Duration = Duration::from_secs(5);
 const WAKE_WAIT: Duration = Duration::from_secs(3);
 /// macOS：多久看一次是不是走 Wi-Fi、AWDL 开着（第一次在会话开始这么久之后：打开了暂停的话，先等它暂停上）
 const AWDL_CHECK: Duration = Duration::from_secs(5);
+/// 接不了手柄（缺驱动、没有权限）时隔多久再看一次，例如对方刚装好 usbip-win2
+const GAMEPAD_CHECK: Duration = Duration::from_secs(5);
 
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
@@ -180,7 +187,7 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
-            let mut desktop = Desktop::new(session_id, senders, slot);
+            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
             desktop.identity = Some((gate.clone(), ip, admitted.clone()));
             desktop
         },
@@ -189,6 +196,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     // 控制端断开了、本机断开了它（`Ok`）：远程控制马上算结束；失联、连接出错：等它重连（见 ending）。
     // 任务在这之前被中止了的（与服务器的连接断了）也算出错
     presence.end(result.is_ok());
+    // 手柄也一样：正常结束的马上拔掉，断掉的等它重连（见 gamepad）
+    gamepad::ended(session_id, result.is_ok());
     result
 }
 
@@ -248,6 +257,14 @@ struct Desktop {
     awdl_told: bool,
     /// 控制端确认了握手就算一次远程控制，结束后锁屏、退出防窥（见 [`ending`]）
     presence: ending::Slot,
+    /// 控制端的手柄（见 [`gamepad`]）
+    gamepads: Gamepads,
+    /// 这台电脑能不能接手柄变了
+    gamepad_changes: watch::Receiver<gamepad::Status>,
+    /// 告诉过控制端的（一样的不再发）
+    gamepad_sent: Option<gamepad::Status>,
+    /// 接不了手柄（缺驱动、没有权限）时定时再看看
+    gamepad_tick: Interval,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -303,14 +320,27 @@ enum Tick {
     Privacy,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
+    /// 这台电脑能不能接手柄变了（插不上、又插上了）
+    Gamepad,
+    /// 该再看一下能不能接手柄了（装好驱动了没有）
+    GamepadCheck,
 }
 
 impl Desktop {
-    fn new(session_id: u64, senders: Senders, presence: ending::Slot) -> Self {
+    fn new(
+        session_id: u64,
+        senders: Senders,
+        presence: ending::Slot,
+        controller: gamepad::Controller,
+    ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
             identity: None,
+            gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
+            gamepad_changes: gamepad::status_changes(),
+            gamepad_sent: None,
+            gamepad_tick: ticker(GAMEPAD_CHECK),
             out: senders.out,
             video: senders.video,
             audio: senders.audio,
@@ -368,6 +398,18 @@ impl Desktop {
             detail: p.detail.clone(),
         })?;
         self.privacy_sent = Some(p);
+        Ok(())
+    }
+
+    /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
+    fn send_gamepad(&mut self, status: gamepad::Status) -> Result<()> {
+        if self.gamepad_sent.as_ref() == Some(&status) {
+            return Ok(());
+        }
+        let (state, detail) = status.clone();
+        info!(session_id = self.session_id, ?state, ?detail, "gamepads");
+        self.out.send(&HostMsg::Gamepad { state, detail })?;
+        self.gamepad_sent = Some(status);
         Ok(())
     }
 
@@ -607,6 +649,10 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        let status = tokio::task::spawn_blocking(gamepad::probe)
+            .await
+            .unwrap_or_else(|_| gamepad::status());
+        self.send_gamepad(status)?;
         Ok(())
     }
 
@@ -617,6 +663,8 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
         }
         self.presence.confirmed(self.session_id);
+        // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
+        self.gamepads.confirmed();
         if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
@@ -630,9 +678,21 @@ impl Platform for Desktop {
         match req {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
-            Request::Input(events) => {
-                let displays = self.stream_displays();
-                self.injector.handle(events, &displays);
+            Request::Input(mut events) => {
+                // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
+                if gamepad::involves_gamepads(&events) {
+                    self.gamepads.handle(&events);
+                    events.retain(|e| {
+                        !matches!(
+                            e,
+                            InputEvent::Gamepad { .. } | InputEvent::GamepadRemoved { .. }
+                        )
+                    });
+                }
+                if !events.is_empty() {
+                    let displays = self.stream_displays();
+                    self.injector.handle(events, &displays);
+                }
             }
             Request::Settings(s) => {
                 self.settings = s;
@@ -705,6 +765,10 @@ impl Platform for Desktop {
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
+            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+            _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
+                Tick::GamepadCheck
+            }
         }
     }
 
@@ -773,6 +837,14 @@ impl Platform for Desktop {
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
+            Tick::Gamepad => {
+                let status = self.gamepad_changes.borrow_and_update().clone();
+                self.send_gamepad(status)?;
+            }
+            // 装好了驱动的话，状态随之变成能接（Tick::Gamepad 再告诉控制端）
+            Tick::GamepadCheck => {
+                let _ = tokio::task::spawn_blocking(gamepad::probe).await;
+            }
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)

@@ -1,9 +1,19 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
-import { errorText, noticeText, problemText, sessionStateText } from "../lib/messages";
+import { gamepads } from "../lib/gamepad";
+import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
@@ -11,6 +21,7 @@ import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
+  IconController,
   IconCpu,
   IconExpand,
   IconFit,
@@ -99,7 +110,19 @@ const combosFor = (platform: Platform | null, os: string) => {
   return os === "" || /windows/i.test(os) ? WINDOWS_COMBOS : /^macos/i.test(os) ? MAC_COMBOS : LINUX_COMBOS;
 };
 
-type Menu = null | "quality" | "mouse" | "scale" | "keys" | "display" | "clipboard" | "audio" | "mic" | "privacy" | "sessions";
+type Menu =
+  | null
+  | "quality"
+  | "mouse"
+  | "scale"
+  | "keys"
+  | "display"
+  | "clipboard"
+  | "audio"
+  | "mic"
+  | "privacy"
+  | "gamepad"
+  | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
@@ -168,6 +191,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // 这里接着的手柄（接上、拔掉时刷新）
+  useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
+  const pads = gamepads.pads;
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
   // 对方要求配对码、或者对方的身份变了（要重新配对）时输入的配对码
@@ -603,6 +629,51 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       <div className="dd-foot muted small">{t("privacy.note")}</div>
                     </>
                   )}
+                </Dropdown>
+              )}
+            </div>
+          )}
+          {s.gamepadState !== null && pads.length > 0 && (
+            // 手柄：对方说了它能不能接、这里也接着手柄（浏览器在手柄上按过键之后才说）时才显示
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${menu === "gamepad" ? "on" : ""}`}
+                title={s.gamepadSendable ? t("session.gamepadOn") : t("session.gamepad")}
+                onClick={() => toggleMenu("gamepad")}
+              >
+                <IconController size={17} />
+                {s.gamepadEnabled && s.gamepadState !== "ready" ? (
+                  <span className="tb-dot warn" />
+                ) : (
+                  s.gamepadSendable && <span className="tb-dot" />
+                )}
+              </button>
+              {menu === "gamepad" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  <label className="dd-item toggle">
+                    <span>
+                      {t("gamepad.send")}
+                      <span className="muted small block">
+                        {gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}
+                      </span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      className="switch"
+                      checked={s.gamepadEnabled}
+                      onChange={(e) => s.setGamepadEnabled(e.target.checked)}
+                    />
+                  </label>
+                  <div className="dd-sep" />
+                  <div className="dd-foot muted small">{t("gamepad.pads")}</div>
+                  {pads.map((p) => (
+                    <div key={p.pad} className="dd-foot small">
+                      {t("gamepad.pad", { n: p.pad + 1, name: p.name })}
+                      {!p.rumble && <span className="muted"> {t("gamepad.noRumble")}</span>}
+                    </div>
+                  ))}
+                  <div className="dd-sep" />
+                  <div className="dd-foot muted small">{t("gamepad.note")}</div>
                 </Dropdown>
               )}
             </div>
