@@ -99,6 +99,7 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
+                terminal: a.terminal,
             });
         });
     }
@@ -115,6 +116,11 @@ impl Gate for DesktopGate {
 
     fn is_known(&self, key: &PublicKey) -> bool {
         self.pairing.is_known(key)
+    }
+
+    /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
+    fn terminal(&self) -> bool {
+        super::terminal::allowed()
     }
 }
 

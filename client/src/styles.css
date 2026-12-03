@@ -1569,9 +1569,42 @@ kbd {
 .preset-desc {
   color: var(--text-3);
 }
-.nt-card .primary-btn {
-  width: 100%;
+/* 连接（桌面）和只开终端的两个按钮 */
+.nt-actions {
+  display: flex;
+  gap: 10px;
   margin-top: 2px;
+}
+.nt-actions .primary-btn {
+  flex: 1;
+  min-width: 0;
+}
+.secondary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 18px;
+  border-radius: 13px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--text);
+  background: var(--glass-2);
+  box-shadow:
+    inset 0 0 0 1px var(--edge-2),
+    var(--sheen);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.secondary-btn:hover:not(:disabled) {
+  background: var(--glass-3);
+}
+.secondary-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+.secondary-btn:disabled {
+  color: var(--text-3);
 }
 
 /* 我的设备 */
@@ -2472,4 +2505,63 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text);
   background: var(--glass-2);
   box-shadow: none;
+}
+
+/* ───────── 远程终端（不传画面，见 components/TerminalView.tsx、lib/terminal.ts） ───────── */
+.term-stage {
+  background: #0b0d14;
+}
+/* 终端的显示区域：留一点边，xterm 按它的大小算行数、列数（FitAddon） */
+.term-stage-host {
+  position: absolute;
+  inset: 0;
+  padding: 6px 4px 4px 10px;
+}
+.term-host {
+  width: 100%;
+  height: 100%;
+}
+.term-host .xterm {
+  height: 100%;
+}
+/* 正在打开 / 接回终端：不挡住终端里已有的内容 */
+.term-banner {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  font-size: 13px;
+  background: var(--pop);
+  border: 1px solid var(--edge-2);
+  box-shadow: var(--shadow-soft);
+  z-index: 3;
+}
+.addr-kind {
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+.tb-btn.font-btn {
+  font-size: 13px;
+  font-weight: 650;
+}
+.tb-btn.font-btn sup {
+  font-size: 10px;
+}
+.tb-btn.font-btn:disabled {
+  opacity: 0.35;
+}
+.tb-btn.help {
+  cursor: help;
+}
+/* 终端的标签：终端图标代替头像 */
+.tab-term {
+  color: var(--text-2);
+}
+.tab.active .tab-term {
+  color: var(--text);
 }

@@ -62,6 +62,8 @@ pub enum Problem {
     /// 和对方的协议不兼容（会话版本，或者对方不会本机用的端到端握手模式）。`peer` 比 `ours` 大：要更新本机的 Airhand；
     /// 否则要对方更新。数字只用来比较（会话版本或者握手模式的编号）
     PeerIncompatible { peer: u16, ours: u16 },
+    /// 要开远程终端，对方不提供：那台设备不支持（手机），或者对方的用户关掉了"允许远程终端"。不自动重连
+    TerminalUnavailable,
 
     // ── 会话 ──
     /// 被控端结束了会话（会话流关闭）
@@ -119,6 +121,7 @@ impl Problem {
                 | Problem::PairingFailed
                 | Problem::PairingUnavailable
                 | Problem::PeerIncompatible { .. }
+                | Problem::TerminalUnavailable
         )
     }
 }
@@ -158,6 +161,9 @@ impl fmt::Display for Problem {
                 f,
                 "incompatible end-to-end protocol (host {peer}, this computer {ours})"
             ),
+            Problem::TerminalUnavailable => {
+                f.write_str("the host doesn't offer a remote terminal (unsupported or turned off)")
+            }
             Problem::HostEnded => f.write_str("the host ended the session"),
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),
             Problem::Kicked => f.write_str("the user at the host disconnected all controllers"),

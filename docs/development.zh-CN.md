@@ -69,6 +69,7 @@ cargo test --lib e2e_roundtrip -- --ignored --nocapture   # 视频帧流/ 编码
 cargo test --lib e2e_reconnect -- --ignored --nocapture   # 服务器重启后取回控制码、更换控制码
 cargo test --lib e2e_multi_display -- --ignored --nocapture  # 同时看两个显示器、再改回只看一个（只有一个显示器时跳过）
 cargo test --lib e2e_mic -- --ignored --nocapture         # 从录音设备录回 1 kHz。Mac 用系统 Swift 工具，Linux 用 pipewire-pulse 和 parec，Windows 需要 Steam 驱动
+cargo test --lib e2e_terminal -- --ignored --nocapture    # 远程终端：关掉时被拒绝，打开后跑一条命令、退出
 ```
 
 剪贴板里的文件用的是本机真的剪贴板，测试会换掉剪贴板里的东西，所以也默认跳过（一个一个跑）：

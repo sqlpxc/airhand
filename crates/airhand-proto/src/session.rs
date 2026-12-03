@@ -162,6 +162,11 @@
 //!   哪一个都能关；打开它的控制端都断开了，过一会儿（给它重连的时间）自动关闭；
 //! * 重连时控制端在握手的介绍里说要不要开着（[`crate::handshake::ControllerIntro::privacy`]）：被控端一开始就
 //!   保持防窥，本机屏幕不会在重连的间隙露出来。
+//!
+//! # 远程终端
+//!
+//! 终端会话不传画面，只在被控端开终端：消息包在 [`HostMsg::Terminal`] / [`ControllerMsg::Terminal`] 里，
+//! 走控制通道，见 [`crate::terminal`]。
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -172,6 +177,7 @@ use serde::{Deserialize, Serialize};
 use crate::SessionLane;
 use crate::cbor::open_enum;
 use crate::files::FileMsg;
+use crate::terminal::{TermEvent, TermRequest};
 
 /// 被控端 → 控制端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
@@ -271,6 +277,9 @@ pub enum HostMsg {
         #[n(2)]
         small: u8,
     },
+    /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(17)]
+    Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
 }
 
 open_enum! {
@@ -387,7 +396,8 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
-            | HostMsg::Rumble { .. } => SessionLane::Control,
+            | HostMsg::Rumble { .. }
+            | HostMsg::Terminal(_) => SessionLane::Control,
         }
     }
 }
@@ -762,6 +772,9 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(14)]
+    Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
 }
 
 impl ControllerMsg {
@@ -778,7 +791,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::Terminal(_) => SessionLane::Control,
         }
     }
 }

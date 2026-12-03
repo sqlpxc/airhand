@@ -563,6 +563,7 @@
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
+    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”）</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>

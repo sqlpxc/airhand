@@ -54,6 +54,10 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
+    /// 允许远程终端（托盘菜单里切换，见 `host::terminal`）。`None`：还不知道（被控端还没启动、托盘还没连上服务里的
+    /// 被控端、服务里的被控端是旧版本），托盘里不显示这一项
+    #[serde(default)]
+    pub remote_terminal: Option<bool>,
 }
 
 impl Default for HostStatus {
@@ -67,6 +71,7 @@ impl Default for HostStatus {
             paired: 0,
             lock_on_end: None,
             prevent_sleep: None,
+            remote_terminal: None,
         }
     }
 }
@@ -91,6 +96,9 @@ pub struct Controller {
     /// 端到端握手之后才有：安全码（控制端显示的是同一个，见 `airhand_proto::handshake`）
     #[serde(default)]
     pub safety: Option<String>,
+    /// 开的是远程终端（不看画面，见 `host::terminal`）
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;

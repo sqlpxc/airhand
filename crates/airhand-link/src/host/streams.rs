@@ -280,8 +280,11 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
-        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
-        ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
+        ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
+        // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
+        ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
+            return None;
+        }
     })
 }
 
@@ -334,6 +337,8 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
+    /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
+    pub terminal: bool,
 }
 
 impl HostStreams {
@@ -376,6 +381,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
+            terminal: r.intro.terminal,
         };
         info!(
             session_id,

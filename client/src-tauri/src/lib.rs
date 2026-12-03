@@ -128,6 +128,19 @@ impl Hosting {
         }
     }
 
+    /// 托盘菜单里切换"允许远程终端"（见 `host::terminal`）。`hub`：本进程里的被控端用的状态（就是托盘的）
+    fn set_remote_terminal(&self, hub: &StatusHub, on: bool) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                // 要写配置文件，不在主线程上做
+                std::thread::spawn(move || host::terminal::save_allowed(&hub, on));
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetRemoteTerminal { on }),
+        }
+    }
+
     /// 菜单里切换"不自动睡眠"（macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_prevent_sleep(&self, hub: &StatusHub, on: bool) {
         match self {
@@ -421,6 +434,15 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 h.set_lock_on_end(&state.hub, !current);
             }
             // 勾选项被点击时系统会自动翻转勾选状态：先按原来的设置重建菜单，改好了（被控端确认后）再刷新
+            state.hub.send_modify(|_| {});
+        }
+        "remote_terminal" => {
+            let state = app.state::<AppState>();
+            let current = state.hub.borrow().host.remote_terminal;
+            if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
+                h.set_remote_terminal(&state.hub, !current);
+            }
+            // 同上：先按原来的设置重建菜单，改好了再刷新
             state.hub.send_modify(|_| {});
         }
         "prevent_sleep" => {

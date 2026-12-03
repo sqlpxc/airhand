@@ -212,6 +212,7 @@ enum L {
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
+        "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”）",
         "problem_host_ended": "对方结束了会话", "problem_host_unresponsive": "对方无响应", "problem_kicked": "对方断开了你的连接",
         "problem_code_changed": "对方更换了控制码", "problem_session_ended": "会话已结束", "problem_no_session": "会话不存在",
         "problem_failed": "出错了：%@",
@@ -405,6 +406,7 @@ enum L {
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
+        "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu)",
         "problem_host_ended": "The remote ended the session", "problem_host_unresponsive": "The remote isn't responding", "problem_kicked": "The remote disconnected you",
         "problem_code_changed": "The remote changed its control code", "problem_session_ended": "The session ended", "problem_no_session": "No such session",
         "problem_failed": "Something went wrong: %@",
@@ -434,6 +436,7 @@ enum Messages {
         case "pairingUnavailable": return L.t("problem_pairing_unavailable")
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
+        case "terminalUnavailable": return L.t("problem_terminal_unavailable")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")

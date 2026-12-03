@@ -85,11 +85,16 @@ pub fn hex(b: &[u8]) -> String {
 
 /// 解析 [`hex`] 写出的公钥 / 私钥
 pub fn unhex32(s: &str) -> Option<[u8; 32]> {
+    unhex(s)
+}
+
+/// 解析 [`hex`] 写出的 `N` 个字节（例如终端的凭证）
+pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
     let s = s.trim();
-    if s.len() != 64 {
+    if s.len() != N * 2 {
         return None;
     }
-    let mut out = [0u8; 32];
+    let mut out = [0u8; N];
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()?;
     }
@@ -694,6 +699,9 @@ impl Initiator {
         match verdict.refused {
             None => {}
             Some(Refusal::PairingRequired) => return Err(Problem::PairingRequired.into()),
+            Some(Refusal::TerminalUnavailable) => {
+                return Err(Problem::TerminalUnavailable.into());
+            }
             Some(r) => bail!("the host refused the connection ({r:?})"),
         }
         // 确认（见 airhand_proto::handshake 的"确认"）：被控端解开它才算本机进来了，重放的握手消息走不到这一步
@@ -740,6 +748,11 @@ pub trait Gate: Send + Sync + 'static {
     }
     /// 这个控制端配对过
     fn is_known(&self, key: &PublicKey) -> bool;
+    /// 本机提供远程终端（平台支持、本机用户允许）：不提供时拒绝终端会话（见 `airhand_proto::terminal`）。
+    /// 默认不提供
+    fn terminal(&self) -> bool {
+        false
+    }
 }
 
 /// 被控端为什么让这个控制端进来
@@ -914,6 +927,9 @@ where
         }
         info!(name = %intro.name, key = %hex(&secured.peer), "a controller paired with this host");
     }
+    // 终端会话：本机不提供就不让进来。配对照样记下了（配对码是对的），连桌面不用再输一次
+    let refused =
+        refused.or((intro.terminal && !p.gate.terminal()).then_some(Refusal::TerminalUnavailable));
     let verdict = HostVerdict {
         version: SESSION_VERSION,
         refused,
@@ -964,6 +980,7 @@ pub fn controller_intro(
         audio,
         view,
         privacy,
+        terminal: false,
     }
 }
 
@@ -979,6 +996,7 @@ mod tests {
         code: Mutex<Option<String>>,
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
+        terminal: std::sync::atomic::AtomicBool,
     }
 
     impl TestGate {
@@ -988,6 +1006,7 @@ mod tests {
                 code: Mutex::new(code.map(Into::into)),
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
+                terminal: Default::default(),
             }
         }
     }
@@ -1005,6 +1024,9 @@ mod tests {
         }
         fn is_known(&self, key: &PublicKey) -> bool {
             self.known.lock().unwrap().contains(key)
+        }
+        fn terminal(&self) -> bool {
+            self.terminal.load(Ordering::Relaxed)
         }
     }
 
@@ -1071,8 +1093,17 @@ mod tests {
         host_key: Option<PublicKey>,
         pairing: Option<&str>,
     ) -> (Result<Initiated>, Result<Responded>) {
+        run_with(gate, me, host_key, pairing, test_intro()).await
+    }
+
+    async fn run_with(
+        gate: &TestGate,
+        me: &Identity,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+        intro: ControllerIntro,
+    ) -> (Result<Initiated>, Result<Responded>) {
         let ((mut cr, mut cw), (mut hr, mut hw)) = pipes();
-        let intro = test_intro();
         let (initiator, init) = initiate(params(me, host_key, pairing, &intro)).unwrap();
         // 各自拿着自己那一端：一边结束（失败）时连接随之关闭，另一边马上知道
         let c = async move { initiator.finish(&mut cr, &mut cw).await };
@@ -1106,6 +1137,29 @@ mod tests {
             vec![StreamView::display(1)],
             false,
         )
+    }
+
+    /// 终端会话：被控端不提供终端就拒绝（配对照样记下），提供了才让进来；桌面会话不受影响
+    #[tokio::test]
+    async fn terminal_sessions_need_the_hosts_consent() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let terminal = || ControllerIntro {
+            terminal: true,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, Some("123456"), terminal()).await;
+        assert_eq!(problem(c), Problem::TerminalUnavailable);
+        assert!(h.is_err());
+        assert!(gate.known.lock().unwrap().contains(me.public()));
+        assert_eq!(gate.failures.load(Ordering::Relaxed), 0);
+        // 桌面会话照常
+        let (c, h) = run(&gate, &me, None, None).await;
+        assert!(c.is_ok() && !h.unwrap().intro.terminal);
+        gate.terminal.store(true, Ordering::Relaxed);
+        let (c, h) = run_with(&gate, &me, None, None, terminal()).await;
+        assert!(c.is_ok());
+        assert!(h.unwrap().intro.terminal);
     }
 
     #[tokio::test]

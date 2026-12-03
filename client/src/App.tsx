@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { ConnectView } from "./components/ConnectView";
 import { GridView } from "./components/GridView";
@@ -11,9 +11,12 @@ import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { store, useStore } from "./lib/store";
+import { isDesktop, store, useStore } from "./lib/store";
 
 markPlatform();
+
+/** 远程终端的标签页（和 xterm.js 一起用到时才加载，见 lib/actions.ts 的 openTerminal） */
+const TerminalView = lazy(() => import("./components/TerminalView").then((m) => ({ default: m.TerminalView })));
 
 export function App() {
   // 语言切换时整个界面重新渲染
@@ -122,8 +125,12 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {view === "grid" && sessions.length > 0 ? (
+        {view === "grid" && sessions.some(isDesktop) ? (
           <GridView />
+        ) : active?.kind === "terminal" ? (
+          <Suspense fallback={null}>
+            <TerminalView key={active.id} s={active} />
+          </Suspense>
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (

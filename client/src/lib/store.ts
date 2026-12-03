@@ -8,6 +8,13 @@ import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
+import type { TerminalSession } from "./terminal";
+
+/** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
+export type Session = RemoteSession | TerminalSession;
+
+/** 桌面会话（多屏总览、弹出窗口、画面的设置只管它们） */
+export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop";
 
 /** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
 export type View = "new" | "grid" | string;
@@ -18,24 +25,26 @@ export interface Draft {
   preset: PresetId;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
+  /** 最近一次连的是终端（要配对码时按回车接着开终端） */
+  terminal: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
 }
 
-/** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个） */
+/** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个）。终端没有画质（settings 为 null） */
 export interface Recent {
   code: string;
   name: string;
-  settings: QualitySettings;
+  settings: QualitySettings | null;
 }
 
 /** 等用户确认的操作：关闭控制台会断开所有会话 */
 export type Confirm = null | { kind: "close"; sessions: number };
 
 interface State {
-  /** 顺序就是标签的顺序 */
-  sessions: RemoteSession[];
+  /** 顺序就是标签的顺序（桌面和终端都在里面） */
+  sessions: Session[];
   view: View;
   /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
   draft: Draft | null;
@@ -119,6 +128,7 @@ export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
   preset: DEFAULT_PRESET,
   pairing: "",
+  terminal: false,
   busy: false,
   error: null,
 });
@@ -163,8 +173,11 @@ function syncVisibility() {
   }
 }
 
-/** 多屏总览标签：两台以上才有意义；正在看的时候不消失 */
-export const showGrid = (st: State) => st.sessions.length >= 2 || (st.view === "grid" && st.sessions.length > 0);
+/** 多屏总览标签：两台以上（桌面会话，终端不在总览里）才有意义；正在看的时候不消失 */
+export const showGrid = (st: State) => {
+  const n = st.sessions.filter(isDesktop).length;
+  return n >= 2 || (st.view === "grid" && n > 0);
+};
 
 /**
  * 给用户看的服务器状态：连不上之后在重试的，连上之前都算离线（不在「离线」和「连接中」之间来回跳）；
@@ -226,14 +239,14 @@ export const store = {
     if (enhance === state.enhance) return;
     saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
-    for (const s of state.sessions) s.refreshLayout();
+    for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
-    for (const s of state.sessions) s.refreshCursor();
+    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
@@ -257,12 +270,12 @@ export const store = {
     set({ draft: null, view });
   },
   /** 连上了：新建连接标签变成这个会话的标签 */
-  add: (s: RemoteSession) =>
+  add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
       view: s.id,
       draft: null,
-      recent: state.recent.filter((r) => r.code !== s.code),
+      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
@@ -271,9 +284,10 @@ export const store = {
     const s = state.sessions[idx];
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
+    const settings = isDesktop(s) ? s.settings : null;
     const recent = [
-      { code: s.code, name: s.hostName, settings: s.settings },
-      ...state.recent.filter((r) => r.code !== s.code),
+      { code: s.code, name: s.hostName, settings },
+      ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
     ].slice(0, MAX_RECENT);
     let { view, draft } = state;
     if (sessions.length === 0) {
@@ -315,13 +329,13 @@ export function useStore<T>(select: (s: State) => T): T {
 }
 
 /** 会话显示的名字：在我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码 */
-export function useSessionTitle(s: RemoteSession): string {
+export function useSessionTitle(s: Session): string {
   const alias = useStore((st) => st.devices.find((d) => d.code === s.code)?.alias ?? null);
   return alias || s.hostName || fmtCode(s.code);
 }
 
 /** 订阅单个会话的变化 */
-export function useSession(s: RemoteSession | undefined): number {
+export function useSession(s: Session | undefined): number {
   const sub = useCallback(
     (fn: () => void) => {
       if (!s) return () => {};

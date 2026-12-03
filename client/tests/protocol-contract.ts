@@ -87,6 +87,45 @@ export const contract = {
     {
       "cmd": "disconnect",
       "sid": 3
+    },
+    {
+      "cmd": "terminalOpen",
+      "resume": {
+        "offset": 4096,
+        "token": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"
+      },
+      "sid": 3,
+      "size": {
+        "cols": 120,
+        "rows": 40
+      },
+      "term": 1
+    },
+    {
+      "cmd": "terminalInput",
+      "data": "ls\r",
+      "sid": 3,
+      "term": 1
+    },
+    {
+      "cmd": "terminalResize",
+      "sid": 3,
+      "size": {
+        "cols": 80,
+        "rows": 24
+      },
+      "term": 1
+    },
+    {
+      "cmd": "terminalAck",
+      "offset": 8192,
+      "sid": 3,
+      "term": 1
+    },
+    {
+      "cmd": "terminalClose",
+      "sid": 3,
+      "term": 1
     }
   ],
   "connectOptions": {

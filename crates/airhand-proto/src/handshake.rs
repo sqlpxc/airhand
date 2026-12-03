@@ -226,6 +226,10 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
+    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
+    /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
+    #[cbor(n(7), skip_if = "crate::session::is_false")]
+    pub terminal: bool,
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -246,6 +250,8 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
+        /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
+        TerminalUnavailable = 2 => "terminalUnavailable",
     }
 }
 

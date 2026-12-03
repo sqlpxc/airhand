@@ -12,14 +12,14 @@ import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import type { RemoteSession } from "../lib/session";
-import { showGrid, store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { isDesktop, showGrid, store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import { ServerIndicator, SettingsButton } from "./AppMenu";
 import {
   IconClose,
   IconGrid,
   IconMonitor,
   IconPlus,
+  IconTerminal,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -141,7 +141,7 @@ function TabStrip() {
           onMouseDown={keepFocus}
         >
           <IconGrid size={15} />
-          <span className="tab-count">{sessions.length}</span>
+          <span className="tab-count">{sessions.filter(isDesktop).length}</span>
         </div>
       )}
       {sessions.map((s) => (
@@ -176,20 +176,21 @@ function SessionTab({
   active,
   onPress,
 }: {
-  s: RemoteSession;
+  s: Session;
   active: boolean;
   onPress: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
 }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
+  const terminal = s.kind === "terminal";
   return (
     <div
       role="tab"
       aria-selected={active}
       data-session={s.id}
-      className={`tab ${active ? "active" : ""} ${s.state}`}
-      title={`${name} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
+      className={`tab ${active ? "active" : ""} ${s.state} ${terminal ? "terminal" : ""}`}
+      title={`${name}${terminal ? ` · ${t("terminal.label")}` : ""} · ${fmtCode(s.code)}\n${sessionStateText(s)}`}
       onPointerDown={(e) => onPress(e, s.id)}
       {...middleClickCloses(s.id)}
     >
@@ -198,6 +199,9 @@ function SessionTab({
           <span className="spinner tiny" />
         ) : s.state === "closed" ? (
           <IconWarn size={14} className="tab-warn" />
+        ) : terminal ? (
+          // 终端标签：用终端的图标，和同一台电脑的桌面标签区分开
+          <IconTerminal size={15} className={`tab-term ${s.state}`} />
         ) : (
           <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
         )}

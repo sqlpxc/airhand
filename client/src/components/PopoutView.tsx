@@ -7,7 +7,7 @@ import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
-import { useSession, useSessionTitle, useStore } from "../lib/store";
+import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
 import { useToolbarReveal } from "./SessionView";
 
@@ -16,7 +16,7 @@ export function Popouts() {
   const sessions = useStore((st) => st.sessions);
   return (
     <>
-      {sessions.map((s) => (
+      {sessions.filter(isDesktop).map((s) => (
         <SessionPopouts key={s.id} s={s} />
       ))}
     </>

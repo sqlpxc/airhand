@@ -96,6 +96,17 @@ flowchart LR
 - **单独的窗口**（`client/src/lib/popout.ts`）：一路画面可以放到主窗口用 `window.open` 打开的同源空白页里（桌面版由控制台窗口的 `on_new_window` 建成 Tauri 窗口，`client/src-tauri/src/popout.rs`）。窗口里的东西都由主窗口建：那一路换一个建在新窗口里的 canvas 交给同一个 Worker（交出去的 canvas 不能挪窗口，Worker 换上新的解码器、自己要关键帧），鼠标键盘是挂在那边的另一个 `RemoteInput`，工具栏由主窗口的 React 用 portal 渲染进去。连接、解码都还是那一份；每一路要的分辨率按它所在窗口的大小和缩放算，主窗口里拼的是剩下的几路
 - Android 被控端只有一块屏幕（`streams` 是 1，控制台不显示“同时显示所有显示器”）；Android 控制端只看一个显示器
 
+### 远程终端
+
+只想跑命令行程序时不传画面（协议见 `crates/airhand-proto/src/terminal.rs`）：
+
+- **终端会话**：控制端在握手的介绍里带上 `terminal`（`ControllerIntro::terminal`）。被控端不提供终端（手机，或者本机用户关掉了“允许远程终端”，`Gate::terminal`）时在握手的决定里拒绝（`Refusal::TerminalUnavailable`），控制端不自动重连。认证和桌面会话完全一样。被控端只发 `Hello`，不采集、不编码；桌面版的平台部分是另一个类型（`host::Either`，`client/src-tauri/src/host/terminal/`），会话期间只要求系统不空闲睡眠
+- **消息**都在控制通道上（`ControllerMsg::Terminal` / `HostMsg::Terminal`）：开终端、输入、改大小、确认、关掉；输出、开好了、退出了、开不了。一个会话可以开好几个终端，用控制端分配的编号区分。直连通着时控制通道两条路都发，按键和回显走先到的那条
+- **流量控制**：输出按字节编号，被控端发出去、没确认的不超过 128 KiB，再多就不从伪终端读了（终端里的程序写不进去就等着，和 SSH 的通道窗口一样）。控制台的 xterm.js 画完一段才确认（`terminalAck`），所以输出不会在中转、控制端服务、浏览器的队列里越积越多，Ctrl+C 马上起作用
+- **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束
+- **伪终端**：macOS / Linux 是 `openpty` + 登录 shell（`setsid`、`TIOCSCTTY`）；Windows 是 ConPTY。服务里的被控端是 SYSTEM，ConPTY 的宿主和里面的程序又得是同一个用户：它以控制台会话里登录的用户的身份（`WTSQueryUserToken`、`CreateEnvironmentBlock`）运行助手 `airhand.exe --terminal`，只让它继承两个管道（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`），终端开在助手里，经它的标准输入输出收发（`client/src-tauri/src/host/terminal/helper.rs`）
+- 控制端服务把输出解成文字交给界面（一个 UTF-8 字符被拆在两条里时前半截留到下一条），同时告诉界面这些文字是几个字节，界面按字节确认。控制台的终端（`client/src/lib/terminal.ts`）和 xterm.js 一起按需加载
+
 ### 协议的演进
 
 - **两个版本，都必须精确匹配**：`ClientHello` / `ServerHello` 各报一个信令版本，中转不处理不同版本的后续请求。会话版本在端到端握手里校验，中转不解析。没有版本区间、降级分支或协议能力位。
@@ -179,6 +190,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | `airhand.exe --agent` | SYSTEM，控制台会话 | 被控端：连接服务器、采集、编码、注入键鼠、声音、剪贴板 |
 | `airhand.exe --install` / `--install-user` | 管理员 / 登录的用户 | 安装程序复制完文件后调用：为所有用户安装时注册并启动服务，仅为当前用户安装时记下安装位置；都按 `config.toml` 设置自动启动 |
 | `airhand.exe --stop` / `--uninstall` | 安装程序的身份 | 升级前停下这一份 Airhand（服务、托盘）；卸载时删除这一份注册的东西。只动属于这个 airhand.exe 的东西，两种安装方式通用 |
+| `airhand.exe --terminal` | 控制台会话里登录的用户 | 远程终端的助手：被控端（SYSTEM）以登录的用户的身份运行它，终端开在它里面，经标准输入输出收发（见[远程终端](#远程终端)） |
 
 仅为当前用户安装时没有系统服务（`client/src-tauri/src/winsvc/user.rs`）：被控端和 macOS、Linux 一样在托盘进程里运行，所以下面说的安全桌面、命名管道都用不上，锁屏、登录界面和 UAC 确认框不能控制。一台电脑上只该有一份 Airhand 运行被控端：安装程序按已有的安装升级（`client/src-tauri/windows/hooks.nsh`），别的用户为所有用户安装之后，仅为当前用户安装的那份让开。托盘在命名事件 `Local\Airhand.Quit` 上等着被叫退出，安装程序也看它在不在，决定升级后要不要重新打开托盘。
 

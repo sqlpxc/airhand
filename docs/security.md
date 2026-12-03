@@ -42,6 +42,13 @@ TLS to the relay ends at the relay, so sessions get a second, end-to-end layer (
 - On Windows, display changes are never saved to Windows' display database, and they're undone after a crash or a power cut too, so the computer won't come up with a black screen later (see [How it works](architecture.md#virtual-display-privacy-mode-keeping-the-screen-on)). On a Mac no display settings are changed: the gamma tables that blank the displays, the black windows and the event tap that blocks the keyboard and mouse all belong to Airhand's process, and macOS removes them when it quits (or crashes)
 - On a Mac, blocking the keyboard and mouse keeps the people at the computer from interfering; it isn't a security boundary: keyboard and mouse events synthesized by other programs on the Mac aren't blocked, nor is the local keyboard while a password field has focus (see [Known limitations](limitations.md#macos))
 
+## Remote terminal
+
+- The [remote terminal](usage.md#remote-terminal) is authenticated just like remote control: only a paired controller (or one that entered the right pairing code this time) can open one, never the control code alone; its input and output are end-to-end encrypted like the screen, so the relay can't see them
+- The terminal runs as the signed-in user (the host in the Windows service too: it starts a helper process as the user signed in on the console session, which inherits only two pipes), so a controller doesn't get SYSTEM rights this way; nothing can be opened while nobody is signed in
+- On a computer where nobody should open a terminal, uncheck "Allow remote terminal" in the tray menu (`remote_terminal` in `config.toml`): terminal sessions are then refused in the handshake, and open terminals, including ones kept for a dropped connection, end right away. The tray's list of who is controlling the computer marks the controllers with a terminal; "Disconnect all controllers" and changing the control code end all terminals too
+- A terminal kept after a dropped connection (up to 30 minutes) can only be resumed by the same controller (the same public key)
+
 ## Pausing AirDrop during remote control (macOS)
 
 - The helper installed when you turn [this option](usage.md#host-default) on (`/Library/PrivilegedHelperTools/app.airhand.awdl`) runs as root; launchd only starts it when a connection comes in, and it exits after a while with nobody using it. It does one thing: while a connection "holds" it, it keeps awdl0 down, and when all connections are gone it puts it back the way it was. The interface name is fixed, it takes no arguments, reads and writes no files, and its protocol has a single command (see `client/src-tauri/src/awdl/helper.c`)

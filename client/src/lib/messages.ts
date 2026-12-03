@@ -12,7 +12,7 @@ import {
   type UpdateProblem,
 } from "./api";
 import { t } from "./i18n";
-import type { RemoteSession } from "./session";
+import type { Session } from "./store";
 
 /** 本机产生的提示 */
 export type LocalNotice =
@@ -78,11 +78,13 @@ export function noticeText(n: SessionNotice): string {
   return t(`notice.${kind}` as const, params);
 }
 
-/** 会话现在的状态（标签的提示、多屏总览、全屏时的切换菜单）：连着时是帧率和延迟 */
-export function sessionStateText(s: RemoteSession): string {
+/** 会话现在的状态（标签的提示、多屏总览、全屏时的切换菜单）：连着时是帧率和延迟（终端只有延迟） */
+export function sessionStateText(s: Session): string {
   switch (s.state) {
-    case "live":
+    case "live": {
+      if (s.kind === "terminal") return `${t("terminal.label")} · ${s.rttMs != null ? Math.round(s.rttMs) : "—"} ms`;
       return `${Math.round(s.stats.fps)} fps · ${s.stats.rttMs != null ? Math.round(s.stats.rttMs) : "—"} ms`;
+    }
     case "reconnecting":
       return t("common.reconnecting");
     case "waiting":

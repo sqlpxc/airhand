@@ -17,7 +17,7 @@ import { errorText, gamepadHint, noticeText, problemText, sessionStateText } fro
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
-import { store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconChevron,
   IconClipboard,
@@ -1034,7 +1034,7 @@ function SessionSwitcher({ current, onClose }: { current: RemoteSession; onClose
   );
 }
 
-function SwitcherItem({ s, active, onPick }: { s: RemoteSession; active: boolean; onPick: () => void }) {
+function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPick: () => void }) {
   useSession(s);
   const title = useSessionTitle(s);
   return (

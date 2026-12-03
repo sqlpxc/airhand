@@ -17,6 +17,7 @@
 //! * [`Outbox`]（[`queue`]）：发给控制端的消息。按消息挑通道（大的走大块通道），只关心最新值的状态
 //!   （显示器列表、光标可见性）只留最新的一个、排在前面；
 //! * [`CursorCache`]：控制端缓存了哪些光标形状；
+//! * [`terminal`]：远程终端（终端会话里开的终端、断线后留着等控制端接回来的），平台只实现开伪终端的 [`Shells`]；
 //! * 每条服务器连接一个 [`Router`]（控制端的通道、数据报按会话 ID 交给会话）和一个 [`DirectHub`]
 //!   （接受控制端连过来的直连），每个会话一个直连任务（在 [`HostStreams`] 里，见 [`crate::direct`]）。
 
@@ -26,6 +27,7 @@ pub mod pairing;
 pub mod queue;
 pub mod session;
 mod streams;
+pub mod terminal;
 mod write;
 
 use std::future::Future;
@@ -55,9 +57,11 @@ pub use cursor::CursorCache;
 pub use pairing::{Paired, Pairing, PairingState, PairingStore};
 pub use queue::{Encoded, Outbox, SendError};
 pub use session::{
-    Acks, Flows, MicSink, PEER_TIMEOUT, Platform, Request, Senders, Start, resolve_view, serve,
+    Acks, Either, Flows, MicSink, PEER_TIMEOUT, Platform, Request, Senders, Start, resolve_view,
+    serve,
 };
 pub use streams::{Admitted, ControllerReceiver, HostStreams, Writer};
+pub use terminal::{Pty, PtyControl, SessionTerms, Shells, SpawnError, TermHost};
 
 /// 本机用户的命令（托盘菜单、Android 的界面）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::host::{
-    Acks, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start, resolve_view, serve,
+    Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
+    resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
@@ -53,11 +54,13 @@ const VIDEO_QUEUE: usize = 2;
 
 /// 告诉控制端的平台（控制端据此选快捷键、提示的说法）
 #[cfg(windows)]
-const PLATFORM: airhand_proto::session::Platform = airhand_proto::session::Platform::Windows;
+pub(super) const PLATFORM: airhand_proto::session::Platform =
+    airhand_proto::session::Platform::Windows;
 #[cfg(target_os = "macos")]
-const PLATFORM: airhand_proto::session::Platform = airhand_proto::session::Platform::Mac;
+pub(super) const PLATFORM: airhand_proto::session::Platform = airhand_proto::session::Platform::Mac;
 #[cfg(not(any(windows, target_os = "macos")))]
-const PLATFORM: airhand_proto::session::Platform = airhand_proto::session::Platform::Linux;
+pub(super) const PLATFORM: airhand_proto::session::Platform =
+    airhand_proto::session::Platform::Linux;
 /// 检查系统权限是否有变化的间隔
 const PERMISSION_CHECK: Duration = Duration::from_secs(2);
 /// 检查显示器有没有变化（插拔、旋转、改分辨率 / 缩放 / 排列）的间隔
@@ -180,16 +183,25 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let presence = ending::Slot::default();
     let slot = presence.clone();
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
-    // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）
+    // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）。
+    // 终端会话（见 super::terminal）不采集、不编码：另一个平台部分
     let result = serve(
         inc,
         &*gate,
         VIDEO_QUEUE,
         audio::QUEUE,
         |admitted, senders| {
+            let identity = (gate.clone(), ip, admitted.clone());
+            if admitted.terminal {
+                return Either::Right(super::terminal::TerminalSession::new(
+                    session_id,
+                    senders.out,
+                    identity,
+                ));
+            }
             let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
-            desktop.identity = Some((gate.clone(), ip, admitted.clone()));
-            desktop
+            desktop.identity = Some(identity);
+            Either::Left(desktop)
         },
     )
     .await;
@@ -735,6 +747,8 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
+            // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
+            Request::Terminal(_) => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

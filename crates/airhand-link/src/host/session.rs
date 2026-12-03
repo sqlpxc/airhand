@@ -15,7 +15,9 @@
 //! * 控制端的请求在会话的读任务里就换成了 [`Request`]（见 [`super::HostStreams`]）交给平台：画质设置做过范围校验，
 //!   过时的输入已经换成了"释放所有按键"，对方版本新增的输入事件已经去掉了；
 //! * 控制端麦克风的声音包和画面确认一样在读任务里就交给平台（[`Platform::mic`]），放不放进虚拟麦克风由平台决定
-//!   （控制端打开了麦克风、[`Request::Mic`]，才放；会话开始之前的请求不会到平台）。
+//!   （控制端打开了麦克风、[`Request::Mic`]，才放；会话开始之前的请求不会到平台）；
+//! * 终端会话（`airhand_proto::terminal`）的终端也在这里管（[`super::terminal`]），平台只给开伪终端的办法
+//!   （[`Platform::terminals`]）。终端会话和桌面会话的平台部分很不一样，可以是两个类型（[`Either`]）。
 //!
 //! 协议加了新的控制端消息，读任务里的 `match` 编译不过：在那里决定它是什么 [`Request`]（或者协议层自己处理），
 //! 各平台跟着实现，不会一边做了、一边忘了。
@@ -33,6 +35,8 @@ use tracing::{info, warn};
 
 use super::queue::Outbox;
 use super::streams::{Admitted, ControllerReceiver, HostStreams, Writer};
+use super::terminal::{SessionTerms, TermHost};
+use airhand_proto::terminal::TermRequest;
 
 /// 画面确认交给谁（[`Platform::acks`]）：桌面版是每一路画面的 [`crate::flow::Flow`]（[`Flows`]），Android 是画面分发。
 /// 在读任务里调用：要快，不能等什么。`stream` 是第几路画面（见 `airhand_proto::session` 的"多屏"），
@@ -153,6 +157,8 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
+    Terminal(TermRequest),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -238,10 +244,98 @@ pub trait Platform: Send {
         false
     }
 
+    /// 终端会话开终端用的（见 [`super::terminal`]）。会话一开始取一次；默认没有：这个平台开不了终端
+    /// （它的 [`super::Gate::terminal`] 也不该让终端会话进来）
+    fn terminals(&self) -> Option<Arc<TermHost>> {
+        None
+    }
+
     /// 会话正常结束：停掉还拿着发送端的东西（编码线程、声音订阅），写任务才能把排着的（例如 Bye）发完
     fn stop(self) -> impl Future<Output = ()> + Send
     where
         Self: Sized;
+}
+
+/// 两种平台部分里的一种：[`serve`] 的 `platform` 按握手里控制端要的挑一个（桌面版：桌面会话、终端会话，
+/// 终端会话不采集、不编码，平台部分很不一样）
+pub enum Either<A, B> {
+    Left(A),
+    Right(B),
+}
+
+impl<A: Platform, B: Platform> Platform for Either<A, B> {
+    type Event = Either<A::Event, B::Event>;
+
+    fn confirmed(&mut self) {
+        match self {
+            Either::Left(a) => a.confirmed(),
+            Either::Right(b) => b.confirmed(),
+        }
+    }
+
+    fn acks(&self) -> Arc<dyn Acks> {
+        match self {
+            Either::Left(a) => a.acks(),
+            Either::Right(b) => b.acks(),
+        }
+    }
+
+    fn mic(&self) -> Option<Arc<dyn MicSink>> {
+        match self {
+            Either::Left(a) => a.mic(),
+            Either::Right(b) => b.mic(),
+        }
+    }
+
+    async fn start(&mut self, start: Start) -> Result<()> {
+        match self {
+            Either::Left(a) => a.start(start).await,
+            Either::Right(b) => b.start(start).await,
+        }
+    }
+
+    async fn request(&mut self, req: Request) -> Result<()> {
+        match self {
+            Either::Left(a) => a.request(req).await,
+            Either::Right(b) => b.request(req).await,
+        }
+    }
+
+    async fn next_event(&mut self) -> Self::Event {
+        match self {
+            Either::Left(a) => Either::Left(a.next_event().await),
+            Either::Right(b) => Either::Right(b.next_event().await),
+        }
+    }
+
+    async fn event(&mut self, event: Self::Event) -> Result<()> {
+        match (self, event) {
+            (Either::Left(a), Either::Left(e)) => a.event(e).await,
+            (Either::Right(b), Either::Right(e)) => b.event(e).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn video_stalled(&self) -> bool {
+        match self {
+            Either::Left(a) => a.video_stalled(),
+            Either::Right(b) => b.video_stalled(),
+        }
+    }
+
+    fn terminals(&self) -> Option<Arc<TermHost>> {
+        match self {
+            Either::Left(a) => a.terminals(),
+            Either::Right(b) => b.terminals(),
+        }
+    }
+
+    async fn stop(self) {
+        match self {
+            Either::Left(a) => a.stop().await,
+            Either::Right(b) => b.stop().await,
+        }
+    }
 }
 
 /// 一个会话，从端到端握手到结束。
@@ -283,6 +377,12 @@ where
             files: io.files.clone(),
         },
     );
+    // 终端会话的终端：会话任务被中止时随之放开（算断掉的，留着等控制端接回来）
+    let mut terms = admitted
+        .terminal
+        .then(|| platform.terminals())
+        .flatten()
+        .map(|host| host.session(admitted.key, session_id, out.clone()));
     let result = drive(
         session_id,
         &admitted,
@@ -291,13 +391,22 @@ where
         &mut io.incoming,
         &mut kick,
         &mut io.writer,
+        &mut terms,
         &|| started.notify_one(),
     )
     .await;
     // 先停掉还拿着发送端的东西，写任务才能把排着的（例如 Bye）发完
+    if let Some(t) = &mut terms {
+        t.suspend();
+    }
     platform.stop().await;
     drop(out);
-    io.close(session_id, result).await
+    let result = io.close(session_id, result).await;
+    // 正常结束（控制端断开、本机用户断开了它）的终端马上结束，断掉的留着
+    if let Some(t) = terms {
+        t.end(result.is_ok());
+    }
+    result
 }
 
 /// 会话的主循环（见模块说明）。正常结束（控制端断开、发了 Bye）时为 `Ok`。
@@ -311,6 +420,7 @@ async fn drive<P: Platform>(
     incoming: &mut ControllerReceiver,
     kick: &mut watch::Receiver<ByeReason>,
     writer: &mut Writer,
+    terms: &mut Option<SessionTerms>,
     started: &(dyn Fn() + Sync),
 ) -> Result<()> {
     // 本机用户可能在端到端握手期间已经点了断开，不能先开始采集再处理这个通知。
@@ -360,8 +470,15 @@ async fn drive<P: Platform>(
                 bail!("the controller didn't confirm the handshake");
             }
             req = incoming.recv() => {
-                let Some(req) = req else { return Ok(()) };
-                platform.request(req).await?;
+                match req {
+                    None => return Ok(()),
+                    // 终端不到平台（见 super::terminal）
+                    Some(Request::Terminal(r)) => match terms {
+                        Some(t) => t.handle(r).await,
+                        None => super::terminal::unavailable(out, &r),
+                    },
+                    Some(req) => platform.request(req).await?,
+                }
             }
             changed = kick.changed(), if kickable => {
                 // 发送端不在了：被控端服务正在结束，会话随之被取消
@@ -491,6 +608,7 @@ mod tests {
             audio: true,
             view: Vec::new(),
             privacy: false,
+            terminal: false,
         }
     }
 
@@ -529,6 +647,7 @@ mod tests {
                 &mut incoming,
                 &mut kick_rx,
                 &mut writer,
+                &mut None,
                 &|| {},
             )
             .await

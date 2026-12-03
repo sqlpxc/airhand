@@ -3,12 +3,13 @@ import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
-import { emptyDraft, store } from "./store";
+import { emptyDraft, isDesktop, store, type Session } from "./store";
+import type { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
 /** 新建连接标签里正在连的会话（关掉这个标签就放弃） */
-let pending: RemoteSession | null = null;
+let pending: Session | null = null;
 
 /**
  * 怎么连：配对码（对方要求配对时；对方的身份变了、用户确认是重装之后也是重新配对，
@@ -24,7 +25,7 @@ export interface OpenOptions {
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
-  const dup = st.sessions.find((s) => s.code === code);
+  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
   if (dup) {
     if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
@@ -36,7 +37,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
-  store.patchDraft({ digits: code.split(""), busy: true, error: null });
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
@@ -55,6 +56,44 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     s.onConnected = rememberSession;
     s.onSettingsChange = rememberQuality;
     s.onInputSettingsChange = rememberInputSettings;
+  } catch (e) {
+    s.dispose();
+    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
+  } finally {
+    if (pending === s) pending = null;
+  }
+}
+
+/**
+ * 在控制码为 `code` 的电脑上开一个远程终端（不传画面，见 terminal.ts），在新建连接标签里显示进度和错误，连上后这个标签变成终端标签。
+ * 同一台电脑可以开好几个终端（每个标签一个）
+ */
+export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
+  const st = store.get();
+  if (!st.draft) store.newTab();
+  if (store.get().draft?.busy) return;
+  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
+  const saved = st.devices.find((d) => d.code === code);
+  // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
+  let s: TerminalSession;
+  try {
+    const { TerminalSession } = await import("./terminal");
+    s = new TerminalSession(code, saved, opts.pairing);
+  } catch (e) {
+    store.patchDraft({ busy: false, error: toProblem(e) });
+    return;
+  }
+  pending = s;
+  try {
+    await s.open();
+    if (pending !== s) {
+      s.dispose();
+      return;
+    }
+    store.add(s);
+    if (s.sid !== null) rememberTerminal(s);
+    s.onConnected = rememberTerminal;
   } catch (e) {
     s.dispose();
     if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
@@ -82,7 +121,8 @@ export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
   store.newTab();
-  void openSession(r.code, r.settings);
+  if (r.settings) void openSession(r.code, r.settings);
+  else void openTerminal(r.code);
 }
 
 // ── 我的设备 ──
@@ -138,6 +178,19 @@ export function rememberSession(s: RemoteSession) {
     hostKey: s.hostKey,
     mouse: s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
+  };
+  setDevices(devices.remember(store.get().devices, seen, Date.now()));
+}
+
+/** 终端连上了：同样记下这台电脑（画质、鼠标模式这些桌面的偏好不动） */
+function rememberTerminal(s: TerminalSession) {
+  const seen = {
+    code: s.code,
+    name: s.hostName,
+    os: s.hostOs,
+    resume: s.resumeToken,
+    quality: null,
+    hostKey: s.hostKey,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
 }

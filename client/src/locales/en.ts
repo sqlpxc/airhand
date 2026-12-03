@@ -118,6 +118,8 @@ const en: Record<MsgKey, Msg> = {
   "connect.pairing": "Pairing code",
   "connect.pairingHint": "The 6-digit pairing code shown on the remote device (in the tray menu on a computer, under Share screen in Airhand on a phone). Once paired, it remembers this computer",
   "connect.customQuality": "Custom quality",
+  "connect.terminal": "Terminal",
+  "connect.terminalTip": "Open a command-line terminal on the remote computer, without the screen (for running programs like claude, codex or pi)",
 
   "devices.title": "My devices",
   "devices.hint": "Computers you connect to are saved here. Click one to connect",
@@ -131,6 +133,7 @@ const en: Record<MsgKey, Msg> = {
   "devices.undo": "Undo",
   "devices.open": "Open",
   "devices.known": "My devices: {name}",
+  "devices.terminal": "Open a terminal (no screen)",
 
   "preset.saver": "Data saver",
   "preset.saver.desc": "720p · 24fps · 1.2 Mbps, for mobile networks",
@@ -289,6 +292,26 @@ const en: Record<MsgKey, Msg> = {
   "sync.audioDelayed": "Synced: sound held back {ms} ms ({before})",
   "sync.videoDelayed": "Synced: video held back {ms} ms ({before})",
 
+  // Remote terminal (no screen, see lib/terminal.ts)
+  "terminal.label": "Terminal",
+  "terminal.opening": "Opening the terminal…",
+  "terminal.exited": (p) =>
+    p.code === undefined ? "The program in the terminal exited" : `The program in the terminal exited (exit code ${p.code})`,
+  "terminal.failed": "Can't open the terminal",
+  "terminal.restart": "Open the terminal again",
+  "terminal.gap": "… some output while disconnected was too much to keep …",
+  "terminal.newShell": "(The previous terminal is gone, this is a new one)",
+  "terminal.expired": "The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…",
+  "terminal.fontSmaller": "Smaller text",
+  "terminal.fontLarger": "Larger text",
+  "terminal.help": "Select text and press Ctrl+C to copy (without a selection Ctrl+C interrupts as usual); Ctrl+V or right-click to paste. Reconnects by itself if the connection drops: the programs keep running and the output catches up",
+  "terminal.helpMac": "Select text and press ⌘C to copy; ⌘V or right-click to paste. Reconnects by itself if the connection drops: the programs keep running and the output catches up",
+  "terminal.error.unavailable": "The remote computer can't open a terminal",
+  "terminal.error.noUser": "Nobody is signed in on the remote computer (it's at the sign-in screen): the terminal runs as the signed-in user",
+  "terminal.error.tooMany": "Too many terminals are open, close some first",
+  "terminal.error.expired": "The terminal to resume is gone",
+  "terminal.error.spawnFailed": "Couldn't start the shell: {detail}",
+
   // Microphone: this computer's microphone goes to the virtual microphone on the remote computer
   "mic.send": "Send this computer's microphone",
   "mic.ready": "Turn on forwarding, then choose {device} as the input in the remote app. Audio is sent while you’re viewing this connection.",
@@ -420,6 +443,7 @@ const en: Record<MsgKey, Msg> = {
     Number(p.peer) > Number(p.ours)
       ? "Incompatible with the remote computer: it's newer, please update Airhand on this computer"
       : "Incompatible with the remote computer: it's older, ask its user to update Airhand",
+  "problem.terminalUnavailable": "The remote device doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu), or it can't (phones)",
   "problem.hostEnded": "The remote computer ended the session",
   "problem.hostUnresponsive": "The remote computer stopped responding",
   "problem.kicked": "The remote user disconnected you",

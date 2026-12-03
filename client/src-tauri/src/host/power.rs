@@ -133,6 +133,46 @@ mod imp {
         // 不带 ES_CONTINUOUS：只是当作有人碰了一下，熄了的屏幕亮起来、显示器的空闲计时从头开始
         unsafe { SetThreadExecutionState(ES_DISPLAY_REQUIRED) };
     }
+
+    /// 只要 `PowerRequestSystemRequired` 的电源请求（终端会话，见 [`super::stay_up`]）：句柄的值，0 是没要到
+    pub struct SystemRequest(usize);
+
+    pub fn system_request() -> SystemRequest {
+        let reason = REASON_CONTEXT {
+            Version: 0,
+            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 {
+                SimpleReasonString: PWSTR(
+                    w!("Airhand: a remote terminal is open").as_ptr() as *mut u16
+                ),
+            },
+        };
+        match unsafe { PowerCreateRequest(&reason) } {
+            Ok(h) => {
+                if let Err(e) = unsafe { PowerSetRequest(h, PowerRequestSystemRequired) } {
+                    warn!("can't keep the computer awake: {e}");
+                }
+                SystemRequest(h.0 as usize)
+            }
+            Err(e) => {
+                warn!("can't create a power request: {e}");
+                SystemRequest(0)
+            }
+        }
+    }
+
+    impl Drop for SystemRequest {
+        fn drop(&mut self) {
+            if self.0 == 0 {
+                return;
+            }
+            let h = HANDLE(self.0 as *mut _);
+            unsafe {
+                let _ = PowerClearRequest(h, PowerRequestSystemRequired);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -259,6 +299,21 @@ mod imp {
             && crate::host::macos::online_display_ids()
                 .into_iter()
                 .all(|id| CGDisplayIsBuiltin(id))
+    }
+
+    /// 终端会话期间不因为空闲而睡眠（见 [`super::stay_up`]）。丢掉时放开
+    pub struct SystemRequest(Option<AssertionId>);
+
+    pub fn system_request() -> SystemRequest {
+        SystemRequest(create(NO_IDLE_SLEEP, "Airhand: a remote terminal is open"))
+    }
+
+    impl Drop for SystemRequest {
+        fn drop(&mut self) {
+            if let Some(id) = self.0.take() {
+                release(id);
+            }
+        }
     }
 
     /// 有虚拟显示器期间不睡眠（见 [`super::keep_running`]）。丢掉时放开
@@ -407,6 +462,20 @@ impl Drop for Awake {
         imp::release();
         #[cfg(target_os = "macos")]
         imp::release_session();
+    }
+}
+
+/// 终端会话期间电脑不因为空闲而睡眠（终端里的程序可能要跑很久），显示器照常熄灭：终端会话不看屏幕。丢掉时放开
+pub struct StayUp {
+    #[cfg(any(windows, target_os = "macos"))]
+    _request: imp::SystemRequest,
+}
+
+/// 见 [`StayUp`]
+pub fn stay_up() -> StayUp {
+    StayUp {
+        #[cfg(any(windows, target_os = "macos"))]
+        _request: imp::system_request(),
     }
 }
 

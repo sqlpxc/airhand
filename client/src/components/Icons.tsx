@@ -23,6 +23,15 @@ function base({ size = 18, ...rest }: P, children: React.ReactNode) {
 }
 
 export const IconPlus = (p: P) => base(p, <path d="M12 5v14M5 12h14" />);
+/** 终端（远程终端：不传画面，只开命令行） */
+export const IconTerminal = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="3" y="4.5" width="18" height="15" rx="2.5" />
+      <path d="M7 9.5l3 2.5-3 2.5M12.5 15h4.5" />
+    </>,
+  );
 /** 鼠标（鼠标菜单：自动模式） */
 export const IconMouse = (p: P) =>
   base(

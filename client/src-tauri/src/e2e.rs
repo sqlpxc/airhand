@@ -443,6 +443,8 @@ async fn e2e_roundtrip() {
             }
             // 这个测试不插手柄，不会有震动
             HostMsg::Rumble { .. } => panic!("rumble without a gamepad"),
+            // 桌面会话里不开终端
+            HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {
@@ -1000,4 +1002,160 @@ async fn e2e_reconnect_keeps_code() {
     assert_eq!(code3, code4, "更换控制码之后停下再启动，应保持新的控制码");
     server.kill().unwrap();
     let _ = server.wait();
+}
+
+/// 远程终端：真实服务器 + 真实被控端 + 控制端服务（和控制台用的同一套）。被控端关掉"允许远程终端"时终端会话在握手里
+/// 就被拒绝；开着时：不发画面，开一个终端、输入一条命令，输出里有它的结果，确认了输出接着发，`exit` 之后报告退出。
+/// `cargo test --lib e2e_terminal -- --ignored --nocapture`（先启动服务器，见模块说明）
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn e2e_terminal() {
+    use airhand_link::Problem;
+    use airhand_link::controller::{
+        Command, ConnectOptions, ControllerService, Frontend, SessionEvent, SessionUi, UiClosed,
+    };
+    use airhand_proto::terminal::TermSize;
+
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("info,quinn=warn")
+        .try_init();
+    let hub = status::new_hub();
+    let _host = HostService::start(hub.clone(), HostCode::default());
+    let (code, pairing) = wait_host(&hub).await;
+
+    struct Ui(tokio::sync::mpsc::UnboundedSender<SessionEvent>);
+    impl SessionUi for Ui {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            panic!("a media packet in a terminal session")
+        }
+        fn event(&self, e: SessionEvent) -> Result<(), UiClosed> {
+            let _ = self.0.send(e);
+            Ok(())
+        }
+    }
+    let svc = ControllerService::start(
+        crate::config::link(),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let code = code.to_string();
+    let connect = |pairing: Option<String>| {
+        svc.connect(
+            &code,
+            ConnectOptions {
+                pairing,
+                terminal: true,
+                ..Default::default()
+            },
+            Arc::new(Ui(tx.clone())),
+            Frontend::Browser,
+        )
+    };
+    // 不允许：握手里就拒绝（配对照样记下，之后不用再输配对码）
+    crate::host::terminal::set_allowed(false);
+    let refused = loop {
+        match connect(pairing.clone()).await {
+            Err(Problem::NotConnected) => tokio::time::sleep(Duration::from_millis(50)).await,
+            r => break r,
+        }
+    };
+    assert_eq!(refused.err(), Some(Problem::TerminalUnavailable));
+    crate::host::terminal::set_allowed(true);
+    let info = connect(None).await.expect("终端会话");
+    println!("终端会话已连上：{} {}", info.host_name, info.host_os);
+    let sid = info.sid;
+    svc.command(Command::TerminalOpen {
+        sid,
+        term: 1,
+        size: TermSize {
+            cols: 100,
+            rows: 30,
+        },
+        resume: None,
+    })
+    .unwrap();
+    let mut text = String::new();
+    let mut offset = 0u64;
+    let mut sent = false;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let code = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ev = tokio::time::timeout(left, rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("没等到终端结束：{text}"))
+            .unwrap();
+        match ev {
+            SessionEvent::TerminalOpened {
+                term: 1,
+                offset: o,
+                resumed: false,
+                ..
+            } => {
+                offset = o;
+                // Unix 的 shell 算出 42（输入的回显里没有它）；Windows 的 PowerShell、cmd 都认 echo
+                let line = if cfg!(windows) {
+                    "echo airhand-e2e-42\r"
+                } else {
+                    "echo airhand-e2e-$((6*7))\r"
+                };
+                svc.command(Command::TerminalInput {
+                    sid,
+                    term: 1,
+                    data: line.into(),
+                })
+                .unwrap();
+            }
+            SessionEvent::TerminalOutput {
+                term: 1,
+                data,
+                bytes,
+            } => {
+                text.push_str(&data);
+                offset += bytes as u64;
+                svc.command(Command::TerminalAck {
+                    sid,
+                    term: 1,
+                    offset,
+                })
+                .unwrap();
+                if !sent
+                    && text.contains("airhand-e2e-42")
+                    && text.matches("airhand-e2e").count() >= 2
+                {
+                    sent = true;
+                    svc.command(Command::TerminalInput {
+                        sid,
+                        term: 1,
+                        data: "exit\r".into(),
+                    })
+                    .unwrap();
+                }
+            }
+            SessionEvent::TerminalExited { term: 1, code } => break code,
+            SessionEvent::TerminalFailed { error, detail, .. } => {
+                panic!("开不了终端：{error:?} {detail:?}")
+            }
+            SessionEvent::Closed { reason, .. } => panic!("会话断了：{reason:?}"),
+            _ => {}
+        }
+    };
+    println!("终端退出了（{code:?}），输出 {offset} 字节");
+    assert!(sent, "{text}");
+    // 本机用户关掉"允许远程终端"：终端会话随之结束（控制端重连时在握手里就被拒绝）
+    crate::host::terminal::set_allowed(false);
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(SessionEvent::Closed { reason, .. }) = rx.recv().await {
+                break reason;
+            }
+        }
+    })
+    .await
+    .expect("关掉之后终端会话应该结束");
+    println!("关掉远程终端之后会话结束：{closed:?}");
+    crate::host::terminal::set_allowed(true);
+    svc.disconnect(sid);
 }

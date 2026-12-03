@@ -3,18 +3,18 @@
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。
 import { useEffect, useRef, useState } from "react";
 import type { SavedDevice } from "../lib/api";
-import { fmtCode, forgetDevice, openSession, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import { fmtCode, forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { problemText, sessionStateText } from "../lib/messages";
 import { bestCodec } from "../lib/codec";
 import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
-import { store, useSession, useStore, type Draft } from "../lib/store";
+import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 
 /** 这些问题要用户输入配对码（对方的身份变了也是：重新配对才认新的身份） */
 const PAIRING_PROBLEMS = new Set(["pairingRequired", "pairingFailed", "pairingUnavailable", "hostKeyChanged"]);
-import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconWarn } from "./Icons";
+import { IconBolt, IconClose, IconMonitor, IconPencil, IconSearch, IconTerminal, IconWarn } from "./Icons";
 
 export function ConnectView() {
   const t = useT();
@@ -82,6 +82,15 @@ export function ConnectView() {
     if (!ready || busy || !online) return;
     void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
   };
+
+  /** 只开终端（不传画面，见 lib/terminal.ts） */
+  const connectTerminal = () => {
+    if (!ready || busy || !online) return;
+    void openTerminal(code, { pairing: pairingReady ? pairing : null });
+  };
+
+  /** 回车：接着最近一次的连法（要配对码时输完配对码按回车） */
+  const enter = () => (draft.terminal ? connectTerminal() : connect());
 
   /** 我的设备：用上次的画质连（没记下画质的用默认预设） */
   const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, codec));
@@ -152,7 +161,7 @@ export function ConnectView() {
                     else if (e.key === "ArrowRight" && i < 5) inputs.current[i + 1]?.focus();
                     else if (e.key === "Home") inputs.current[0]?.focus();
                     else if (e.key === "End") inputs.current[5]?.focus();
-                    else if (e.key === "Enter") connect();
+                    else if (e.key === "Enter") enter();
                   }}
                 />
               ))}
@@ -176,7 +185,7 @@ export function ConnectView() {
                 autoFocus={!!pairingProblem}
                 onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") connect();
+                  if (e.key === "Enter") enter();
                 }}
               />
               <div className="preset-desc muted small">{t("connect.pairingHint")}</div>
@@ -224,13 +233,25 @@ export function ConnectView() {
             </div>
           )}
 
-          <button className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
-            {busy ? <span className="spinner" /> : <IconBolt size={18} />}
-            <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
-          </button>
+          <div className="nt-actions">
+            <button className="primary-btn" disabled={!ready || busy || !online} onClick={connect}>
+              {busy && !draft.terminal ? <span className="spinner" /> : <IconBolt size={18} />}
+              <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
+            </button>
+            {/* 只想跑命令行程序：不传画面，开一个终端 */}
+            <button
+              className="secondary-btn"
+              disabled={!ready || busy || !online}
+              title={t("connect.terminalTip")}
+              onClick={connectTerminal}
+            >
+              {busy && draft.terminal ? <span className="spinner" /> : <IconTerminal size={18} />}
+              <span>{t("connect.terminal")}</span>
+            </button>
+          </div>
         </section>
 
-        <MyDevices onOpen={openDevice} disabled={busy || !online} />
+        <MyDevices onOpen={openDevice} onTerminal={(d) => void openTerminal(d.code)} disabled={busy || !online} />
       </div>
     </div>
   );
@@ -240,7 +261,15 @@ export function ConnectView() {
 const SEARCH_FROM = 7;
 
 /** 我的设备：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
-function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; disabled: boolean }) {
+function MyDevices({
+  onOpen,
+  onTerminal,
+  disabled,
+}: {
+  onOpen: (d: SavedDevice) => void;
+  onTerminal: (d: SavedDevice) => void;
+  disabled: boolean;
+}) {
   const t = useT();
   const devices = useStore((s) => s.devices);
   const saved = useStore((s) => s.devicesSaved);
@@ -260,7 +289,8 @@ function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; dis
     // 第一次用：告诉用户连过的电脑会出现在这里
     return saved ? <p className="nt-empty muted small">{t("devices.empty")}</p> : null;
   }
-  const open = new Map(sessions.map((s) => [s.code, s]));
+  // 桌面会话开着的显示"已打开"、点一下切过去；终端可以开好几个，不算
+  const open = new Map(sessions.filter(isDesktop).map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   return (
@@ -310,6 +340,7 @@ function MyDevices({ onOpen, disabled }: { onOpen: (d: SavedDevice) => void; dis
             disabled={disabled}
             editing={editing === d.code}
             onOpen={() => onOpen(d)}
+            onTerminal={() => onTerminal(d)}
             onEdit={(on) => setEditing(on ? d.code : null)}
             onForget={() => {
               forgetDevice(d.code);
@@ -329,6 +360,7 @@ function DeviceItem({
   disabled,
   editing,
   onOpen,
+  onTerminal,
   onEdit,
   onForget,
 }: {
@@ -338,6 +370,7 @@ function DeviceItem({
   disabled: boolean;
   editing: boolean;
   onOpen: () => void;
+  onTerminal: () => void;
   onEdit: (on: boolean) => void;
   onForget: () => void;
 }) {
@@ -395,6 +428,17 @@ function DeviceItem({
       </span>
       {!editing && (
         <span className="device-actions">
+          <button
+            className="icon-btn subtle"
+            title={t("devices.terminal")}
+            disabled={disabled}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTerminal();
+            }}
+          >
+            <IconTerminal size={14} />
+          </button>
           <button
             className="icon-btn subtle"
             title={t("devices.rename")}

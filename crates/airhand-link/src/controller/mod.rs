@@ -66,6 +66,13 @@
 //! 被控端用 [`SessionEvent::Privacy`] 说明它能不能开、开着没有（见 `airhand_proto::session` 的"防窥模式"），
 //! 界面用 [`Command::Privacy`] 打开、关闭。断线重连时界面在连接选项里带上它（[`ConnectOptions::privacy`]）：
 //! 被控端一开始就保持着，本机屏幕不会在重连的间隙露出来。
+//!
+//! # 远程终端
+//!
+//! 连接选项里带上 [`ConnectOptions::terminal`] 是终端会话（见 `airhand_proto::terminal`）：对方不传画面，界面用
+//! [`Command::TerminalOpen`] 开终端，输入是 [`Command::TerminalInput`]，输出是 [`SessionEvent::TerminalOutput`]（解好的文字）。
+//! 界面显示了多少就用 [`Command::TerminalAck`] 确认多少：对方发出去、没确认的输出有上限，界面处理不过来时不会在中间越积越多。
+//! 会话断了照常重连，带着 [`SessionEvent::TerminalOpened`] 给的 `token` 和收到了哪里再开，就接回原来的终端。
 
 mod cursor;
 mod link;
@@ -92,6 +99,7 @@ use airhand_proto::session::{
     ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
@@ -256,7 +264,51 @@ pub enum Command {
     Disconnect {
         sid: u32,
     },
+    /// 远程终端（见模块说明的"远程终端"）：开第 `term` 个终端（编号由界面分配，一个会话里不重复；不叫 `id`：
+    /// 控制台的命令里 `id` 是请求的编号）。带着 `resume` 是接回断线前的那个
+    TerminalOpen {
+        sid: u32,
+        term: u32,
+        size: TermSize,
+        #[serde(default)]
+        resume: Option<TerminalResume>,
+    },
+    /// 终端的输入（键盘、粘贴），长的分几条发（最多 [`MAX_TERMINAL_INPUT`] 字节）
+    TerminalInput {
+        sid: u32,
+        term: u32,
+        data: String,
+    },
+    /// 终端的大小变了
+    TerminalResize {
+        sid: u32,
+        term: u32,
+        size: TermSize,
+    },
+    /// 界面显示了到 `offset` 为止的输出（累积：`TerminalOpened` 的 `offset` 加上之后每条输出的 `bytes`）
+    TerminalAck {
+        sid: u32,
+        term: u32,
+        offset: u64,
+    },
+    /// 关掉终端（结束里面的程序）
+    TerminalClose {
+        sid: u32,
+        term: u32,
+    },
 }
+
+/// 接回断线前的终端（[`Command::TerminalOpen`]）：`token` 是 [`SessionEvent::TerminalOpened`] 给的，
+/// `offset` 是界面收到了哪里
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalResume {
+    pub token: String,
+    pub offset: u64,
+}
+
+/// 一次 [`Command::TerminalInput`] 最多这么多字节（粘贴太大的不发）
+pub const MAX_TERMINAL_INPUT: usize = 1 << 20;
 
 impl Command {
     /// 这个命令针对的会话
@@ -274,7 +326,12 @@ impl Command {
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
-            | Command::Disconnect { sid } => *sid,
+            | Command::Disconnect { sid }
+            | Command::TerminalOpen { sid, .. }
+            | Command::TerminalInput { sid, .. }
+            | Command::TerminalResize { sid, .. }
+            | Command::TerminalAck { sid, .. }
+            | Command::TerminalClose { sid, .. } => *sid,
         }
     }
 }
@@ -308,6 +365,9 @@ pub struct ConnectOptions {
     /// 开始时要不要防窥模式（见模块说明的"防窥模式"）：重连时带上界面现在的开关
     #[serde(default)]
     pub privacy: bool,
+    /// 终端会话（见模块说明的"远程终端"）：不要画面和声音，只开终端
+    #[serde(default)]
+    pub terminal: bool,
 }
 
 #[derive(Clone)]
@@ -428,7 +488,7 @@ impl ControllerService {
         };
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
-        let intro = secure::controller_intro(
+        let mut intro = secure::controller_intro(
             &self.inner.cfg.name,
             &self.inner.cfg.os,
             opts.settings,
@@ -436,6 +496,7 @@ impl ControllerService {
             opts.view,
             opts.privacy,
         );
+        intro.terminal = opts.terminal;
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -659,6 +720,53 @@ impl ControllerService {
                 self.disconnect(sid);
                 return Ok(());
             }
+            Command::TerminalOpen {
+                sid,
+                term: id,
+                size,
+                resume,
+            } => {
+                let resume = match resume {
+                    None => None,
+                    Some(r) => Some(Resume {
+                        token: secure::unhex(&r.token)
+                            .ok_or_else(|| Problem::failed("invalid terminal token"))?,
+                        offset: r.offset,
+                    }),
+                };
+                let size = size.sanitized();
+                (sid, terminal(TermRequest::Open { id, size, resume }))
+            }
+            Command::TerminalInput {
+                sid,
+                term: id,
+                data,
+            } => {
+                if data.len() > MAX_TERMINAL_INPUT {
+                    return Err(Problem::failed("the terminal input is too large"));
+                }
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                for chunk in data.as_bytes().chunks(MAX_INPUT) {
+                    let data = chunk.to_vec();
+                    s.tx.send(terminal(TermRequest::Input { id, data }))?;
+                }
+                return Ok(());
+            }
+            Command::TerminalResize {
+                sid,
+                term: id,
+                size,
+            } => {
+                let size = size.sanitized();
+                (sid, terminal(TermRequest::Resize { id, size }))
+            }
+            Command::TerminalAck {
+                sid,
+                term: id,
+                offset,
+            } => (sid, terminal(TermRequest::Ack { id, offset })),
+            Command::TerminalClose { sid, term: id } => (sid, terminal(TermRequest::Close { id })),
         };
         self.send(msg.0, msg.1)
     }
@@ -800,6 +908,11 @@ fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     if let Err(mpsc::error::TrySendError::Full(_)) = bulk.try_send(Bytes::from(msg)) {
         warn!("the clipboard lane is busy (slow network), dropped this clipboard update");
     }
+}
+
+/// 远程终端的一条请求
+fn terminal(r: TermRequest) -> ControllerMsg {
+    ControllerMsg::Terminal(Some(r))
 }
 
 /// 等待连接结果时与服务器的连接断了

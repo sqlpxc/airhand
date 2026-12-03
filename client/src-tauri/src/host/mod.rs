@@ -20,6 +20,7 @@ mod power;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 mod session;
+pub(crate) mod terminal;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
@@ -191,11 +192,14 @@ impl HostService {
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
+        let remote_terminal = Some(terminal::allowed());
         hub.send_if_modified(|s| {
-            let changed =
-                s.host.lock_on_end != lock_on_end || s.host.prevent_sleep != prevent_sleep;
+            let changed = s.host.lock_on_end != lock_on_end
+                || s.host.prevent_sleep != prevent_sleep
+                || s.host.remote_terminal != remote_terminal;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
+            s.host.remote_terminal = remote_terminal;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
@@ -340,6 +344,8 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
+        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
+        terminal::kill_all();
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {
             self.gate.reset();

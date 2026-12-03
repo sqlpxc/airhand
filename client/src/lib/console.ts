@@ -413,15 +413,15 @@ export class ConsoleLink {
   async connect(
     code: string,
     opts: ConnectOptions,
-    view: MediaView,
+    view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo> {
     const ch = this.nextCh++;
     const chan: Chan = { sid: null, onEvent };
     this.chans.set(ch, chan);
-    // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到
-    this.post({ t: "bind", ch, id: view.id });
+    // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
+    if (view) this.post({ t: "bind", ch, id: view.id });
     try {
       // connect 命令是控制码、ch、剪贴板开关加上 ConnectOptions 的字段（和 Android 一样）
       const info = await this.call<SessionInfo>("connect", { ...opts, code, ch, clipboard });
@@ -487,6 +487,10 @@ export class ConsoleLink {
     switch (c.cmd) {
       case "input":
       case "ack":
+      // 终端的输入、确认、改大小也很频繁：不等回复（和输入一样按先后到达）
+      case "terminalInput":
+      case "terminalAck":
+      case "terminalResize":
         return this.notify(c);
       case "disconnect":
         for (const [ch, chan] of this.chans) if (chan.sid === c.sid) this.unbind(ch);

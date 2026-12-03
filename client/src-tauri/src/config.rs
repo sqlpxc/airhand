@@ -12,7 +12,7 @@
 //!   马上生效：被控端和控制台用新的设置重新连接，见 [`watch_link`]）；还保存着服务器分配的控制码
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
-//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
+//!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
 //!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
@@ -154,6 +154,12 @@ pub struct Settings {
     /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
+    /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
+    /// （[`save_remote_terminal`]，马上生效）
+    pub remote_terminal: bool,
+    /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
+    /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
+    pub terminal_shell: Option<String>,
     /// 不自动睡眠（`prevent_sleep`，macOS 被控端，见 `host::power`）。模板里没有它：在菜单栏图标的菜单里切换时写入
     /// （[`save_prevent_sleep`]，马上生效，不用重新启动）
     pub prevent_sleep: bool,
@@ -185,6 +191,8 @@ impl Default for Settings {
             language: None,
             privacy_mode: true,
             lock_on_end: true,
+            remote_terminal: true,
+            terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
@@ -305,6 +313,14 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
+    }
+    if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
+        s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
+        && !v.trim().is_empty()
+    {
+        s.terminal_shell = Some(v.trim().to_string());
     }
     if let Some(v) = doc.get("prevent_sleep").and_then(|v| v.as_bool()) {
         s.prevent_sleep = v;
@@ -799,6 +815,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
+    if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
+        put_remote_terminal(&mut doc, on);
+    }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
@@ -1101,6 +1120,32 @@ fn lock_on_end_note() -> String {
     tr!(
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单\"结束远程后锁屏\"里切换时记下\n",
         "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch \"Lock screen when remote control ends\" in the tray menu\n"
+    )
+}
+
+/// 保存"允许远程终端"（托盘菜单里切换的）
+pub fn save_remote_terminal(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_remote_terminal(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `remote_terminal`（模板里没有：默认允许。加上时带一段说明）
+fn put_remote_terminal(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "remote_terminal",
+        toml_edit::value(on),
+        remote_terminal_note,
+    );
+}
+
+/// `remote_terminal` 前面的说明
+fn remote_terminal_note() -> String {
+    tr!(
+        "# 允许远程终端：配对过的控制端不看画面，以登录的用户的身份在这台电脑上开命令行终端。在托盘菜单\"允许远程终端\"里切换时记下。\n# 终端里跑什么 shell 可以用 terminal_shell 改（Windows 是一整条命令行，macOS / Linux 是 shell 的路径），重新启动后生效\n",
+        "# Allow remote terminal: paired controllers can open a command-line terminal on this computer as the signed-in user, without the screen. Saved when you switch \"Allow remote terminal\" in the tray menu.\n# Change the shell with terminal_shell (a whole command line on Windows, the shell's path on macOS / Linux); takes effect after a restart\n"
     )
 }
 
@@ -1835,6 +1880,39 @@ mod tests {
         put_lock_on_end(&mut doc, false);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(!parse(&again).unwrap().lock_on_end);
+    }
+
+    /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。
+    /// 手动写的 shell 原样读出来
+    #[test]
+    fn remote_terminal_is_saved() {
+        let tpl = template();
+        assert!(!tpl.contains("remote_terminal"));
+        let s = parse(&tpl).unwrap();
+        assert!(s.remote_terminal);
+        assert_eq!(s.terminal_shell, None);
+
+        let mut doc: DocumentMut = tpl.parse().unwrap();
+        put_remote_terminal(&mut doc, false);
+        let text = doc.to_string();
+        let note = remote_terminal_note();
+        let note = note.lines().next().unwrap();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
+        assert!(at(note) < at("remote_terminal = false"));
+        assert!(!parse(&text).unwrap().remote_terminal);
+        put_remote_terminal(&mut doc, true);
+        assert_eq!(doc.to_string().matches("remote_terminal = ").count(), 1);
+
+        put_remote_terminal(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
+        assert!(!parse(&again).unwrap().remote_terminal);
+
+        // 顶层的设置要写在表之前
+        let shell = format!("terminal_shell = '\"C:\\Git\\bin\\bash.exe\" --login'\n{tpl}");
+        assert_eq!(
+            parse(&shell).unwrap().terminal_shell.as_deref(),
+            Some("\"C:\\Git\\bin\\bash.exe\" --login")
+        );
     }
 
     /// 不自动睡眠默认关（模板里没有这一项）；在菜单里打开时记下，带一段说明，之后只改值；

@@ -21,6 +21,7 @@ use airhand_proto::session::{
     HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
     VideoReport,
 };
+use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
 use anyhow::Result;
 use bytes::Bytes;
@@ -313,6 +314,25 @@ pub enum SessionEvent {
     },
     /// 第 `pad` 个手柄该怎么震（大马达、小马达，0-255），直到下一次；都是 0 是停下
     Rumble { pad: u8, large: u8, small: u8 },
+    /// 终端开好了 / 接回来了（`resumed`，见 `airhand_proto::terminal`）。`token`：断线重连之后接回它用的
+    /// （32 位十六进制）；`offset`：接下来的输出从第几个字节开始（接回来的比要的晚：中间丢了一段）
+    TerminalOpened {
+        term: u32,
+        token: String,
+        offset: u64,
+        resumed: bool,
+    },
+    /// 终端的输出：解好的文字（一个字符被拆在两条里时，前半截留到下一条）。`bytes`：这些文字是几个字节，
+    /// 界面显示了就加到收到的位置上，用来确认（[`super::Command::TerminalAck`]）、接回终端
+    TerminalOutput { term: u32, data: String, bytes: u32 },
+    /// 终端里的程序退出了（输出都已经来了）。`code`：退出码（不知道时没有）
+    TerminalExited { term: u32, code: Option<i32> },
+    /// 终端开不了、接不回来。不认识的原因（对方的版本更新）是 `unavailable`。`detail`：技术信息（英文）
+    TerminalFailed {
+        term: u32,
+        error: TermError,
+        detail: Option<String>,
+    },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -600,6 +620,8 @@ pub(super) async fn run(
     let reporter_feedback = feedback.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
+        // 每个终端被拆开的半个 UTF-8 字符（见 utf8_chunk）
+        let mut partial: std::collections::HashMap<u32, Vec<u8>> = Default::default();
         loop {
             let msg = match recv.recv().await? {
                 // 画面、声音：只看一眼头做统计，原样交给界面。交出来的画面都解得了（缺了参考帧的在
@@ -834,6 +856,59 @@ pub(super) async fn run(
                 HostMsg::Rumble { pad, .. } => {
                     debug!(sid, pad, "ignoring rumble for an unknown pad")
                 }
+                HostMsg::Terminal(Some(e)) => {
+                    let event = match e {
+                        TermEvent::Opened {
+                            id,
+                            token,
+                            offset,
+                            resumed,
+                        } => {
+                            partial.remove(&id);
+                            SessionEvent::TerminalOpened {
+                                term: id,
+                                token: crate::secure::hex(&token),
+                                offset,
+                                resumed,
+                            }
+                        }
+                        TermEvent::Output { id, data } => {
+                            let (data, bytes) = utf8_chunk(partial.entry(id).or_default(), &data);
+                            if bytes == 0 {
+                                continue;
+                            }
+                            SessionEvent::TerminalOutput {
+                                term: id,
+                                data,
+                                bytes,
+                            }
+                        }
+                        TermEvent::Exited { id, code } => {
+                            // 最后半个字符等不到后半截了
+                            if let Some(rest) = partial.remove(&id).filter(|p| !p.is_empty()) {
+                                out.event(SessionEvent::TerminalOutput {
+                                    term: id,
+                                    data: String::from_utf8_lossy(&rest).into_owned(),
+                                    bytes: rest.len() as u32,
+                                })
+                                .map_err(|_| ui_closed())?;
+                            }
+                            SessionEvent::TerminalExited { term: id, code }
+                        }
+                        TermEvent::Failed { id, error, detail } => SessionEvent::TerminalFailed {
+                            term: id,
+                            error: if error.is_known() {
+                                error
+                            } else {
+                                TermError::Unavailable
+                            },
+                            detail,
+                        },
+                    };
+                    out.event(event).map_err(|_| ui_closed())?;
+                }
+                // 对方版本新增的终端消息：跳过
+                HostMsg::Terminal(None) => {}
             }
         }
         #[allow(unreachable_code)]
@@ -995,6 +1070,42 @@ pub(super) async fn run(
     }
 }
 
+/// 终端的一段输出解成文字：`pending` 是上一段末尾被拆开的半个字符（最多 3 个字节），这一段末尾被拆开的留在里面。
+/// 不是 UTF-8 的字节换成 U+FFFD。返回解好的文字和它用掉了几个字节（包括上一段留下的）
+fn utf8_chunk(pending: &mut Vec<u8>, data: &[u8]) -> (String, u32) {
+    pending.extend_from_slice(data);
+    let mut out = String::with_capacity(pending.len());
+    let mut rest: &[u8] = pending;
+    loop {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.push_str(s);
+                rest = &[];
+                break;
+            }
+            Err(e) => {
+                let (valid, after) = rest.split_at(e.valid_up_to());
+                out.push_str(std::str::from_utf8(valid).expect("checked"));
+                match e.error_len() {
+                    Some(n) => {
+                        out.push(char::REPLACEMENT_CHARACTER);
+                        rest = &after[n..];
+                    }
+                    // 末尾半个字符：留到下一段
+                    None => {
+                        rest = after;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let used = (pending.len() - rest.len()) as u32;
+    let keep = rest.len();
+    pending.drain(..pending.len() - keep);
+    (out, used)
+}
+
 /// 控制台已经关了（窗口关闭 / 浏览器断开），会话也就没必要继续了
 fn ui_closed() -> anyhow::Error {
     anyhow::anyhow!("the console was closed")
@@ -1012,6 +1123,31 @@ fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 终端的输出被拆在哪里都解得对：拆开的字符留到下一段，坏字节换成 U+FFFD，用掉的字节数加起来就是收到的
+    #[test]
+    fn terminal_output_is_decoded_across_chunks() {
+        let text = "a你好🙂z".as_bytes();
+        for cut in 0..=text.len() {
+            let mut pending = Vec::new();
+            let (a, n) = utf8_chunk(&mut pending, &text[..cut]);
+            let (b, m) = utf8_chunk(&mut pending, &text[cut..]);
+            assert_eq!(format!("{a}{b}"), "a你好🙂z", "cut at {cut}");
+            assert_eq!(n + m, text.len() as u32);
+            assert!(pending.is_empty());
+        }
+        let mut pending = Vec::new();
+        assert_eq!(
+            utf8_chunk(&mut pending, b"x\xffy"),
+            ("x\u{fffd}y".into(), 3)
+        );
+        // 半个字符：先不算
+        assert_eq!(
+            utf8_chunk(&mut pending, &"好".as_bytes()[..2]),
+            (String::new(), 0)
+        );
+        assert_eq!(pending.len(), 2);
+    }
 
     fn ack(seq: u32) -> Option<ControllerDatagram> {
         Some(ControllerDatagram::Ack {
@@ -1169,6 +1305,25 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&c).unwrap(),
             json!({ "type": "closed", "reason": { "kind": "kicked" }, "retry": false })
+        );
+        // 远程终端：终端的编号叫 term（和控制台命令里的一样，见 client/src/lib/terminal.ts）
+        assert_eq!(
+            serde_json::to_value(SessionEvent::TerminalOutput {
+                term: 2,
+                data: "ok".into(),
+                bytes: 2
+            })
+            .unwrap(),
+            json!({ "type": "terminalOutput", "term": 2, "data": "ok", "bytes": 2 })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::TerminalFailed {
+                term: 2,
+                error: TermError::NoUser,
+                detail: None
+            })
+            .unwrap(),
+            json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

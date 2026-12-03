@@ -70,6 +70,7 @@ cargo test --lib e2e_roundtrip -- --ignored --nocapture   # video frame streams 
 cargo test --lib e2e_reconnect -- --ignored --nocapture   # getting the code back after a server restart, changing the code
 cargo test --lib e2e_multi_display -- --ignored --nocapture  # showing two displays at once, then one (skipped with a single display)
 cargo test --lib e2e_mic -- --ignored --nocapture         # record a 1 kHz tone from the OS device (Swift on Mac, pipewire-pulse and parec on Linux, Steam driver on Windows)
+cargo test --lib e2e_terminal -- --ignored --nocapture    # remote terminal: refused when turned off, then run a command and exit
 ```
 
 The clipboard file tests use this computer's real clipboard and replace what's on it, so they're skipped by default too (run them one at a time):

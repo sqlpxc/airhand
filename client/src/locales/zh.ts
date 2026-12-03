@@ -125,6 +125,8 @@ export default {
   "connect.pairing": "配对码",
   "connect.pairingHint": "对方显示的 6 位配对码（电脑在托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住本机，下次不用再输",
   "connect.customQuality": "自定义画质",
+  "connect.terminal": "终端",
+  "connect.terminalTip": "不传画面，只在对方电脑上开一个命令行终端（适合运行 claude、codex、pi 这类程序）",
 
   // 我的设备（新建连接页）
   "devices.title": "我的设备",
@@ -139,6 +141,7 @@ export default {
   "devices.undo": "撤销",
   "devices.open": "已打开",
   "devices.known": "我的设备：{name}",
+  "devices.terminal": "打开终端（不传画面）",
 
   // 画质预设
   "preset.saver": "省流",
@@ -288,6 +291,26 @@ export default {
   "session.noClipboard": "本机剪贴板没有文本",
   "session.typed": "已键入 {n} 个字符",
 
+  // 远程终端（不传画面，见 lib/terminal.ts）
+  "terminal.label": "终端",
+  "terminal.opening": "正在打开终端…",
+  "terminal.exited": (p) =>
+    p.code === undefined ? "终端里的程序已退出" : `终端里的程序已退出（退出码 ${p.code}）`,
+  "terminal.failed": "打不开终端",
+  "terminal.restart": "重新打开终端",
+  "terminal.gap": "……断开期间的输出太多，有一段没有留住……",
+  "terminal.newShell": "（原来的终端已经不在了，这是一个新的终端）",
+  "terminal.expired": "原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……",
+  "terminal.fontSmaller": "缩小字号",
+  "terminal.fontLarger": "放大字号",
+  "terminal.help": "选中文字后按 Ctrl+C 复制（没选中时 Ctrl+C 照常中断程序），Ctrl+V 或右键粘贴。断线后自动重连，终端里的程序照常运行，重连后接着显示",
+  "terminal.helpMac": "选中文字后按 ⌘C 复制，⌘V 或右键粘贴。断线后自动重连，终端里的程序照常运行，重连后接着显示",
+  "terminal.error.unavailable": "对方开不了终端",
+  "terminal.error.noUser": "对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行",
+  "terminal.error.tooMany": "开的终端太多了，先关掉几个",
+  "terminal.error.expired": "要接回的终端已经不在了",
+  "terminal.error.spawnFailed": "启动 shell 失败：{detail}",
+
   // 声音 / 音画同步提示
   "audio.muted": "已静音，被控端停止采集声音",
   "audio.jitter": "抖动缓冲 {ms} ms",
@@ -433,6 +456,7 @@ export default {
   "problem.pairingUnavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
   "problem.peerIncompatible": (p) =>
     Number(p.peer) > Number(p.ours) ? "与对方电脑的版本不兼容：对方较新，请更新本机的 Airhand" : "与对方电脑的版本不兼容：对方较旧，请对方更新 Airhand",
+  "problem.terminalUnavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持",
   // 会话
   "problem.hostEnded": "对方结束了会话",
   "problem.hostUnresponsive": "对方电脑无响应",

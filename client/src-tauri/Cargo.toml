@@ -74,6 +74,9 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
   "Win32_System_Threading",
+  # 远程终端：ConPTY（CreatePseudoConsole）、服务里的被控端以登录的用户的环境开助手进程（见 src/host/terminal/）
+  "Win32_System_Console",
+  "Win32_System_Environment",
   "Win32_System_Services",
   "Win32_System_RemoteDesktop",
   "Win32_System_Pipes",

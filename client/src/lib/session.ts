@@ -118,6 +118,8 @@ type TipKind = "awdl" | "windowsToGo";
 let nextId = 1;
 
 export class RemoteSession implements GamepadTarget {
+  /** 桌面会话（和终端会话一起放在标签里，见 store.ts 的 Session） */
+  readonly kind = "desktop" as const;
   readonly id = `s${nextId++}`;
   readonly code: string;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
