@@ -22,8 +22,9 @@ struct AirhandApp: App {
                 // 自动检查更新（打开了的话，最多 6 小时一次）：找到了提示一次，点“查看”打开发布页面
                 app.updater.autoCheck()
             }
-            // 切到别的应用一会儿（复制个东西）再回来，会话不断：系统给的后台时间里连接保持着
-            if p == .background, app.session != nil {
+            // 切到别的应用一会儿（复制个东西）再回来，会话不断：系统给的后台时间里连接保持着（终端也是；
+            // 被系统挂起断了的话，对方把终端留着，回来时重连接回原来的终端）
+            if p == .background, app.session != nil || app.terminal != nil {
                 BackgroundTask.begin()
             } else if p == .active {
                 BackgroundTask.end()

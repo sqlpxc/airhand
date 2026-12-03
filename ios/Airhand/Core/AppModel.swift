@@ -29,6 +29,14 @@ final class AppModel {
             DispatchQueue.main.async { [self] in SessionPresenter.sync(self) }
         }
     }
+    /// 当前的远程终端（同一时间一个，和远程画面的会话互不影响，见 Terminal/）
+    var terminal: TerminalSession?
+    /// 远程终端全屏显示着（和 showingSession 一样在这里推出 / 收回）
+    var showingTerminal = false {
+        didSet { DispatchQueue.main.async { [self] in TerminalPresenter.sync(self) } }
+    }
+    /// 首页正在开终端的控制码（按钮上转圈）
+    var connectingTerminalCode: String?
     /// 首页正在连接的控制码（按钮上转圈），以及连接失败的原因
     var connectingCode: String?
     var connectError: String?
@@ -44,7 +52,9 @@ final class AppModel {
     struct PairingRequest: Identifiable {
         var code: String
         var problem: Problem
-        var id: String { code + problem.kind }
+        /// 是在开终端（输入配对码之后接着开终端）
+        var terminal = false
+        var id: String { code + problem.kind + (terminal ? "/terminal" : "") }
     }
 
     struct Toast: Equatable, Identifiable {
@@ -158,6 +168,72 @@ final class AppModel {
         session = nil
         showingSession = false
         connectingCode = nil
+    }
+
+    // ───────────────────────────── 远程终端 ─────────────────────────────
+
+    /// 第一次连上时自动推出过的终端（之后重连不再自己弹出来：用户可能已经回到了首页）
+    @ObservationIgnored private weak var shownTerminal: TerminalSession?
+
+    /// 在一台电脑上开远程终端（不传画面）。连接过程留在首页，连上了才进入终端。已经开着这台的就回到终端；
+    /// 开着别的会先关掉（首页上先问过用户）
+    func openTerminal(code: String, pairing: String? = nil) {
+        if let t = terminal {
+            if t.code == code, pairing == nil, t.phase.isActive {
+                if t.phase == .live { showingTerminal = true }
+                return
+            }
+            t.close()
+            terminal = nil
+        }
+        let s = TerminalSession(app: self, code: code, pairing: pairing)
+        terminal = s
+        connectingTerminalCode = code
+        connectError = nil
+        s.onPhase = { [weak self, weak s] phase in
+            guard let self, let s, self.terminal === s else { return }
+            self.onTerminalPhase(s, phase)
+        }
+        s.start()
+    }
+
+    private func onTerminalPhase(_ s: TerminalSession, _ phase: RemoteSession.Phase) {
+        switch phase {
+        case .live:
+            connectingTerminalCode = nil
+            if shownTerminal !== s {
+                shownTerminal = s
+                showingTerminal = true
+            }
+        case .waitingHost:
+            connectingTerminalCode = nil
+        case .failed(let p):
+            connectingTerminalCode = nil
+            terminal = nil
+            showingTerminal = false
+            if p.needsPairing {
+                pairingFor = PairingRequest(code: s.code, problem: p, terminal: true)
+            } else {
+                connectError = Messages.problem(p)
+            }
+        case .ended(let p):
+            if !showingTerminal {
+                terminal = nil
+                connectError = Messages.problem(p)
+            }
+        case .closed:
+            if terminal === s { terminal = nil }
+            connectingTerminalCode = nil
+        default: break
+        }
+    }
+
+    /// 关掉终端（里面的程序随之结束）、取消等待
+    func closeTerminal() {
+        terminal?.close()
+        terminal = nil
+        showingTerminal = false
+        connectingTerminalCode = nil
     }
 
     /// 链接：`airhand://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）

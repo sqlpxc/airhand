@@ -100,6 +100,24 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
+        // 远程终端（TerminalSession）
+        XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
+                           find("terminalOpen")))
+        XCTAssertTrue(same(Commands.terminalInput(3, 1, "ls\r"), find("terminalInput")))
+        XCTAssertTrue(same(Commands.terminalResize(3, 1, cols: 80, rows: 24), find("terminalResize")))
+        XCTAssertTrue(same(Commands.terminalAck(3, 1, 8192), find("terminalAck")))
+        XCTAssertTrue(same(Commands.terminalClose(3, 1), find("terminalClose")))
+        // 新开的终端：resume 是 null
+        XCTAssertTrue(Commands.terminalOpen(3, 2, cols: 80, rows: 24, resume: nil)["resume"] is NSNull)
+    }
+
+    /// 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面
+    func testTerminalConnectOption() {
+        let q = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
+        let t = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false, terminal: true)
+        XCTAssertEqual(t["terminal"] as? Bool, true)
+        let d = Commands.connect(code: "123456", resume: nil, settings: q, hostKey: nil, pairing: nil, audio: false)
+        XCTAssertNil(d["terminal"])
     }
 
     /// 会话事件 `gamepad` 的状态（Rust 的 `GamepadSupport`）；不认识的当作不支持。手柄的状态换算、合并和控制台一样

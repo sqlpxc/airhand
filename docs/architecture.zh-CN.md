@@ -106,6 +106,7 @@ flowchart LR
 - **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束
 - **伪终端**：macOS / Linux 是 `openpty` + 登录 shell（`setsid`、`TIOCSCTTY`）；Windows 是 ConPTY。服务里的被控端是 SYSTEM，ConPTY 的宿主和里面的程序又得是同一个用户：它以控制台会话里登录的用户的身份（`WTSQueryUserToken`、`CreateEnvironmentBlock`）运行助手 `airhand.exe --terminal`，只让它继承两个管道（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`），终端开在助手里，经它的标准输入输出收发（`client/src-tauri/src/host/terminal/helper.rs`）
 - 控制端服务把输出解成文字交给界面（一个 UTF-8 字符被拆在两条里时前半截留到下一条），同时告诉界面这些文字是几个字节，界面按字节确认。控制台的终端（`client/src/lib/terminal.ts`）和 xterm.js 一起按需加载
+- **手机上**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：连接、重连、开终端、接回、确认和控制台一样，命令就是控制台的那几个（`terminalOpen` 等，经 `airhand-mobile` 的 `Ctl::call`）。显示用同一个 xterm.js：`client/mobile-terminal/` 是一个普通页面（不是模块，Android 的 WebView 从 `file:///android_asset` 打开模块脚本加载不了），构建时和 `client/node_modules` 里的 xterm.js 一起拷进 App（Android 的 `terminalAssets` 任务、iOS 的 `scripts/terminal-page.sh`），用 WebView / WKWebView 打开，和原生之间用 JSON 消息互相调用（见 `terminal.js` 开头）。页面属于会话、不属于界面：离开终端界面再回来内容还在；页面的进程被系统收回了就换一个新的，把没确认的都确认掉，再让程序重画一遍。键盘在原生那边（看不见的输入框，和远程画面一样处理输入法组字），打的字、快捷键栏上的键交给页面，按终端现在的模式（应用光标键）换成字节（`keys.js`）。弹出软键盘时终端**不改大小**：键盘盖在终端上，页面把光标所在的行挪到键盘上面。每开关一次键盘就改一次大小的话，claude 这类程序每次都整屏重画，Windows 的 ConPTY 在接回终端之后改大小还会和 xterm 对不上光标的位置。手势在页面里处理：一个手指滑是往回看（全屏的程序里是上下键，程序要鼠标时是滚轮事件），点一下弹出键盘，长按复制文字，两个手指捏改字号
 
 ### 协议的演进
 

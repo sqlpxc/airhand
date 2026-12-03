@@ -12,6 +12,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
@@ -56,6 +57,11 @@ class AirhandApp : Application() {
     /** 当前的远程会话（同一时间只有一个） */
     val session: StateFlow<RemoteSession?> = _session.asStateFlow()
 
+    private val _terminal = MutableStateFlow<TerminalSession?>(null)
+
+    /** 当前的远程终端（同一时间一个，和远程画面的会话互不影响） */
+    val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
+
     override fun onCreate() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
@@ -97,6 +103,25 @@ class AirhandApp : Application() {
         if (s != null && _session.value === s) _session.value = null
     }
 
+    /**
+     * 在一台电脑上开远程终端（不传画面）。之前的终端会话先关掉（界面上先问过用户）。
+     * 主线程上调用（显示终端的页面要在主线程上建）
+     */
+    fun startTerminal(code: String, pairing: String? = null): TerminalSession {
+        android.util.Log.i("airhand", "opening a terminal on $code")
+        _terminal.value?.close()
+        val s = TerminalSession(this, code, pairing)
+        _terminal.value = s
+        s.start()
+        return s
+    }
+
+    /** 关掉终端会话（里面的程序随之结束） */
+    fun endTerminal(s: TerminalSession? = _terminal.value) {
+        s?.close()
+        if (s != null && _terminal.value === s) _terminal.value = null
+    }
+
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
@@ -112,6 +137,7 @@ class AirhandApp : Application() {
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
+            endTerminal()
             controller.restart()
             HostService.restartIfRunning(this)
         }

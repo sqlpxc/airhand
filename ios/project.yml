@@ -43,6 +43,11 @@ targets:
       - name: Rust core
         script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
         basedOnDependencyAnalysis: false
+    # 远程终端的页面（client/mobile-terminal 加上 client/node_modules 里的 xterm.js）拷进 App 的 terminal 文件夹
+    postCompileScripts:
+      - name: Terminal page
+        script: 'bash "$PROJECT_DIR/scripts/terminal-page.sh"'
+        basedOnDependencyAnalysis: false
     dependencies:
       - target: AirhandBroadcast
         embed: true

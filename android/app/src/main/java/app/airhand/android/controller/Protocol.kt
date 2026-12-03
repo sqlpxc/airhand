@@ -109,7 +109,7 @@ object Commands {
      * `resume`：之前连上时得到的重连凭证（十六进制，见 [Resume]）；`hostKey`：之前记下的对方公钥（只认它）；
      * `pairing`：配对码（对方要求配对时用户输入的）；`settings` / `audio`：开始时的画质和要不要声音（在端到端握手里
      * 交给对方，它一开始就按这个建编码器）；`privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，
-     * 它的屏幕不会在重连的间隙露出来）
+     * 它的屏幕不会在重连的间隙露出来）；`terminal`：终端会话（不要画面和声音，只开终端，见 [TerminalSession]）
      */
     fun connect(
         code: String,
@@ -119,7 +119,9 @@ object Commands {
         pairing: String? = null,
         audio: Boolean = false,
         privacy: Boolean = false,
+        terminal: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
+        .apply { if (terminal) put("terminal", true) }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
@@ -141,6 +143,23 @@ object Commands {
     fun privacy(sid: Int, on: Boolean): JSONObject = cmd("privacy", sid).put("on", on)
     fun clipboard(sid: Int, text: String): JSONObject = cmd("clipboard", sid).put("text", text)
     fun disconnect(sid: Int): JSONObject = cmd("disconnect", sid)
+
+    // ── 远程终端（见 [TerminalSession] 和 Rust 的 airhand_proto::terminal）──
+
+    private fun size(cols: Int, rows: Int): JSONObject = JSONObject().put("cols", cols).put("rows", rows)
+
+    /** 开第 `term` 个终端。`resume`：接回断线前的那个（对方给的凭证，收到了哪里） */
+    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?): JSONObject =
+        cmd("terminalOpen", sid).put("term", term).put("size", size(cols, rows))
+            .put("resume", resume?.let { JSONObject().put("token", it.first).put("offset", it.second) } ?: JSONObject.NULL)
+
+    fun terminalInput(sid: Int, term: Int, data: String): JSONObject = cmd("terminalInput", sid).put("term", term).put("data", data)
+    fun terminalResize(sid: Int, term: Int, cols: Int, rows: Int): JSONObject =
+        cmd("terminalResize", sid).put("term", term).put("size", size(cols, rows))
+
+    /** 界面显示了到 `offset` 为止的输出（累积的位置） */
+    fun terminalAck(sid: Int, term: Int, offset: Long): JSONObject = cmd("terminalAck", sid).put("term", term).put("offset", offset)
+    fun terminalClose(sid: Int, term: Int): JSONObject = cmd("terminalClose", sid).put("term", term)
 }
 
 /** 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串（"我的设备"里） */

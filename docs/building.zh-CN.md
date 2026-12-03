@@ -98,7 +98,13 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
+远程终端的页面用桌面控制台的 xterm.js，所以先装一次客户端的依赖（`client/node_modules`，这里只要 `--omit=dev` 的就够了）：
+
+```bash
+cd client && npm ci --omit=dev --ignore-scripts && cd ..
+```
+
+然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心，再把 `client/mobile-terminal` 和 xterm.js 一起拷进应用的 assets）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
 
 Windows（PowerShell）：
 

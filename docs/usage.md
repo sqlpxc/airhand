@@ -378,8 +378,15 @@ When you only want to run command-line programs on the other computer (`claude`,
 - Authentication is the same as for remote control: only paired controllers can open one, the first time with the remote pairing code. The person at the remote computer can uncheck **Allow remote terminal** in the tray menu: terminal connections are then refused and open terminals end right away. In the tray's list of who is controlling the computer, controllers with a terminal are marked "(terminal)"
 - **Copy and paste**: select text and press Ctrl+C (⌘C on macOS) to copy; without a selection Ctrl+C interrupts as usual. Ctrl+V (⌘V) or right-click pastes (right-click copies when text is selected). The toolbar changes the text size and has full screen
 - **Survives dropped connections**: Airhand reconnects by itself, and the remote terminal is kept meanwhile (up to 30 minutes) with its programs still running; after reconnecting you get the same terminal back, with the output from while you were away (the latest 1 MiB if there was more). Closing the tab, or the remote user disconnecting all controllers, ends the terminal and its programs right away
-- You can open several terminals on the same computer (one per tab). Phones don't have a terminal
+- You can open several terminals on the same computer (one per tab). A phone can't be the remote side of a terminal (it has no shell to offer), but it can open one, see below
 - With a lot of output (say, `cat` on a big file) the remote side only sends as much as the console has shown, so nothing piles up and Ctrl+C takes effect right away
+
+**From a phone (Android / iOS)**: on the Remote tab, type the control code and tap **Terminal** (instead of **Connect**), or tap the terminal icon next to a computer in My devices. Whichever of the two you tapped last is the filled one, and it's what a completed control code opens. It's the same terminal as on the desktop (xterm.js), full screen:
+
+- Tap the terminal to bring up the keyboard; Chinese and other input methods work as usual (the text being composed shows above the key bar). The key bar has Esc, Tab, ⇧Tab, Ctrl, Alt, the arrows, ^C, Home / End, PgUp / PgDn, a few symbols and F1–F12; Ctrl and Alt apply to the next key, tap twice to lock (Ctrl then `c` on the keyboard is Ctrl+C). A hardware keyboard works directly
+- The keyboard doesn't resize the terminal: it covers the bottom and the terminal shifts up so the line with the cursor stays visible above it. Programs like claude or codex don't redraw every time the keyboard comes and goes
+- Swipe to scroll back (in full-screen programs such as vim or less a swipe becomes the arrow keys, or the mouse wheel if the program asked for the mouse), pinch to change the text size (remembered), long-press (or **Copy text** in the menu) for a page with the recent output where you can select part of it or copy it all. Paste is on the key bar and in the menu
+- Back returns to the home screen with the terminal still open (a card there takes you back). **Close terminal** in the menu ends it and the programs in it. One terminal at a time; it doesn't affect a remote control session that's open at the same time
 
 ## Language
 

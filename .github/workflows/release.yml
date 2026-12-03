@@ -324,8 +324,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v6
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 远程终端的页面用 client/node_modules 里的 xterm.js（和桌面控制台同一个版本，见 app/build.gradle.kts 的 terminalAssets）：
+      # 只要运行时的依赖
+      - name: xterm.js
+        working-directory: client
+        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
 
       - name: Signing key
         env:
@@ -384,8 +396,19 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
+
+      # 远程终端的页面用 client/node_modules 里的 xterm.js（见 ios/scripts/terminal-page.sh）：只要运行时的依赖
+      - name: xterm.js
+        working-directory: client
+        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
 
       # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
       - name: Build

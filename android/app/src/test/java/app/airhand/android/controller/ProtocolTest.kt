@@ -118,16 +118,52 @@ class ProtocolTest {
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["disconnect"], Commands.disconnect(3))
+        // 远程终端（TerminalSession）
+        assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
+        assertSame(want["terminalInput"], Commands.terminalInput(3, 1, "ls\r"))
+        assertSame(want["terminalResize"], Commands.terminalResize(3, 1, 80, 24))
+        assertSame(want["terminalAck"], Commands.terminalAck(3, 1, 8192))
+        assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
+        // 新开的终端：resume 是 null（Rust 那边可以不写）
+        assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
-        // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制），
-        // 还没有远程终端的界面（terminal*）
+        // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf(
-                "ack", "clipboardSync", "clipboardCleared", "mic", "view",
+            setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
+            want.keys - setOf(
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
-            want.keys - setOf("input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect"),
         )
+    }
+
+    /** 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面 */
+    @Test
+    fun terminalConnectOption() {
+        val q = Quality(30, 4000, 1080, true, Codec.H264)
+        assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
+        assertFalse(Commands.connect("123456", null, q).has("terminal"))
+    }
+
+    /** 终端的输入切成几条发时不拆开代理对（和桌面的 term-text.ts 一样） */
+    @Test
+    fun terminalInputChunks() {
+        val s = "ab\uD83D\uDE42cd"
+        assertEquals(2, TerminalSession.cut(s, 3))
+        assertEquals(2, TerminalSession.cut(s, 2))
+        assertEquals(4, TerminalSession.cut(s, 4))
+        assertEquals(s.length, TerminalSession.cut(s, 99))
+        val long = "命令\uD83D\uDE42".repeat(1000) + "\r"
+        for (max in listOf(1, 2, 3, 7, 64, 4096)) {
+            val parts = TerminalSession.chunks(long, max)
+            assertEquals("max $max", long, parts.joinToString(""))
+            for (p in parts) {
+                assertTrue("max $max: ${p.length}", p.length <= maxOf(max, 2))
+                assertFalse(Character.isHighSurrogate(p.last()))
+                assertFalse(Character.isLowSurrogate(p.first()))
+            }
+        }
+        assertEquals(emptyList<String>(), TerminalSession.chunks("", 10))
     }
 
     /** 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了 */

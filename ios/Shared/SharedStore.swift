@@ -80,6 +80,10 @@ struct AppSettings: Codable, Equatable {
     var updateChannel: String = "stable"
     /// 回到 Airhand 时自动检查更新（最多 6 小时一次）
     var checkUpdates: Bool = true
+    /// 远程终端的字号（终端页面的 CSS 像素，8...28）：双指缩放、菜单里改，所有终端共用
+    var terminalFont: Int = 13
+    /// 首页输满控制码时开终端而不是远程画面：跟着最近一次点的是“终端”还是“连接”
+    var preferTerminal: Bool = false
 
     init() {}
 
@@ -102,6 +106,8 @@ struct AppSettings: Codable, Equatable {
         tipsShown = (try? c.decode(Bool.self, forKey: .tipsShown)) ?? d.tipsShown
         updateChannel = (try? c.decode(String.self, forKey: .updateChannel)).flatMap { ["stable", "prerelease"].contains($0) ? $0 : nil } ?? d.updateChannel
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates
+        terminalFont = (try? c.decode(Int.self, forKey: .terminalFont)).flatMap { (8...28).contains($0) ? $0 : nil } ?? d.terminalFont
+        preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

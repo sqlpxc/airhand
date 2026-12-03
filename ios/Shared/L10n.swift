@@ -212,7 +212,27 @@ enum L {
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
-        "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”）",
+        "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持",
+        // 远程终端（不传画面，见 Terminal/）
+        "terminal": "终端", "terminal_open": "打开终端（不传画面）",
+        "terminal_connect_hint": "终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）",
+        "terminal_live_card": "终端 · 点按回到终端", "terminal_opening": "正在打开终端…",
+        "terminal_exited": "终端里的程序已退出", "terminal_exited_code": "终端里的程序已退出（退出码 %d）",
+        "terminal_failed": "打不开终端", "terminal_restart": "重新打开终端",
+        "terminal_gap": "……断开期间的输出太多，有一段没有留住……", "terminal_new_shell": "（原来的终端已经不在了，这是一个新的终端）",
+        "terminal_expired": "原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……",
+        "terminal_redrawn": "（显示重新开始了，之前的输出不再显示）",
+        "terminal_font_smaller": "缩小字号", "terminal_font_larger": "放大字号", "terminal_font_size": "字号 %d",
+        "terminal_copy": "复制文字", "terminal_copy_hint": "选中要复制的部分，或者全部复制", "terminal_copy_all": "全部复制",
+        "terminal_copy_empty": "还没有可以复制的文字", "terminal_paste": "粘贴", "terminal_bottom": "回到最新的输出",
+        "terminal_minimize": "返回（终端保持打开）", "terminal_close": "关闭终端", "terminal_close_title": "关闭终端？",
+        "terminal_close_text": "“%@”上终端里正在运行的程序会随之结束。", "terminal_replace_title": "关闭现在的终端？",
+        "terminal_replace_text": "同一时间只能开一个终端。“%@”上终端里正在运行的程序会随之结束。",
+        "terminal_help": "上下滑动看前面的输出，双指捏合改字号，长按复制文字。快捷键栏上的 Ctrl、Alt 对下一个键有效（点两下锁定）。断线后自动重连，终端里的程序照常运行，重连后接着显示",
+        "terminal_error_unavailable": "对方开不了终端（%@）",
+        "terminal_error_no_user": "对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行",
+        "terminal_error_too_many": "对方开的终端太多了，先关掉几个", "terminal_error_expired": "要接回的终端已经不在了",
+        "terminal_error_spawn_failed": "启动 shell 失败：%@",
         "problem_host_ended": "对方结束了会话", "problem_host_unresponsive": "对方无响应", "problem_kicked": "对方断开了你的连接",
         "problem_code_changed": "对方更换了控制码", "problem_session_ended": "会话已结束", "problem_no_session": "会话不存在",
         "problem_failed": "出错了：%@",
@@ -406,7 +426,27 @@ enum L {
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
-        "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu)",
+        "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in the Airhand tray menu), or it can't (phones)",
+        // Remote terminal (no screen, see Terminal/)
+        "terminal": "Terminal", "terminal_open": "Open a terminal (no screen)",
+        "terminal_connect_hint": "Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen",
+        "terminal_live_card": "Terminal · tap to return", "terminal_opening": "Opening the terminal…",
+        "terminal_exited": "The program in the terminal exited", "terminal_exited_code": "The program in the terminal exited (exit code %d)",
+        "terminal_failed": "Can't open the terminal", "terminal_restart": "Open the terminal again",
+        "terminal_gap": "… some output while disconnected was too much to keep …", "terminal_new_shell": "(The previous terminal is gone, this is a new one)",
+        "terminal_expired": "The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…",
+        "terminal_redrawn": "(The display restarted, earlier output isn't shown)",
+        "terminal_font_smaller": "Smaller text", "terminal_font_larger": "Larger text", "terminal_font_size": "Text size %d",
+        "terminal_copy": "Copy text", "terminal_copy_hint": "Select the part you want, or copy it all", "terminal_copy_all": "Copy all",
+        "terminal_copy_empty": "Nothing to copy yet", "terminal_paste": "Paste", "terminal_bottom": "Jump to the latest output",
+        "terminal_minimize": "Back (the terminal stays open)", "terminal_close": "Close terminal", "terminal_close_title": "Close the terminal?",
+        "terminal_close_text": "Programs running in the terminal on “%@” will end.", "terminal_replace_title": "Close the open terminal?",
+        "terminal_replace_text": "Only one terminal can be open at a time. Programs running in the terminal on “%@” will end.",
+        "terminal_help": "Swipe to scroll back, pinch to change the text size, long-press to copy text. Ctrl and Alt on the key bar apply to the next key (tap twice to lock). If the connection drops it reconnects by itself: the programs keep running and the output catches up",
+        "terminal_error_unavailable": "The remote computer can't open a terminal (%@)",
+        "terminal_error_no_user": "Nobody is signed in on the remote computer (it's at the sign-in screen): the terminal runs as the signed-in user",
+        "terminal_error_too_many": "Too many terminals are open on the remote computer, close some first", "terminal_error_expired": "The terminal to resume is gone",
+        "terminal_error_spawn_failed": "Couldn't start the shell: %@",
         "problem_host_ended": "The remote ended the session", "problem_host_unresponsive": "The remote isn't responding", "problem_kicked": "The remote disconnected you",
         "problem_code_changed": "The remote changed its control code", "problem_session_ended": "The session ended", "problem_no_session": "No such session",
         "problem_failed": "Something went wrong: %@",
@@ -415,6 +455,17 @@ enum L {
 
 /// 问题、提示的文字（与 Android 的 Messages.kt 相同的规则）
 enum Messages {
+    /// 远程终端开不了的原因（Rust 的 `TermError`，不认识的当作 unavailable）
+    static func termError(_ error: String, detail: String?) -> String {
+        switch error {
+        case "noUser": return L.t("terminal_error_no_user")
+        case "tooMany": return L.t("terminal_error_too_many")
+        case "expired": return L.t("terminal_error_expired")
+        case "spawnFailed": return L.t("terminal_error_spawn_failed", detail ?? "—")
+        default: return L.t("terminal_error_unavailable", detail ?? "—")
+        }
+    }
+
     static func problem(_ p: Problem) -> String {
         let d = p.detail ?? ""
         switch p.kind {

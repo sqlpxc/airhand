@@ -18,6 +18,7 @@
 - **配对码**：第一次连接一台设备时要输入对方显示的 6 位配对码（弹出输入框），之后对方记住这台 iPhone / iPad。对方的身份变了（重装过，或者有人冒充）时也要重新配对
 - **我的设备**：连接成功的设备自动保存，点一下就连；对方不在线时卡片上显示“对方不在线 · 上线后自动连接”，对方一上线就自动进入远程画面。长按可以重命名、复制控制码、删除（删除后可以撤销）
 - **链接**：`airhand://connect/123456?pairing=654321` 点一下就连（`pairing` 可以不带）
+- **终端**：**连接**旁边有**终端**，我的设备里每台设备上也有终端图标：不传画面，只在对方电脑上开一个命令行终端（跑 `claude`、`codex`、`pi`、编译……）。两个按钮里实心的那个是最近一次点的，输满控制码时就按它来连。快捷键栏、手势、复制见[远程终端](usage.zh-CN.md#远程终端)
 - 远程画面全屏显示，只有一个**可以拖动的小圆钮**（松手后贴到左 / 右边），点开是菜单：顶部是对方名称、编码格式、帧率、延迟、码率、直连还是中转、安全码；下面是键盘、声音、麦克风、操作方式、锁定鼠标、适应屏幕、旋转画面（iPhone）、发送文件、手势说明、回到首页、断开，以及快捷键、画质（预设、编码格式、音画同步）、剪贴板、显示器（多屏时）、防窥模式（对方是 Windows、Mac 时）、游戏按键这几页
 - iPhone 上画面跟着对方横 / 竖（电脑一般是横屏），菜单里可以转；iPad 随意转
 
@@ -99,8 +100,10 @@ iOS 不允许 App 自己安装新版本，发布的 IPA 也没有正式签名：
 - Xcode 27 或更新（带 iOS SDK；只能装在 Apple 芯片、macOS 26.6 或更新的 Mac 上；装好的应用仍然支持 iOS 17 及以上）
 - Rust（[rustup](https://rustup.rs)）和两个目标：`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`，或者下载它的发布包）：`ios/project.yml` 生成 Xcode 工程
+- Node.js：远程终端的页面用桌面控制台的 xterm.js（`client/node_modules`），先在 `client/` 里 `npm ci --omit=dev --ignore-scripts` 一次
 
 ```bash
+(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 # 没有正式签名的 IPA（只做了 ad-hoc 签名，带着 App Group 等权限）：build/Airhand.ipa
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> scripts/build-ipa.sh
@@ -110,7 +113,7 @@ TEAM_ID=<团队 ID> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_
 # EXPORT_METHOD 还可以是 ad-hoc（登记过的设备）、app-store-connect（TestFlight / App Store）、enterprise
 ```
 
-在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。编译时构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`）。
+在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。编译时构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`），再用 `scripts/terminal-page.sh` 把终端的页面（`client/mobile-terminal` 加上 xterm.js）拷进 App。
 
 ### 安装
 

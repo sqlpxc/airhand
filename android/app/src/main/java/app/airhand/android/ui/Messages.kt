@@ -59,7 +59,7 @@ object Messages {
         "pairingUnavailable" -> R.string.problem_pairing_unavailable
         "peerIncompatible" -> if ((p.peer ?: 0) > (p.ours ?: 0)) R.string.problem_peer_incompatible_update_app
         else R.string.problem_peer_incompatible_update_peer
-        // 手机不开远程终端，只有控制台会遇到；照样有文案
+        // 开远程终端时对方不提供（没有允许，或者对方是手机）
         "terminalUnavailable" -> R.string.problem_terminal_unavailable
         "hostEnded" -> R.string.problem_host_ended
         "hostUnresponsive" -> R.string.problem_host_unresponsive
@@ -71,6 +71,18 @@ object Messages {
         "failed" -> R.string.problem_failed
         else -> null
     }
+
+    /** 远程终端开不了的原因（Rust 的 `TermError`，不认识的当作 unavailable），带 `detail` 的用 `%1$s` 显示它 */
+    @StringRes
+    fun termErrorRes(error: String): Int = when (error) {
+        "noUser" -> R.string.terminal_error_no_user
+        "tooMany" -> R.string.terminal_error_too_many
+        "expired" -> R.string.terminal_error_expired
+        "spawnFailed" -> R.string.terminal_error_spawn_failed
+        else -> R.string.terminal_error_unavailable
+    }
+
+    fun termError(ctx: Context, error: String, detail: String?): String = ctx.getString(termErrorRes(error), detail ?: "—")
 
     fun problem(ctx: Context, p: Problem): String {
         val res = problemRes(p) ?: return ctx.getString(R.string.problem_failed, p.detail ?: p.kind)
