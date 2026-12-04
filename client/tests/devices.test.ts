@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
+  canAutoPrivacy,
   deviceTitle,
   forgetDevice,
   matchDevice,
@@ -55,6 +56,24 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   list = remember(list, seen("482913"), 3);
   assert.deepEqual(list.map(d => [d.code, d.swapCtrlCommand]), [["482913", true], ["731205", false]]);
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
+});
+
+test("自动防窥按设备记录保存，重新配对后保留", () => {
+  const pc = { ...seen("482913"), hostKey: "ab".repeat(32) };
+  const mac = { ...seen("731205"), os: "macOS 26.6", hostKey: "cd".repeat(32) };
+  let list = remember(remember([], pc, 1), mac, 2);
+  assert.ok(list.every(canAutoPrivacy));
+  assert.ok(list.every((d) => !d.autoPrivacy));
+  list = patchDevice(list, pc.code, { autoPrivacy: true });
+  list = remember(list, pc, 3);
+  assert.deepEqual(list.map((d) => [d.code, d.autoPrivacy]), [[pc.code, true], [mac.code, false]]);
+  const newKey = "ef".repeat(32);
+  const repaired = remember(list, { ...pc, hostKey: newKey }, 4)[0];
+  assert.equal(repaired.hostKey, newKey);
+  assert.equal(repaired.autoPrivacy, true);
+  assert.equal(patchDevice(list, pc.code, { autoPrivacy: false })[0].autoPrivacy, false);
+  assert.equal(canAutoPrivacy({ ...list[0], hostKey: null }), false);
+  assert.equal(canAutoPrivacy({ ...list[0], os: "Ubuntu 24.04" }), false);
 });
 
 test("自己起的名字：重连后保留；改回对方的名字或清空就是不另起名字", () => {

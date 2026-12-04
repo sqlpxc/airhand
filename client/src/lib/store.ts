@@ -42,6 +42,8 @@ export interface Recent {
 /** 等用户确认的操作：关闭控制台会断开所有会话 */
 export type Confirm = null | { kind: "close"; sessions: number };
 
+type AutoPrivacyWrite = "enabling" | "disabling" | "failed";
+
 interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
@@ -51,8 +53,10 @@ interface State {
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
   devices: SavedDevice[];
-  /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
-  devicesSaved: boolean;
+  /** 桌面版必须先读出保存的设备；网页版只在本页面的内存里 */
+  deviceStorage: "loading" | "ready" | "failed" | "memory";
+  /** 正在保存或保存失败的设备防窥设置；切换标签后仍能看到失败提示 */
+  autoPrivacyWrites: ReadonlyMap<string, AutoPrivacyWrite>;
   confirm: Confirm;
   server: ServerState;
   /**
@@ -139,7 +143,8 @@ let state: State = {
   draft: emptyDraft(),
   recent: [],
   devices: [],
-  devicesSaved: false,
+  deviceStorage: "loading",
+  autoPrivacyWrites: new Map(),
   confirm: null,
   server: { state: "connecting" },
   serverProblem: null,
@@ -319,7 +324,14 @@ export const store = {
     const v = n >= 9 ? tabs[tabs.length - 1] : tabs[n - 1];
     if (v) store.setView(v);
   },
-  setDevices: (devices: SavedDevice[], saved = state.devicesSaved) => set({ devices, devicesSaved: saved }),
+  setDevices: (devices: SavedDevice[], deviceStorage = state.deviceStorage) => set({ devices, deviceStorage }),
+  setDeviceStorage: (deviceStorage: State["deviceStorage"]) => set({ deviceStorage }),
+  setAutoPrivacyWrite: (code: string, write: AutoPrivacyWrite | null) => {
+    const autoPrivacyWrites = new Map(state.autoPrivacyWrites);
+    if (write === null) autoPrivacyWrites.delete(code);
+    else autoPrivacyWrites.set(code, write);
+    set({ autoPrivacyWrites });
+  },
 
   setConfirm: (confirm: Confirm) => set({ confirm }),
 };

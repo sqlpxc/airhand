@@ -9,7 +9,7 @@ import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { PrivacyOverlay, useToolbarReveal } from "./SessionView";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -90,7 +90,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           </div>
         </div>
       )}
-      {live && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
+      {live && <PrivacyOverlay s={s} />}
+      {live && !s.privacyBlock && gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
     </>
   );
 }

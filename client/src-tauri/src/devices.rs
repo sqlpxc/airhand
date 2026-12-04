@@ -15,6 +15,7 @@
 //!
 //! `mouse` 是上次用的鼠标模式（控制台的"桌面" / "游戏"，没有就是"自动"）。
 //! `swap_ctrl_command = true`：操作这台 Mac 时互换 Ctrl 和 Command；默认关闭。
+//! `auto_privacy = true`：连接这台设备时请求防窥模式；默认关闭。
 //!
 //! `host_key` 是那台电脑的端到端加密公钥（第一次连上时记下，见 `airhand_link::controller` 的"端到端加密"）：
 //! 之后只认它，对不上就警告。是公钥，不用加密。
@@ -28,12 +29,11 @@
 
 use airhand_proto::session::{Codec, QualitySettings};
 use airhand_proto::signal::ResumeToken;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use toml_edit::{Datetime, InlineTable, Item, Table, Value};
-use tracing::warn;
 
 /// 每个账户最多保存多少台（控制台也按这个数截断）
 pub const MAX: usize = 50;
@@ -74,6 +74,8 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    #[serde(default)]
+    pub auto_privacy: bool,
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -119,17 +121,19 @@ fn host_key(s: &str) -> Option<String> {
 
 // ───────────────────────────── 读 ─────────────────────────────
 
-/// 配置文件里本账户的设备（文件不存在、没有设备时为空）
-pub fn load() -> Vec<Device> {
-    let Some(text) = crate::config::read_text() else {
-        return Vec::new();
-    };
-    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-        warn!("config.toml isn't valid TOML, can't read the saved devices");
-        return Vec::new();
-    };
+/// 配置文件里本账户的设备。启动代码会先创建配置文件；读不到时由控制台提示重试。
+pub fn load() -> Result<Vec<Device>> {
+    let doc = read_device_document()?;
     let list = entries(&doc).into_iter().filter_map(open).collect();
-    normalize(list)
+    Ok(normalize(list))
+}
+
+fn read_device_document() -> Result<toml_edit::DocumentMut> {
+    let path = crate::config::path().context("the configuration file path is unavailable")?;
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("can't read {}", path.display()))?;
+    text.parse()
+        .with_context(|| format!("{} isn't valid TOML", path.display()))
 }
 
 /// 文件里的所有项（`code` 还没解密）
@@ -177,6 +181,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
     })
 }
@@ -222,9 +227,8 @@ pub fn for_file(mine: Vec<Device>) -> Result<Vec<Device>> {
     }
     // 别的账户保存的（本账户解不开）原样保留；本账户的以控制台发来的为准（删掉的就不要了）
     #[cfg(windows)]
-    if let Some(doc) =
-        crate::config::read_text().and_then(|t| t.parse::<toml_edit::DocumentMut>().ok())
     {
+        let doc = read_device_document()?;
         out.extend(
             entries(&doc)
                 .into_iter()
@@ -272,6 +276,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
+    }
+    if d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(true);
     }
     if let Some(r) = &d.resume {
         t["resume"] = toml_edit::value(STANDARD.encode(r));
@@ -368,6 +375,7 @@ mod tests {
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: true,
             host_key: Some("ab".repeat(32)),
         }
     }
@@ -402,14 +410,17 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: false,
             last_used: 0,
             host_key: None,
             ..d.clone()
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
         assert_eq!(from_table(&bare_table), Some(bare));
         assert!(t.to_string().contains("mouse = \"game\""));
+        assert!(t.to_string().contains("auto_privacy = true"));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
             let other = Device {

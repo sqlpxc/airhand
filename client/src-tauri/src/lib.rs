@@ -620,10 +620,11 @@ fn app_info() -> AppInfo {
 
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
-async fn devices_load() -> Vec<devices::Device> {
+async fn devices_load() -> Result<Vec<devices::Device>, Problem> {
     tauri::async_runtime::spawn_blocking(devices::load)
         .await
-        .unwrap_or_default()
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
 /// 保存我的设备（控制台传来整个列表）
@@ -640,15 +641,24 @@ async fn devices_save(
     // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
-        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-        let sv = state.services.lock().unwrap();
-        return match &sv.host {
-            Some(Hosting::Service(link)) if connected => {
-                link.send(winsvc::ipc::ToAgent::SaveDevices { devices: list });
-                Ok(())
+        let saved = {
+            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.save_devices(list).map_err(Problem::failed)?
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
             }
+        };
+        return match tokio::time::timeout(Duration::from_secs(5), saved).await {
+            Ok(Ok(result)) => result.map_err(Problem::failed),
             _ => Err(Problem::failed(
-                "the Airhand service isn't reachable from this session",
+                "the Airhand service didn't confirm the device settings were saved",
             )),
         };
     }

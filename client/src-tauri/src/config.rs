@@ -35,7 +35,7 @@ use airhand_link::LinkConfig;
 use airhand_link::net::{MemoryTrust, Trust, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::Identity;
 use airhand_proto::signal::Reclaim;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use toml_edit::{DocumentMut, Item};
@@ -900,9 +900,14 @@ fn edit(f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
 }
 
 fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+    edit_if_writable(path, f).map(|_| ())
+}
+
+/// 检查配置写入是否已暂停，并返回是否真的写入了。
+fn edit_if_writable(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<bool> {
     let mut last = last();
     if FROZEN.load(std::sync::atomic::Ordering::Acquire) {
-        return Ok(());
+        return Ok(false);
     }
     let mut doc = match std::fs::read_to_string(path) {
         // 用户写坏了的文件不覆盖：这次就不保存了
@@ -916,7 +921,7 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     let text = doc.to_string();
     write(path, &text)?;
     *last = Some(text);
-    Ok(())
+    Ok(true)
 }
 
 /// 先写临时文件再改名：写到一半断电也不会把配置文件弄坏。目录不存在时创建（macOS / Linux 第一次运行、
@@ -1367,10 +1372,15 @@ fn autostart_note() -> String {
 
 /// 保存控制台的"我的设备"：整个列表换成 `list`（[`crate::devices::for_file`] 整理过的，`code` 已经加密）
 pub fn save_devices(list: &[crate::devices::Device]) -> Result<()> {
-    edit(|doc| {
-        put_devices(doc, list);
-        Ok(())
-    })
+    let path = path().context("the configuration file path is unavailable")?;
+    anyhow::ensure!(
+        edit_if_writable(&path, |doc| {
+            put_devices(doc, list);
+            Ok(())
+        })?,
+        "configuration writes are paused"
+    );
+    Ok(())
 }
 
 fn put_devices(doc: &mut DocumentMut, list: &[crate::devices::Device]) {
@@ -2026,6 +2036,7 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: false,
             host_key: None,
         }
     }
@@ -2315,7 +2326,7 @@ mod tests {
         save_code(Some(code)).unwrap();
         let mut d = device("482913");
         save_devices(&crate::devices::for_file(vec![d.clone()]).unwrap()).unwrap();
-        assert_eq!(crate::devices::load(), vec![d.clone()]);
+        assert_eq!(crate::devices::load().unwrap(), vec![d.clone()]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
         // Windows：文件里没有明文的控制码
         #[cfg(windows)]
@@ -2329,7 +2340,7 @@ mod tests {
         let text = read_text().unwrap();
         assert!(text.starts_with("# Airhand"));
         assert_eq!(parse(&text).unwrap().code(), Some(code));
-        assert_eq!(crate::devices::load(), vec![d.clone()]);
+        assert_eq!(crate::devices::load().unwrap(), vec![d.clone()]);
 
         // 手动给设备起了个名字，然后整个目录被删掉
         let edited = text.replace(
@@ -2344,7 +2355,7 @@ mod tests {
         });
         std::fs::remove_dir_all(&dir).unwrap();
         wait_for("the directory to be recreated", &|| file.exists());
-        assert_eq!(crate::devices::load(), vec![d]);
+        assert_eq!(crate::devices::load().unwrap(), vec![d]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
         #[cfg(unix)]
         {
@@ -2355,6 +2366,21 @@ mod tests {
         STOP_KEEPING.store(true, std::sync::atomic::Ordering::Relaxed);
         std::thread::sleep(KEEP_CHECK * 4);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn devices_distinguish_empty_config_from_read_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join(FILE_NAME);
+        TEST_PATH.with(|p| *p.borrow_mut() = Some(file.clone()));
+        assert!(crate::devices::load().is_err());
+        std::fs::write(&file, "").unwrap();
+        assert!(crate::devices::load().unwrap().is_empty());
+
+        std::fs::write(&file, "[[").unwrap();
+        assert!(crate::devices::load().is_err());
+        assert!(save_devices(&[]).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "[[");
     }
 
     /// 服务器地址：host:port，端口 1~65535，IPv6 写在方括号里（和控制台的 validServer、Android 的设置一样）

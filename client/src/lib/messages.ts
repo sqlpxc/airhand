@@ -7,12 +7,15 @@ import {
   type FileError,
   type GamepadSupport,
   type Platform,
+  type PrivacyState,
   type Problem,
   type RemoteNotice,
   type UpdateProblem,
 } from "./api";
 import { t } from "./i18n";
 import type { Session } from "./store";
+
+type PrivacyFailure = Extract<PrivacyState, "unavailable" | "notAllowed" | "failed">;
 
 /** 本机产生的提示 */
 export type LocalNotice =
@@ -66,6 +69,17 @@ export function gamepadHint(state: GamepadSupport, platform: Platform | null, de
       return t("gamepad.failed", { detail: detail ?? "—" });
     case "unsupported":
       return t(platform === "mac" ? "gamepad.unsupportedMac" : "gamepad.unsupported");
+  }
+}
+
+export function privacyFailureText(state: PrivacyFailure, platform: Platform | null, detail: string | null): string {
+  switch (state) {
+    case "unavailable":
+      return t(platform === "mac" ? "privacy.unavailableMac" : "privacy.unavailable");
+    case "notAllowed":
+      return t("privacy.notAllowed");
+    case "failed":
+      return t("privacy.failed", { detail: detail ?? "—" });
   }
 }
 

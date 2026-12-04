@@ -4,9 +4,10 @@
 //!   被控端还会核对连上来的进程是不是在同一个会话里；
 //! * 只有交互登录的用户（和 SYSTEM、管理员）能连接，而且不能另开同名管道冒充被控端（见 [`PIPE_SDDL`]）；
 //!   托盘还会核对管道的所有者是 SYSTEM（或管理员），普通用户的程序抢先开了同名管道也骗不了托盘；
-//! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；
+//! * 被控端 → 托盘：[`AgentStatus`]（连上时、状态变了时），以及配置保存的结果；
 //! * 托盘 → 被控端：[`ToAgent`]。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -69,6 +70,18 @@ pub struct AgentStatus {
     pub server: Option<crate::config::ServerChoice>,
 }
 
+pub type DeviceSaveResult = std::result::Result<(), String>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum FromAgent {
+    Status(AgentStatus),
+    DevicesSaved {
+        request: u64,
+        result: DeviceSaveResult,
+    },
+}
+
 /// 托盘 → 被控端
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -82,6 +95,8 @@ pub enum ToAgent {
     /// 已经由托盘整理好、`code` 用那个用户的 DPAPI 加密过（见 [`crate::devices::for_file`]）
     SaveDevices {
         devices: Vec<crate::devices::Device>,
+        #[serde(default)]
+        request: Option<u64>,
     },
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
@@ -252,7 +267,11 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
-                    Ok(msg) => handle(msg, &agent, &hub).await,
+                    Ok(msg) => {
+                        if let Some(reply) = handle(msg, &agent, &hub).await {
+                            send_line(&mut w, &reply).await?;
+                        }
+                    }
                     Err(e) => warn!("invalid message from the tray: {e}"),
                 }
             }
@@ -260,7 +279,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
     }
 }
 
-async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
+async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgent> {
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
         ToAgent::KickAll => {
@@ -346,26 +365,39 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Err(e) => warn!("can't change autostart: {e}"),
             }
         }
-        ToAgent::SaveDevices { devices } => {
+        ToAgent::SaveDevices { devices, request } => {
             // 只改 [[device]]，每一项写之前再检查一遍（见 devices::to_table）
             let n = devices.len();
             let r =
                 tokio::task::spawn_blocking(move || crate::config::save_devices(&devices)).await;
-            match r {
-                Ok(Ok(())) => debug!(n, "saved the devices"),
-                Ok(Err(e)) => warn!("can't save the devices: {e:#}"),
+            let result = match r {
+                Ok(result) => result.map_err(|e| format!("{e:#}")),
+                Err(e) => Err(e.to_string()),
+            };
+            match &result {
+                Ok(()) => debug!(n, "saved the devices"),
                 Err(e) => warn!("can't save the devices: {e}"),
             }
+            return request.map(|request| FromAgent::DevicesSaved { request, result });
         }
     }
+    None
 }
 
 // ───────────────────────────── 托盘一侧 ─────────────────────────────
 
 /// 托盘到服务里被控端的连接：断了自动重连，状态写进 [`AppStatus`](crate::status::AppStatus)
 pub struct AgentLink {
-    tx: mpsc::UnboundedSender<ToAgent>,
+    tx: mpsc::UnboundedSender<TrayCommand>,
     task: JoinHandle<()>,
+}
+
+enum TrayCommand {
+    Send(ToAgent),
+    SaveDevices {
+        devices: Vec<crate::devices::Device>,
+        reply: oneshot::Sender<DeviceSaveResult>,
+    },
 }
 
 impl AgentLink {
@@ -378,7 +410,19 @@ impl AgentLink {
 
     /// 发给被控端（没连上时丢弃）
     pub fn send(&self, msg: ToAgent) {
-        let _ = self.tx.send(msg);
+        let _ = self.tx.send(TrayCommand::Send(msg));
+    }
+
+    /// 返回保存结果的通道；管道断开或命令被丢弃时，接收端也会关闭
+    pub fn save_devices(
+        &self,
+        devices: Vec<crate::devices::Device>,
+    ) -> Result<oneshot::Receiver<DeviceSaveResult>> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(TrayCommand::SaveDevices { devices, reply: tx })
+            .map_err(|_| anyhow::anyhow!("the Airhand service command queue is closed"))?;
+        Ok(rx)
     }
 }
 
@@ -390,7 +434,7 @@ impl Drop for AgentLink {
 
 async fn run(
     hub: StatusHub,
-    mut rx: mpsc::UnboundedReceiver<ToAgent>,
+    mut rx: mpsc::UnboundedReceiver<TrayCommand>,
     on_stopped: impl FnOnce() + Send + 'static,
 ) {
     let name = pipe_name(my_session());
@@ -421,8 +465,8 @@ async fn run(
         // 断开期间的命令作废，选的界面语言、更新的设置除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                ToAgent::SetLanguage { .. } => lang = Some(msg),
-                ToAgent::SetUpdate { .. } => update = Some(msg),
+                TrayCommand::Send(msg @ ToAgent::SetLanguage { .. }) => lang = Some(msg),
+                TrayCommand::Send(msg @ ToAgent::SetUpdate { .. }) => update = Some(msg),
                 _ => {}
             }
         }
@@ -508,12 +552,14 @@ pub(super) fn open_pipe(name: &str, check_owner: bool) -> std::io::Result<NamedP
 async fn talk(
     pipe: NamedPipeClient,
     hub: &StatusHub,
-    rx: &mut mpsc::UnboundedReceiver<ToAgent>,
+    rx: &mut mpsc::UnboundedReceiver<TrayCommand>,
     seen_running: &mut bool,
     first: [Option<ToAgent>; 2],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
+    let mut pending: HashMap<u64, oneshot::Sender<DeviceSaveResult>> = HashMap::new();
+    let mut next_request = 0;
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
@@ -521,7 +567,15 @@ async fn talk(
         tokio::select! {
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
-                let st: AgentStatus = serde_json::from_str(&line)?;
+                let st = match serde_json::from_str(&line)? {
+                    FromAgent::Status(st) => st,
+                    FromAgent::DevicesSaved { request, result } => {
+                        if let Some(reply) = pending.remove(&request) {
+                            let _ = reply.send(result);
+                        }
+                        continue;
+                    }
+                };
                 *seen_running = true;
                 // 控制台跟着被控端用同一个服务器（控制台里改了服务器设置时，被控端换好了才到这里）
                 if let Some(server) = &st.server {
@@ -538,8 +592,21 @@ async fn talk(
                 });
             }
             msg = rx.recv() => {
-                let Some(msg) = msg else { return Ok(()) };
-                send_line(&mut w, &msg).await?;
+                match msg {
+                    Some(TrayCommand::Send(msg)) => send_line(&mut w, &msg).await?,
+                    Some(TrayCommand::SaveDevices { devices, reply }) => {
+                        if reply.is_closed() {
+                            continue;
+                        }
+                        let request = next_request;
+                        next_request += 1;
+                        let msg = ToAgent::SaveDevices { devices, request: Some(request) };
+                        send_line(&mut w, &msg).await?;
+                        pending.retain(|_, reply| !reply.is_closed());
+                        pending.insert(request, reply);
+                    }
+                    None => return Ok(()),
+                }
             }
         }
     }
@@ -629,6 +696,29 @@ mod tests {
         assert_eq!(changed.server, "relay.example.net:4433");
         assert_eq!(changed.fingerprint, "ab".repeat(32));
         assert_eq!(current(), changed);
+
+        // 测试的服务线程没有配置文件路径：把真实的写入错误回给发出请求的托盘
+        send_line(
+            &mut w,
+            &ToAgent::SaveDevices {
+                devices: Vec::new(),
+                request: Some(7),
+            },
+        )
+        .await
+        .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_str::<FromAgent>(&line).unwrap(),
+            FromAgent::DevicesSaved {
+                request: 7,
+                result: Err(_)
+            }
+        ));
         crate::config::apply_server(&before);
     }
 }

@@ -25,6 +25,7 @@ export interface OpenOptions {
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
+  if (api.kind === "desktop" && st.deviceStorage !== "ready") return;
   const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
   if (dup) {
     if (st.view === "new") store.closeDraft();
@@ -70,6 +71,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
  */
 export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
+  if (api.kind === "desktop" && st.deviceStorage !== "ready") return;
   if (!st.draft) store.newTab();
   if (store.get().draft?.busy) return;
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
@@ -127,17 +129,27 @@ export function reopenLast() {
 
 // ── 我的设备 ──
 
-/** 读出保存的设备（打开控制台时） */
-export async function loadDevices() {
-  const list = await api.loadDevices().catch((e) => {
+/** 桌面版在连接之前读取设备的身份和偏好。读取失败时可以重试 */
+let loadingDevices: Promise<void> | null = null;
+
+export function loadDevices(): Promise<void> {
+  if (api.kind === "web") {
+    store.setDeviceStorage("memory");
+    return Promise.resolve();
+  }
+  if (loadingDevices) return loadingDevices;
+  if (store.get().deviceStorage === "ready") return Promise.resolve();
+  store.setDeviceStorage("loading");
+  loadingDevices = api.loadDevices().then((list) => {
+    if (list === null) throw new Error("the desktop did not return the saved devices");
+    store.setDevices(list.slice(0, devices.MAX_DEVICES), "ready");
+  }).catch((e) => {
     console.warn("can't load the saved devices", e);
-    return null;
+    store.setDeviceStorage("failed");
+  }).finally(() => {
+    loadingDevices = null;
   });
-  // 读的时候控制台里可能已经记下了新连上的（很少见）：合在一起
-  const now = store.get().devices;
-  const merged = list ? devices.sortDevices([...now, ...list.filter((d) => !now.some((x) => x.code === d.code))]) : now;
-  store.setDevices(merged.slice(0, devices.MAX_DEVICES), list !== null);
-  if (list && now.length > 0) saveDevices();
+  return loadingDevices;
 }
 
 /** 保存：一次只存一份，存的时候取最新的列表（连续几次变化只存最后一次，也不会旧的盖掉新的） */
@@ -146,19 +158,23 @@ let dirty = false;
 /** 还没存完的次数 */
 let unsaved = 0;
 
-function saveDevices() {
-  if (!store.get().devicesSaved) return;
-  dirty = true;
+function queueDeviceWrite(write: () => Promise<void>): Promise<void> {
   unsaved++;
-  saving = saving.then(async () => {
-    try {
-      if (!dirty) return;
-      dirty = false;
-      await api.saveDevices(store.get().devices).catch((e) => console.warn("can't save the devices", e));
-    } finally {
-      unsaved--;
-    }
+  const task = saving.then(write).finally(() => {
+    unsaved--;
   });
+  saving = task.catch(() => {});
+  return task;
+}
+
+function saveDevices() {
+  if (store.get().deviceStorage !== "ready") return;
+  dirty = true;
+  void queueDeviceWrite(async () => {
+    if (!dirty) return;
+    dirty = false;
+    await api.saveDevices(store.get().devices);
+  }).catch((e) => console.warn("can't save the devices", e));
 }
 
 function setDevices(list: SavedDevice[]) {
@@ -207,6 +223,26 @@ function rememberInputSettings(s: RemoteSession) {
 
 export const renameDevice = (code: string, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, code, name));
+export async function setDeviceAutoPrivacy(code: string, on: boolean) {
+  const st = store.get();
+  const write = st.autoPrivacyWrites.get(code);
+  if (st.deviceStorage !== "ready" || write === "enabling" || write === "disabling") return;
+  store.setAutoPrivacyWrite(code, on ? "enabling" : "disabling");
+  try {
+    await queueDeviceWrite(async () => {
+      const list = store.get().devices;
+      const next = devices.patchDevice(list, code, { autoPrivacy: on });
+      if (next === list) return;
+      await api.saveDevices(next);
+      // 写入期间的改名、画质等改动仍由同一条队列保存；这里只确认防窥偏好的变化
+      store.setDevices(devices.patchDevice(store.get().devices, code, { autoPrivacy: on }));
+    });
+    store.setAutoPrivacyWrite(code, null);
+  } catch (e) {
+    store.setAutoPrivacyWrite(code, "failed");
+    throw e;
+  }
+}
 export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

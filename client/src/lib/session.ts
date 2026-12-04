@@ -101,6 +101,7 @@ const MAX_RETRIES = 30;
 const WAIT_CHECK_MS = 60_000;
 /** 没连上服务器（网页版还有控制端服务）时多久试一次；连上时马上会试（serverConnected） */
 const NO_SERVER_RETRY_MS = 5_000;
+const PRIVACY_WAIT_MS = 20_000;
 /**
  * 服务器的明确回答：自动重试只会被当成在猜控制码。
  * kicked：重连凭证作废了（对方断开过所有控制端，或者换了控制码），连上过的会话不再自动重连（见 connect）。
@@ -160,6 +161,7 @@ export class RemoteSession implements GamepadTarget {
   zoom = 1;
   /** 双向同步剪贴板文本 */
   clipboardSync = true;
+  private clipboardOn = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
@@ -178,6 +180,11 @@ export class RemoteSession implements GamepadTarget {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  /** 要求被控端确认防窥后才允许操作 */
+  private requirePrivacy = false;
+  private allowVisibleScreen = false;
+  private privacyWaitTimer?: number;
+  private privacyWaitOver = false;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -359,7 +366,7 @@ export class RemoteSession implements GamepadTarget {
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
     const input = new RemoteInput(
       screen,
-      () => this.sid !== null && !this.disposed,
+      () => this.sid !== null && !this.disposed && !this.privacyBlock,
       (events) => {
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
@@ -407,13 +414,69 @@ export class RemoteSession implements GamepadTarget {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed;
+    const live = this.state === "live" && !this.disposed && !this.privacyBlock;
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
   }
 
   // ───────────────────────── 连接 ─────────────────────────
+
+  /** 主动发起连接时读设备偏好 */
+  private useSavedPrivacy() {
+    if (api.kind !== "desktop") return;
+    const { devices, autoPrivacyWrites } = store.get();
+    const saved = devices.find((d) => d.code === this.code);
+    // 写入启用请求期间，新的会话也先等防窥；关闭请求要等写入成功才生效
+    const required = !!saved && (saved.autoPrivacy === true || autoPrivacyWrites.get(this.code) === "enabling");
+    if (this.requirePrivacy && !required) this.privacyWanted = false;
+    this.requirePrivacy = required;
+  }
+
+  get privacyBlock(): "waiting" | "inactive" | null {
+    if (!this.requirePrivacy || this.allowVisibleScreen || this.privacyState === "on") return null;
+    const state = this.privacyState;
+    if (this.privacyWaitOver || state === "unavailable" || state === "notAllowed" || state === "failed") return "inactive";
+    if (this.hostPlatform && this.hostPlatform !== "windows" && this.hostPlatform !== "mac") return "inactive";
+    return "waiting";
+  }
+
+  private clearPrivacyWait() {
+    clearTimeout(this.privacyWaitTimer);
+    this.privacyWaitTimer = undefined;
+  }
+
+  private syncPrivacyWait() {
+    if (this.state !== "live" || this.privacyBlock !== "waiting") {
+      this.clearPrivacyWait();
+    } else if (this.privacyWaitTimer === undefined) {
+      this.privacyWaitTimer = window.setTimeout(() => {
+        this.privacyWaitTimer = undefined;
+        this.privacyWaitOver = true;
+        this.emit();
+      }, PRIVACY_WAIT_MS);
+    }
+  }
+
+  private syncPrivacyControls(wasBlocked: boolean) {
+    if (!wasBlocked && this.privacyBlock && this.sid !== null) {
+      // 已经在操作时防窥被关闭：丢掉尚未发出的输入，通知对方释放按键和手柄
+      for (const input of this.inputs) input.reset();
+      this.command({ cmd: "input", sid: this.sid, events: [{ type: "releaseAll" }] });
+    }
+    this.syncPrivacyWait();
+    this.syncClipboard();
+    this.syncGamepads();
+    this.syncMic();
+  }
+
+  continueWithoutPrivacy() {
+    if (this.sid === null || this.privacyBlock !== "inactive") return;
+    this.allowVisibleScreen = true;
+    this.privacyWanted = false;
+    this.syncPrivacyControls(true);
+    this.emit();
+  }
 
   /** 建立连接。首次连接失败会抛出错误。 */
   async start(): Promise<void> {
@@ -433,6 +496,9 @@ export class RemoteSession implements GamepadTarget {
     this.micDetail = null;
     this.micOn = false;
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
+    this.clearPrivacyWait();
+    this.allowVisibleScreen = false;
+    this.privacyWaitOver = false;
     this.privacyState = null;
     this.privacyDetail = null;
     // 手柄也是：对方说了能接才发
@@ -446,6 +512,9 @@ export class RemoteSession implements GamepadTarget {
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
     const sent = this.effectiveSettings();
     const audio = this.audioEnabled && this.foreground;
+    const clipboard = this.clipboardSync && !this.privacyBlock;
+    // 已保存的公钥或新的配对码都可以认证对端；被控端确认握手后才打开防窥
+    const privacy = this.requirePrivacy ? Boolean(this.hostKey || this.pairing) : this.privacyWanted;
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
@@ -459,11 +528,11 @@ export class RemoteSession implements GamepadTarget {
           settings: sent,
           audio,
           view,
-          privacy: this.privacyWanted,
+          privacy,
         },
         this.view,
         onEvent,
-        this.clipboardSync,
+        clipboard,
       );
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
@@ -498,8 +567,11 @@ export class RemoteSession implements GamepadTarget {
     // 对方已经按握手里说的开始（或者没有开始）发声音；连接期间变了（例如切换了标签）再告诉对方
     this.audioOn = audio;
     if (audio) this.audio.enable();
+    this.clipboardOn = clipboard;
     this.applySyncState();
     this.syncAudio();
+    if (this.requirePrivacy) this.syncPrivacyControls(true);
+    else this.syncClipboard();
     this.emit();
     this.onConnected?.(this);
   }
@@ -527,6 +599,7 @@ export class RemoteSession implements GamepadTarget {
    * 所以对方不在线时不用再拿控制码试一次——那样会算一次猜错，占掉这个 IP 的额度
    */
   async open(): Promise<void> {
+    this.useSavedPrivacy();
     try {
       await this.connect();
     } catch (e) {
@@ -549,6 +622,7 @@ export class RemoteSession implements GamepadTarget {
    */
   private scheduleRetry(reason: Problem | null) {
     if (this.disposed) return;
+    this.clearPrivacyWait();
     this.sid = null;
     this.syncAudio();
     this.syncMic();
@@ -616,6 +690,7 @@ export class RemoteSession implements GamepadTarget {
   /** 手动重连（关闭状态下） */
   reconnect() {
     if (this.disposed) return;
+    this.useSavedPrivacy();
     this.retries = 0;
     this.state = "reconnecting";
     this.emit();
@@ -626,6 +701,7 @@ export class RemoteSession implements GamepadTarget {
     this.disposed = true;
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
+    this.clearPrivacyWait();
     this.input.dispose();
     this.view.dispose();
     clearTimeout(this.viewTimer);
@@ -651,6 +727,7 @@ export class RemoteSession implements GamepadTarget {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
+        this.syncPrivacyWait();
         // 手机点的是触屏，没有鼠标模式（工具栏也不显示）：一律按自动
         if ((ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
@@ -697,12 +774,17 @@ export class RemoteSession implements GamepadTarget {
         this.micDetail = ev.detail;
         this.syncMic();
         break;
-      case "privacy":
+      case "privacy": {
+        const wasBlocked = !!this.privacyBlock;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
+        // 确认过已开启后，如果防窥被关闭，马上告诉用户
+        if (ev.state === "on") this.privacyWaitOver = true;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        if (this.requirePrivacy) this.syncPrivacyControls(wasBlocked);
         break;
+      }
       case "gamepad": {
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
@@ -759,6 +841,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.disposed) return;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
+        this.clearPrivacyWait();
         for (const input of this.inputs) input.reset();
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
@@ -784,6 +867,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 对会话的操作（失败了也没关系：会话断了会另外收到 closed） */
   private command(c: Command) {
+    if (c.cmd === "input" && this.privacyBlock && c.events.some((e) => e.type !== "releaseAll")) return;
     void api.command(c).catch(() => {});
   }
 
@@ -1299,7 +1383,8 @@ export class RemoteSession implements GamepadTarget {
    * 不再交给它时，GamepadHub 先让对方把按着的手柄放回原位
    */
   private syncGamepads() {
-    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null
+      && !this.privacyBlock;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1308,6 +1393,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 本机手柄的输入（GamepadHub 只在这个会话是正在操作的那个时交过来） */
   gamepadInput(events: InputEvent[], urgent: boolean) {
+    if (this.privacyBlock) return;
     if (this.gamepadSendable) {
       this.enqueue(events, urgent);
       return;
@@ -1336,11 +1422,16 @@ export class RemoteSession implements GamepadTarget {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
+    const wasBlocked = !!this.privacyBlock;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
-      this.command({ cmd: "privacy", sid: this.sid, on });
       this.privacyState = on ? "starting" : "off";
       this.privacyDetail = null;
+      if (this.requirePrivacy) {
+        this.privacyWaitOver = !on;
+        this.syncPrivacyControls(wasBlocked);
+      }
+      this.command({ cmd: "privacy", sid: this.sid, on });
     }
     this.emit();
   }
@@ -1357,6 +1448,7 @@ export class RemoteSession implements GamepadTarget {
   private syncMic() {
     const want =
       this.micEnabled && this.foreground && this.sid !== null && !this.disposed
+      && !this.privacyBlock
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -1609,8 +1701,15 @@ export class RemoteSession implements GamepadTarget {
 
   setClipboardSync(v: boolean) {
     this.clipboardSync = v;
-    if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
+    this.syncClipboard();
     this.emit();
+  }
+
+  private syncClipboard() {
+    const enabled = this.clipboardSync && !this.privacyBlock;
+    if (this.sid === null || this.clipboardOn === enabled) return;
+    this.clipboardOn = enabled;
+    this.command({ cmd: "clipboardSync", sid: this.sid, enabled });
   }
 
   // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────
@@ -1620,7 +1719,7 @@ export class RemoteSession implements GamepadTarget {
    * 返回公告了没有
    */
   offerFiles(files: LocalFiles): boolean {
-    if (this.sid === null || !this.clipboardSync) return false;
+    if (this.sid === null || !this.clipboardSync || this.privacyBlock) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
@@ -1723,7 +1822,9 @@ export class RemoteSession implements GamepadTarget {
 
   focus() { this.input.focus(); }
   private releaseAll() { this.input.releaseAll(); }
-  private enqueue(events: InputEvent[], urgent: boolean) { this.input.enqueue(events, urgent); }
+  private enqueue(events: InputEvent[], urgent: boolean) {
+    if (!this.privacyBlock) this.input.enqueue(events, urgent);
+  }
 }
 
 /** 放在单独窗口里的一个显示器（见 popout.ts） */

@@ -1239,11 +1239,18 @@ mod tests {
         let (c, h) = run(&gate, &me, Some(stale), None).await;
         assert_eq!(problem(c), Problem::HostKeyChanged);
         assert!(h.is_err());
-        let (c, _) = run(&gate, &me, Some(stale), Some("000000")).await;
+        let intro = ControllerIntro {
+            privacy: true,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, Some(stale), Some("000000"), intro.clone()).await;
         assert_eq!(problem(c), Problem::PairingFailed);
-        let (c, h) = run(&gate, &me, Some(stale), Some("123456")).await;
+        assert!(h.is_err());
+        let (c, h) = run_with(&gate, &me, Some(stale), Some("123456"), intro).await;
         assert_eq!(c.unwrap().secured.peer, *gate.me.public());
-        assert_eq!(h.unwrap().admission, Admission::Paired);
+        let h = h.unwrap();
+        assert_eq!(h.admission, Admission::Paired);
+        assert!(h.intro.privacy);
     }
 
     #[tokio::test]

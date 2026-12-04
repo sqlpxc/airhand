@@ -14,6 +14,11 @@ export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() 
 /** 最近连过的在前面 */
 export const sortDevices = (list: SavedDevice[]) => [...list].sort((a, b) => b.lastUsed - a.lastUsed);
 
+/** 已经认过身份的 Windows、macOS 被控端可以设置自动防窥 */
+export function canAutoPrivacy(d: SavedDevice): boolean {
+  return !!d.hostKey && (d.os.startsWith("macOS") || /\bWindows\b/.test(d.os));
+}
+
 /** 连上了：记下（或更新）这台电脑。自己起的名字保留，对方的名字、系统、凭证、画质、鼠标模式用这次的 */
 export function remember(
   list: SavedDevice[],
@@ -30,6 +35,7 @@ export function remember(
   now: number,
 ): SavedDevice[] {
   const old = list.find((d) => d.code === seen.code);
+  const hostKey = seen.hostKey ?? old?.hostKey ?? null;
   const d: SavedDevice = {
     code: seen.code,
     alias: old?.alias ?? null,
@@ -40,8 +46,10 @@ export function remember(
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
+    // 重新配对后，这条已保存设备仍使用原来的防窥偏好
+    autoPrivacy: old?.autoPrivacy ?? false,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
-    hostKey: seen.hostKey ?? old?.hostKey ?? null,
+    hostKey,
   };
   return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
 }
@@ -50,7 +58,7 @@ export function remember(
 export function patchDevice(
   list: SavedDevice[],
   code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy">>,
 ) {
   if (!list.some((d) => d.code === code)) return list;
   return list.map((d) => (d.code === code ? { ...d, ...patch } : d));
