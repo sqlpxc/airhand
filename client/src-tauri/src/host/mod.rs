@@ -6,6 +6,8 @@ pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) mod dock;
 pub mod encoder;
 pub(crate) mod ending;
 pub(crate) mod gamepad;

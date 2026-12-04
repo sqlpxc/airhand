@@ -1,12 +1,14 @@
 //! 控制端的麦克风（协议见 `airhand_proto::session` 的"麦克风"）：把控制端发来的声音放进本机的虚拟麦克风，
 //! 本机的程序（会议、语音输入）选它做录音设备，就像用着一个本地麦克风。
 //!
-//! Windows 用 Steam 的虚拟声卡 Steam Streaming Microphone（见 [`wasapi`]）。打开转发时如果缺少设备，
-//! 从本机 Steam 安装签名驱动（见 [`steam`]）。
-//! macOS 14.2+ 和 Linux/PipeWire 在打开转发期间发布 Airhand Microphone（见 `native`）。
+//! 本机的程序看到的都是录音设备 Airhand Microphone：
+//!
+//! * Windows：经 airhand-dock 和 usbip-win2 插上的一个 USB 麦克风，系统用自带的驱动（见 [`usb`]）。控制端第一次打开麦克风时
+//!   插上，关掉时不拔（选了它的程序不会换成别的麦克风），打开过它的会话都结束了才拔掉（[`ended`]）；
+//! * macOS 14.2+ 和 Linux/PipeWire：在打开转发期间发布（见 `native`）。
 //!
 //! * 同一时刻只给一个会话（[`open`]）：别的会话这时看到的是 `Busy`，空出来之后告诉它们（[`owner_changed`]）；
-//! * 控制端打开麦克风时才打开设备、开始播放线程，关掉或者会话结束时（丢掉 [`MicLease`]）停止：不一直占着设备；
+//! * 控制端打开麦克风时才打开设备、开始播放线程，关掉或者会话结束时（丢掉 [`MicLease`]）停止；
 //! * 声音包在会话的读任务里交给 [`MicInput`]（不能等），经有界队列交给播放线程：解码 Opus（丢了的包用 Opus 的
 //!   丢包补偿盖过去），抖动缓冲（[`Playout`]）攒够 [`TARGET_MS`] 再开始放，换成设备的格式（[`Format`]）写进去。
 //!   没有声音的时候写静音；网络卡住、积压太多时丢掉旧的，延迟不会越积越多。
@@ -19,7 +21,7 @@ pub(crate) mod unix_recorder;
 pub(crate) use native::cleanup as cleanup_stale;
 
 #[cfg(windows)]
-mod steam;
+mod usb;
 #[cfg(windows)]
 pub(crate) mod wasapi;
 
@@ -33,7 +35,7 @@ use std::time::{Duration, Instant};
 use airhand_link::host::MicSink;
 use airhand_proto::media::{self, AUDIO_FRAME_MS, AUDIO_SAMPLE_RATE, AudioHeader};
 use airhand_proto::session::MicState;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
@@ -50,8 +52,10 @@ const MAX_CONCEAL: u32 = 3;
 const QUEUE: usize = 32;
 /// 打不开设备时隔这么久再试
 const REOPEN: Duration = Duration::from_secs(1);
+/// 设备在准备（在等系统发布录音设备）时隔这么久再看，准备好了马上开始
+const PREPARING_POLL: Duration = Duration::from_millis(200);
 /// 设备里最多先写这么多：够播放线程两次醒来之间用（Windows 的计时器可能要 15.6 ms 才叫醒它）。
-/// 不能把设备的缓冲填满：那会把抖动缓冲里的一下子取光，包稍晚一点就断粮（这台电脑上设备的缓冲是 80 ms）
+/// 不能把设备的缓冲填满：那会把抖动缓冲里的一下子取光，包稍晚一点就断粮，延迟也更大
 const AHEAD_MS: usize = 40;
 
 /// 告诉控制端的状态：状态和给排查问题用的技术信息（英文）
@@ -76,7 +80,7 @@ impl MicSink for MicInput {
 
 /// 现在是哪个会话在用麦克风
 static OWNER: LazyLock<watch::Sender<Option<u64>>> = LazyLock::new(|| watch::Sender::new(None));
-/// 上一个播放线程：新的播放线程等它放开设备再开始（独占模式下设备同时只能打开一次）
+/// 上一个播放线程：新的播放线程等它放开设备再开始（设备同时只给一个播放线程写）
 struct Worker {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -133,7 +137,7 @@ pub(crate) fn shutdown() -> Result<()> {
     #[cfg(target_os = "macos")]
     cleanup_stale()?;
     if matches!(joined, Some(Err(_))) {
-        bail!("microphone thread panicked");
+        anyhow::bail!("microphone thread panicked");
     }
     Ok(())
 }
@@ -151,7 +155,7 @@ pub async fn probe(session_id: u64) -> Status {
     }
     #[cfg(windows)]
     {
-        tokio::task::spawn_blocking(wasapi::probe)
+        tokio::task::spawn_blocking(usb::probe)
             .await
             .unwrap_or_else(|e| (MicState::Failed, Some(e.to_string())))
     }
@@ -166,28 +170,56 @@ pub async fn probe(session_id: u64) -> Status {
 }
 
 /// 控制端打开了麦克风：占用麦克风，开始播放线程。别的会话占着时为 `Err(Busy)`，这个平台不支持时为
-/// `Err(Unsupported)`。打开设备在播放线程里做，结果从 [`MicLease::changed`] 来
-pub fn open(session_id: u64, input: &Arc<MicInput>, initial: Status) -> Result<MicLease, MicState> {
-    let initial = if cfg!(windows) {
-        initial
-    } else {
-        (MicState::Preparing, None)
-    };
-    open_with(session_id, input, initial, |rx, stop, status| {
+/// `Err(Unsupported)`。打开设备在播放线程里做（先是 `Preparing`），结果从 [`MicLease::changed`] 来
+pub fn open(session_id: u64, input: &Arc<MicInput>) -> Result<MicLease, MicState> {
+    let lease = open_with(
+        session_id,
+        input,
+        (MicState::Preparing, None),
+        |rx, stop, status| {
+            #[cfg(windows)]
+            render(rx, stop, status, usb::open);
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            render(rx, stop, status, || native::open().map(Ok));
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            let _ = (rx, stop, status);
+        },
+    )?;
+    // Windows 的虚拟麦克风插上之后留到这个会话结束（见 [`ended`]）
+    #[cfg(windows)]
+    usb::hold(session_id);
+    Ok(lease)
+}
+
+/// 一个会话对虚拟麦克风的占用，和会话一样长。Windows 的虚拟麦克风插上之后留到打开过它的会话都结束：
+/// 丢掉这个（会话结束，任务被中止了也算）时开始等它重连，正常结束的接着由 [`ended`] 马上拔掉（见 [`usb`]）。
+/// 别的平台丢掉 [`MicLease`] 时就已经收起来了
+pub struct MicSession {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    session_id: u64,
+}
+
+impl MicSession {
+    pub fn new(session_id: u64) -> Self {
+        Self { session_id }
+    }
+}
+
+impl Drop for MicSession {
+    fn drop(&mut self) {
         #[cfg(windows)]
-        {
-            let mut setup = steam::DriverSetup::default();
-            render(rx, stop, status, wasapi::open, |notify| {
-                setup.missing(notify)
-            });
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        render(rx, stop, status, native::open, |_| {
-            (MicState::NoDevice, None)
-        });
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = (rx, stop, status);
-    })
+        usb::release(self.session_id);
+    }
+}
+
+/// 会话结束了（它的 [`MicSession`] 已经丢掉），`normal`：正常结束的（控制端断开、本机断开了它）。
+/// Windows：它是最后一个打开过麦克风的会话的话，不等它重连，马上拔掉虚拟麦克风。不阻塞
+#[allow(unused_variables)]
+pub fn ended(session_id: u64, normal: bool) {
+    #[cfg(windows)]
+    if normal {
+        usb::ended(session_id);
+    }
 }
 
 fn open_with(
@@ -292,23 +324,18 @@ impl Drop for MicLease {
 // ───────────────────────────── 播放 ─────────────────────────────
 
 /// 采样的格式
-#[cfg_attr(not(any(windows, test)), allow(dead_code))] // WASAPI also accepts integer sample formats.
+#[cfg_attr(not(test), allow(dead_code))] // Windows writes 16-bit PCM, macOS and Linux float.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sample {
     F32,
     I16,
-    /// 3 字节紧挨着
-    I24,
-    /// 32 位整数（包括 32 位容器里的 24 位：有效位在高位，按 32 位写就对了）
-    I32,
 }
 
 impl Sample {
     fn size(self) -> usize {
         match self {
             Sample::I16 => 2,
-            Sample::I24 => 3,
-            Sample::F32 | Sample::I32 => 4,
+            Sample::F32 => 4,
         }
     }
 }
@@ -319,57 +346,11 @@ pub(crate) struct Format {
     pub sample: Sample,
     pub channels: usize,
     pub rate: u32,
-    /// 一帧多少字节（可能比 声道数 × 采样大小 多出几个填充字节）
+    /// 一帧多少字节（不少于 声道数 × 采样大小，多出来的是填充字节）
     pub block_align: usize,
 }
 
-#[cfg(any(windows, test))]
-const WAVE_FORMAT_PCM: u16 = 1;
-#[cfg(any(windows, test))]
-const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
-
 impl Format {
-    /// 解析 `WAVEFORMATEX` / `WAVEFORMATEXTENSIBLE` 的字节（Windows 设备属性里的设备格式就是这个）
-    #[cfg(any(windows, test))]
-    pub fn parse(b: &[u8]) -> Result<Self> {
-        const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
-        let u16_at = |i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
-        let u32_at = |i: usize| {
-            b.get(i..i + 4)
-                .map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-        };
-        let (Some(tag), Some(channels), Some(rate), Some(block_align), Some(bits)) =
-            (u16_at(0), u16_at(2), u32_at(4), u16_at(12), u16_at(14))
-        else {
-            bail!("the wave format is too short ({} bytes)", b.len());
-        };
-        let tag = match tag {
-            // 扩展格式：真正的格式是 SubFormat（一个 GUID，前 4 个字节就是 WAVE_FORMAT_*）
-            WAVE_FORMAT_EXTENSIBLE => match u32_at(24) {
-                Some(sub) => sub as u16,
-                None => bail!("the extensible wave format is too short"),
-            },
-            t => t,
-        };
-        let sample = match (tag, bits) {
-            (WAVE_FORMAT_IEEE_FLOAT, 32) => Sample::F32,
-            (WAVE_FORMAT_PCM, 16) => Sample::I16,
-            (WAVE_FORMAT_PCM, 24) => Sample::I24,
-            (WAVE_FORMAT_PCM, 32) => Sample::I32,
-            _ => bail!("unsupported wave format (tag {tag:#x}, {bits} bits)"),
-        };
-        let (channels, block_align) = (channels as usize, block_align as usize);
-        if channels == 0 || rate == 0 || block_align < channels * sample.size() {
-            bail!("invalid wave format ({channels} channels, {rate} Hz, block {block_align})");
-        }
-        Ok(Self {
-            sample,
-            channels,
-            rate,
-            block_align,
-        })
-    }
-
     /// 把一帧（`frame.len() == block_align`）写成 `v`（每个声道一样，填充字节为 0）
     fn write(&self, frame: &mut [u8], v: f32) {
         let v = v.clamp(-1.0, 1.0);
@@ -380,10 +361,6 @@ impl Format {
             match self.sample {
                 Sample::F32 => s.copy_from_slice(&v.to_le_bytes()),
                 Sample::I16 => s.copy_from_slice(&((v * 32767.0) as i16).to_le_bytes()),
-                Sample::I24 => s.copy_from_slice(&((v * 8_388_607.0) as i32).to_le_bytes()[..3]),
-                Sample::I32 => {
-                    s.copy_from_slice(&((v as f64 * 2_147_483_647.0) as i32).to_le_bytes())
-                }
             }
         }
     }
@@ -520,8 +497,9 @@ pub(crate) trait Output {
     fn write(&mut self, frames: usize, fill: &mut dyn FnMut(&mut [u8])) -> Result<()>;
 }
 
-/// 打开播放端：`Ok(None)` 是没有虚拟麦克风
-pub(crate) type Opener = fn() -> Result<Option<Box<dyn Output>>>;
+/// 打开播放端：`Ok(Err(status))` 是现在还打不开（缺驱动、设备还在准备……），`status` 告诉控制端为什么；
+/// `Err` 是出错了（`Failed`）。过一会儿都再试
+pub(crate) type Opener = fn() -> Result<Result<Box<dyn Output>, Status>>;
 
 /// 播放线程：收包、打开设备（打不开隔一会儿再试）、往设备里写，直到 `stop` 或者会话放开了麦克风
 pub(crate) fn render(
@@ -529,7 +507,6 @@ pub(crate) fn render(
     stop: &AtomicBool,
     status: &watch::Sender<Status>,
     open: Opener,
-    mut missing: impl FnMut(&dyn Fn(Status)) -> Status,
 ) {
     let set = |s: Status| {
         status.send_if_modified(|now| {
@@ -567,16 +544,21 @@ pub(crate) fn render(
         }
         if out.is_none() && Instant::now() >= retry {
             match open() {
-                Ok(Some(o)) => {
+                Ok(Ok(o)) => {
                     let fmt = o.format();
                     info!(?fmt, "the virtual microphone is open");
                     failures = 0;
                     set((MicState::Ready, None));
                     out = Some((o, Resampler::new(fmt.rate)));
                 }
-                Ok(None) => {
-                    set(missing(&set));
-                    retry = Instant::now() + REOPEN;
+                Ok(Err(s)) => {
+                    let wait = if s.0 == MicState::Preparing {
+                        PREPARING_POLL
+                    } else {
+                        REOPEN
+                    };
+                    set(s);
+                    retry = Instant::now() + wait;
                 }
                 Err(e) => {
                     failures += 1;
@@ -668,46 +650,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn wave_formats() {
-        // Steam Streaming Microphone 录音端在这台电脑上的设备格式：扩展格式，单声道 44.1 kHz 32 位整数
-        let mut ext = vec![0u8; 40];
-        ext[..2].copy_from_slice(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes());
-        ext[2..4].copy_from_slice(&1u16.to_le_bytes());
-        ext[4..8].copy_from_slice(&44_100u32.to_le_bytes());
-        ext[12..14].copy_from_slice(&4u16.to_le_bytes());
-        ext[14..16].copy_from_slice(&32u16.to_le_bytes());
-        ext[16..18].copy_from_slice(&22u16.to_le_bytes());
-        ext[24..28].copy_from_slice(&1u32.to_le_bytes());
-        let f = Format::parse(&ext).unwrap();
-        assert_eq!(
-            f,
-            Format {
-                sample: Sample::I32,
-                channels: 1,
-                rate: 44_100,
-                block_align: 4
-            }
-        );
-        ext[24..28].copy_from_slice(&3u32.to_le_bytes());
-        assert_eq!(Format::parse(&ext).unwrap().sample, Sample::F32);
-        // 普通的 WAVEFORMATEX：立体声 48 kHz 16 位
-        let mut plain = vec![0u8; 18];
-        plain[..2].copy_from_slice(&WAVE_FORMAT_PCM.to_le_bytes());
-        plain[2..4].copy_from_slice(&2u16.to_le_bytes());
-        plain[4..8].copy_from_slice(&48_000u32.to_le_bytes());
-        plain[12..14].copy_from_slice(&4u16.to_le_bytes());
-        plain[14..16].copy_from_slice(&16u16.to_le_bytes());
-        assert_eq!(Format::parse(&plain).unwrap().sample, Sample::I16);
-        assert!(Format::parse(&plain[..10]).is_err());
-        assert!(Format::parse(&ext[..20]).is_err());
-        plain[12..14].copy_from_slice(&2u16.to_le_bytes());
-        assert!(
-            Format::parse(&plain).is_err(),
-            "block too small for 2 × 16 bits"
-        );
-    }
-
-    #[test]
     fn samples_are_written_in_the_device_format() {
         let f = |sample, channels, block_align| Format {
             sample,
@@ -716,15 +658,15 @@ pub(crate) mod tests {
             block_align,
         };
         let mut b = [0xaau8; 8];
-        f(Sample::I32, 1, 4).write(&mut b[..4], 1.0);
-        assert_eq!(b[..4], i32::MAX.to_le_bytes());
+        f(Sample::I16, 1, 2).write(&mut b[..2], 1.0);
+        assert_eq!(b[..2], i16::MAX.to_le_bytes());
         f(Sample::I16, 2, 4).write(&mut b[..4], -1.0);
         assert_eq!(b[..4], [0x01, 0x80, 0x01, 0x80]);
-        f(Sample::I24, 2, 8).write(&mut b, 0.5);
+        f(Sample::I16, 2, 8).write(&mut b, 0.5);
         assert_eq!(
             b,
-            [0xff, 0xff, 0x3f, 0xff, 0xff, 0x3f, 0, 0],
-            "two 24-bit samples and padding"
+            [0xff, 0x3f, 0xff, 0x3f, 0, 0, 0, 0],
+            "two 16-bit samples and padding"
         );
         f(Sample::F32, 2, 8).write(&mut b, 2.0);
         assert_eq!(b[..4], 1.0f32.to_le_bytes(), "clamped");
@@ -796,8 +738,8 @@ pub(crate) mod tests {
         p.push(&[1, 2, 3]);
     }
 
-    /// 假的设备：和真的一样按时间取走数据，记下写进去的（单声道 44.1 kHz 32 位整数，和这台电脑上的
-    /// Steam Streaming Microphone 一样）
+    /// 假的设备：和真的一样按时间取走数据，记下写进去的左声道（立体声 44.1 kHz 16 位：采样率、声道都和
+    /// 收到的声音不一样）
     struct Fake {
         fmt: Format,
         written: Arc<Mutex<Vec<f32>>>,
@@ -824,7 +766,7 @@ pub(crate) mod tests {
                 buf.as_chunks::<4>()
                     .0
                     .iter()
-                    .map(|s| i32::from_le_bytes(*s) as f32 / 2_147_483_648.0),
+                    .map(|s| i16::from_le_bytes([s[0], s[1]]) as f32 / 32_768.0),
             );
             Ok(())
         }
@@ -832,18 +774,22 @@ pub(crate) mod tests {
 
     static FAKE_WRITTEN: LazyLock<Arc<Mutex<Vec<f32>>>> = LazyLock::new(Arc::default);
 
-    fn open_fake() -> Result<Option<Box<dyn Output>>> {
-        Ok(Some(Box::new(Fake {
+    fn fake(written: &Arc<Mutex<Vec<f32>>>) -> Box<dyn Output> {
+        Box::new(Fake {
             fmt: Format {
-                sample: Sample::I32,
-                channels: 1,
+                sample: Sample::I16,
+                channels: 2,
                 rate: 44_100,
                 block_align: 4,
             },
-            written: FAKE_WRITTEN.clone(),
+            written: written.clone(),
             start: Instant::now(),
             done: 0,
-        })))
+        })
+    }
+
+    fn open_fake() -> Result<Result<Box<dyn Output>, Status>> {
+        Ok(Ok(fake(&FAKE_WRITTEN)))
     }
 
     /// 播放线程：包从队列来，解码、换成设备的采样率和格式写进去；写进去的还是 1 kHz（采样率换对了）
@@ -853,7 +799,7 @@ pub(crate) mod tests {
         let stop = AtomicBool::new(false);
         let (status_tx, status) = watch::channel((MicState::Failed, None));
         std::thread::scope(|s| {
-            let t = s.spawn(|| render(rx, &stop, &status_tx, open_fake, |_| unreachable!()));
+            let t = s.spawn(|| render(rx, &stop, &status_tx, open_fake));
             // 和网络上一样每 20 ms 来一包
             let start = Instant::now();
             for (i, p) in tone_packets(40, 1000.0).into_iter().enumerate() {
@@ -882,6 +828,65 @@ pub(crate) mod tests {
             tone > 0.15 && tone > other * 20.0,
             "1 kHz {tone:.3}, others {other:.4}"
         );
+    }
+
+    static PREPARING_OPENS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static PREPARED_WRITTEN: LazyLock<Arc<Mutex<Vec<f32>>>> = LazyLock::new(Arc::default);
+
+    /// 前两次还在准备（等系统发布录音设备），第三次打开
+    fn open_when_prepared() -> Result<Result<Box<dyn Output>, Status>> {
+        Ok(match PREPARING_OPENS.fetch_add(1, Ordering::Relaxed) {
+            0 => Err((
+                MicState::NoDriver,
+                Some("usbip-win2 is not installed".into()),
+            )),
+            1 => Err((MicState::Preparing, None)),
+            _ => Ok(fake(&PREPARED_WRITTEN)),
+        })
+    }
+
+    /// 还打不开的时候告诉控制端为什么，过一会儿再试；在准备的很快再看，准备好了就开始写
+    #[test]
+    fn the_render_loop_waits_until_the_device_is_ready() {
+        let (_tx, rx) = sync_channel(QUEUE);
+        let stop = AtomicBool::new(false);
+        let (status_tx, mut status) = watch::channel((MicState::Preparing, None));
+        status.mark_unchanged();
+        let start = Instant::now();
+        let mut seen = Vec::new();
+        std::thread::scope(|s| {
+            let t = s.spawn(|| render(rx, &stop, &status_tx, open_when_prepared));
+            while seen.last().is_none_or(|x: &Status| x.0 != MicState::Ready) {
+                assert!(start.elapsed() < Duration::from_secs(5), "{seen:?}");
+                if status.has_changed().unwrap() {
+                    seen.push(status.borrow_and_update().clone());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop.store(true, Ordering::Release);
+            t.join().unwrap();
+        });
+        assert_eq!(
+            seen,
+            [
+                (
+                    MicState::NoDriver,
+                    Some("usbip-win2 is not installed".into())
+                ),
+                (MicState::Preparing, None),
+                (MicState::Ready, None),
+            ]
+        );
+        // 缺驱动的隔 REOPEN 再试，在准备的隔 PREPARING_POLL
+        let took = start.elapsed();
+        assert!(took >= REOPEN + PREPARING_POLL, "{took:?}");
+        assert!(
+            took < REOPEN + PREPARING_POLL + Duration::from_millis(500),
+            "{took:?}"
+        );
+        // 没有声音的时候写静音
+        let w = PREPARED_WRITTEN.lock().unwrap();
+        assert!(!w.is_empty() && w.iter().all(|v| *v == 0.0));
     }
 
     /// Real OS objects: force a publisher to exit without Drop, then run startup cleanup,
@@ -921,7 +926,7 @@ pub(crate) mod tests {
         };
         let input = Arc::new(MicInput::default());
         let ready = || async {
-            let mut lease = super::open(7001, &input, (MicState::Ready, None)).unwrap();
+            let mut lease = super::open(7001, &input).unwrap();
             while lease.status().0 == MicState::Preparing {
                 tokio::time::timeout(Duration::from_secs(5), lease.changed())
                     .await
@@ -949,10 +954,7 @@ pub(crate) mod tests {
                 let _live = ready().await;
                 super::shutdown().unwrap();
                 objects(0);
-                assert_eq!(
-                    super::open(7002, &input, (MicState::Ready, None)).err(),
-                    Some(MicState::Unsupported)
-                );
+                assert_eq!(super::open(7002, &input).err(), Some(MicState::Unsupported));
                 super::shutdown().unwrap();
             }
             // Shutdown applies to the entire process. Keep the parent test runner usable.

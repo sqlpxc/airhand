@@ -53,7 +53,7 @@ Windows 上用安装程序安装，可以为所有用户安装，也可以仅为
 - **第一次安装**：管理员账户在安装程序里选择安装方式（默认为所有用户安装）。普通账户运行时安装程序先问一句：选“是”就以管理员身份重新运行（要输入管理员密码），为所有用户安装；选“否”仅为你安装
 - **升级、重新安装**：按原来的方式安装，不再询问。为所有用户安装的那份需要管理员权限，普通账户运行时会先说明，再要求输入管理员密码。升级前托盘开着的话，装好后自动重新打开（远程帮别人升级时，连接随之恢复）
 - **换安装方式**：先卸载，再重新安装
-- **手柄驱动**：安装包里带着 [usbip-win2](https://github.com/vadimgrn/usbip-win2)，这台电脑还没装的话安装时问要不要装（两种安装方式都问），见[手柄](#手柄)
+- **手柄和麦克风的驱动**：安装包里带着 [usbip-win2](https://github.com/vadimgrn/usbip-win2)，这台电脑还没装的话安装时问要不要装（两种安装方式都问），见[手柄](#手柄)和[麦克风](#麦克风)
 
 ### 为所有用户安装
 
@@ -152,7 +152,7 @@ Airhand 要保存的东西都在一个 `config.toml` 里（里面有注释）。
 
 装过[虚拟显示器](#虚拟显示器)驱动的话，卸载程序在确认卸载之前有一页“同时删除虚拟显示器驱动”，默认不勾：不勾就留着停用了的驱动（还有注册表里认得它的记录 `HKLM\SOFTWARE\Airhand\VirtualDisplay` 和它的设置 `%ProgramData%\Airhand\VirtualDisplay`），重新安装 Airhand 时接着用；勾上就一起删掉。
 
-安装时装上的[手柄驱动 usbip-win2](#手柄)是单独的程序，卸载 Airhand 时留着；不用了的话在“设置 → 应用”里卸载 USBip（卸载时所有 USB 设备会断开一下，它建议之后重新启动）。
+安装时装上的[手柄和麦克风的驱动 usbip-win2](#手柄)是单独的程序，卸载 Airhand 时留着；不用了的话在“设置 → 应用”里卸载 USBip（卸载时所有 USB 设备会断开一下，它建议之后重新启动）。
 
 （升级时选择“先卸载旧版本”不算卸载：会保留 `config.toml`，见 [Windows 安装版](#windows-安装版)。）
 
@@ -332,8 +332,8 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 
 把这台电脑的麦克风发给对方：对方电脑上的程序（开会、语音输入、发语音消息）把录音设备选成它的虚拟麦克风，就能听到你说话。默认关闭，每个连接单独打开（工具栏的麦克风按钮 → **把本机麦克风发给对方**），只在正在查看那个连接时发送；第一次打开时浏览器会问能不能用麦克风（桌面版不问）。
 
-- Windows 被控端使用 Steam 自带的 **Steam Streaming Microphone**（Valve 提供、微软签名的虚拟麦克风驱动）。打开转发时，如果设备尚未就绪，Airhand 会从对方电脑的 Steam 安装目录查找并安装驱动。设备就绪后会自动开始转发。对方电脑上缺少 Steam 时，麦克风菜单会提示安装 Steam
-- 在对方电脑的程序里把录音设备选成“麦克风 (Steam Streaming Microphone)”（英文系统是 “Microphone (Steam Streaming Microphone)”），或者在那台电脑的“声音设置 → 输入”里把它设为默认，Windows 的语音输入（Win+H）等用默认麦克风的程序就直接听得到
+- **Windows 被控端**插上一个虚拟的 USB 麦克风 **Airhand Microphone**，Windows 用自带的声卡驱动驱动它，经的是和[手柄](#手柄)同一个 [usbip-win2](https://github.com/vadimgrn/usbip-win2) 驱动（Airhand 的安装包里带着；对方没装时麦克风菜单会提示，装好后不用重启 Airhand）。不用再装别的东西，不要管理员权限，也不改声音设置。第一次打开转发时插上，一秒左右就绪（一台电脑上的第一次约 6 秒，Windows 要先装好它）。关掉转发、切到别的连接时不拔掉，选了它的会议软件不会换成对方电脑自己的麦克风，只是录到静音。断开连接时拔掉（连接断掉了的，30 秒内没连回来再拔）
+- 在对方电脑的程序里把录音设备选成“麦克风 (Airhand Microphone)”（英文系统是 “Microphone (Airhand Microphone)”），或者在那台电脑的“声音设置 → 输入”里把它设为默认，Windows 的语音输入（Win+H）等用默认麦克风的程序就直接听得到。Windows 记得它，下次插上时这些选择都还在
 - 同一时刻只给一个控制端；别的控制端打开时会显示“另一个控制端正在用”，那个关掉之后自动换过来
 - **macOS 14.2+ 和 Linux（PipeWire）**：打开转发后，在对方的会议或录音软件里选择 **Airhand Microphone**。Mac 首次使用时可能要允许该软件录制系统音频。关闭转发或断开连接后设备会移除。Linux 结束 Airhand 进程后由 PipeWire 自动移除；Mac 强制退出后，重新打开 Airhand 或使用菜单里的“卸载 Airhand…”会清理残留。
 - Android 被控端和 Android 控制端目前还不支持麦克风转发。
@@ -355,7 +355,7 @@ rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/airhand"  # 删除当前用户的配�
 
 接在你这边的电脑或手机上的手柄（Xbox、PlayStation、Switch Pro、掌机自带的手柄……）会作为有线的 **Xbox 360 手柄**插到对方电脑上：游戏看到的就是一个真的 USB 手柄（XInput、DirectInput、Windows.Gaming.Input、SDL、Steam、evdev），游戏让它震动时，你手里的手柄跟着震。默认打开，每个连接各有一个开关。
 
-- **Windows 被控端**要装一次 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（免费的开源 USB/IP 驱动，BSD 许可，有微软的签名），**Airhand 的安装包里带着它**：这台电脑还没装、是 x64 的 Windows 10 1903 以上时，安装 Airhand 时会问要不要装（仅为我安装时也问，Windows 会要求管理员权限）。装的时候这台电脑的 USB 设备会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑
+- **Windows 被控端**要装一次 [usbip-win2](https://github.com/vadimgrn/usbip-win2)（免费的开源 USB/IP 驱动，BSD 许可，有微软的签名；[麦克风](#麦克风)也用它），**Airhand 的安装包里带着它**：这台电脑还没装、是 x64 的 Windows 10 1903 以上时，安装 Airhand 时会问要不要装（仅为我安装时也问，Windows 会要求管理员权限）。装的时候这台电脑的 USB 设备会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑
   - 当时没装的话，重新运行 Airhand 的安装程序会再问；也可以从它的 [Releases](https://github.com/vadimgrn/usbip-win2/releases) 下载安装。静默（`/S`）、被动（`/P`，自动更新用的）安装不问也不装，命令行里加上 `/USBIP` 就不问直接装
   - 它是单独的程序（“设置 → 应用”里的 USBip），已经装了的不动它，卸载 Airhand 时也留着。装好之后不需要管理员权限，锁屏界面、系统服务里也能用；Airhand 自己会发现装好了，不用重启
 - **Linux 被控端**：Airhand 以 root 运行时用内核的 `vhci-hcd`，否则用 `uinput`，需要能读写 `/dev/uinput`。装了 Steam 的手柄规则（`steam-devices`）就已经给了坐在电脑前的用户；否则加一条 udev 规则：

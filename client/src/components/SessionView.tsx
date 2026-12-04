@@ -953,14 +953,17 @@ function micProblem(s: RemoteSession): boolean {
 
 function micHint(s: RemoteSession): string {
   if (s.micError !== null) return t(`mic.local.${s.micError}` as const);
-  const device = s.hostPlatform === "windows" ? "Steam Streaming Microphone" : "Airhand Microphone";
+  const device = "Airhand Microphone";
   switch (s.micState) {
+    case "noDriver":
+      return t("mic.noDriver");
+    case "preparing":
+      return t("mic.preparing");
+    // 旧版本的 Windows 被控端（用 Steam Streaming Microphone）才会说的
     case "noDevice":
       return t("mic.noDevice");
     case "steamMissing":
       return t("mic.steamMissing");
-    case "preparing":
-      return s.hostPlatform === "windows" ? t("mic.preparingSteam") : t("mic.preparing");
     case "setupFailed":
       return t("mic.setupFailed", { detail: s.micDetail ?? "—" });
     case "busy":

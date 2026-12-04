@@ -105,7 +105,7 @@ struct Device {
     scratch: Vec<u8>,
 }
 
-pub(super) fn open() -> Result<Option<Box<dyn Output>>> {
+pub(super) fn open() -> Result<Box<dyn Output>> {
     let (uid, tap) = identifiers();
     let mut error = [0; 256];
     let name = if cfg!(test) {
@@ -123,10 +123,10 @@ pub(super) fn open() -> Result<Option<Box<dyn Output>>> {
         )
     };
     let handle = NonNull::new(ptr).ok_or_else(|| anyhow!(message(&error)))?;
-    Ok(Some(Box::new(Device {
+    Ok(Box::new(Device {
         handle,
         scratch: Vec::new(),
-    })))
+    }))
 }
 
 impl Output for Device {

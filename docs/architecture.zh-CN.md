@@ -175,7 +175,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 输入注入 | SendInput（扫描码；相对移动同真实鼠标） | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
 | 光标隐藏（自动模式改用相对移动） | DXGI + `GetCursorInfo`（拖动、缩放窗口时画进画面里的软件光标不算隐藏） | 检测不到（用游戏模式） | XFIXES（全透明光标） | — |
 | 声音采集 | WASAPI 环回 | ScreenCaptureKit（系统混音） | PulseAudio / PipeWire 的输出监视器 | AudioPlaybackCapture（Android 10+） |
-| 控制端的麦克风 | Steam Streaming Microphone（WASAPI，见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
+| 控制端的麦克风 | 经 usbip-win2 插上的 USB 麦克风（见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
 | 剪贴板 | 剪贴板序号检测变化 | NSPasteboard 变化计数 | XFIXES 选择所有者变化通知 | 只能写入（控制端 → 手机） |
 | 剪贴板里的文件（见[剪贴板里的文件](#剪贴板里的文件)） | OLE 虚拟文件（托盘放、托盘读） | 菜单栏接收，本地复制发出 | FUSE + X11 剪贴板 | content URI；手机的文件用分享菜单发 |
 | 控制台界面 | WebView2 | WKWebView | WebKitGTK（WebCodecs 由 GStreamer 解码） | Jetpack Compose（MediaCodec 解码） |
@@ -252,12 +252,12 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 | 环节 | 做法 |
 |---|---|
-| 状态 | 被控端在 `Hello` 之后说它能不能接（`HostMsg::Mic`：不支持 / 没有虚拟麦克风 / 能接 / 别的控制端在用 / 出错了，带技术信息），之后有变化再说。控制台只在能接时显示麦克风按钮 |
+| 状态 | 被控端在 `Hello` 之后说它能不能接（`HostMsg::Mic`：不支持 / 缺驱动 / 在准备 / 能接 / 别的控制端在用 / 出错了，带技术信息），之后有变化再说。控制台只在能接时显示麦克风按钮。用 Steam Streaming Microphone 的旧版本 Windows 被控端还可能说没有设备 / 没有 Steam / 驱动没装好 |
 | 采集 | 只在用户打开、而且正在查看这个会话时：`getUserMedia`，打开浏览器的回声消除、降噪和自动增益（远程的声音从这台电脑的扬声器放出来，不会再被录回去）→ AudioWorklet 混成单声道、换成 48 kHz，每 20 ms 一块直接交给控制台的 Worker（`client/src/lib/mic.ts`、`mic-worklet.ts`） |
 | 编码 | Worker 里 WebCodecs 编 Opus，48 kHz 单声道 32 kbps，每包 20 ms；和被控端的声音包同一个格式（`media.ts` 的 `audioPacket`），以二进制 WebSocket 消息 `2 \| sid \| 声音包` 交给控制端服务（`mic-encoder.ts`） |
 | 传输 | 控制端服务和被控端一样给每个数据报带上之前几包的副本、加密成声音数据报（控制端 → 被控端用自己的密钥），走画面来的那条路（直连或中转）。控制端服务、中转跟不上时丢包 |
 | 播放 | 被控端的读任务解密、去掉副本，直接交给平台（`airhand_link::host::MicSink`）。各桌面平台共用的播放线程解码（连着丢了不超过 3 包时用 Opus 的丢包补偿补上），抖动缓冲 60 ms（卡了一阵之后积压的丢掉，延迟不会越积越多），设备里一直排着 40 ms（`client/src-tauri/src/host/mic/`） |
-| 虚拟麦克风 | Windows：Steam 远程同乐的虚拟声卡 **Steam Streaming Microphone**，按接口名找（不按随系统语言变的显示名）。写进它“扬声器”一边的字节原样从“麦克风”一边出来，不换格式，所以两边的格式必须一样：两边的默认格式一样时用共享模式（系统换格式）；不一样时用独占模式按“麦克风”一边的格式写（测试的这台电脑上扬声器一边是 48 kHz 立体声、麦克风一边是 44.1 kHz 单声道：按扬声器的格式写，1 kHz 的声音会变成 459 Hz）。只在有控制端打开麦克风期间打开，同一时刻只给一个控制端。缺少设备时从本机 Steam 安装麦克风驱动，设备就绪后开始转发 |
+| Windows 虚拟麦克风 | **Airhand Microphone**：[airhand-dock](https://github.com/sqlpxc/airhand-dock) 提供、经 usbip-win2 插上的 USB Audio Class 1.0 麦克风（48 kHz 单声道 16 位），和手柄插在同一个 dock 上（`client/src-tauri/src/host/mic/usb.rs`）。系统用自带的 `usbaudio.sys`：除了 usbip-win2 不用装驱动，不要管理员权限，不用独占模式，不改声音设置。它的队列按时间清空，不管有没有程序在录，排着的就是延迟。控制端第一次打开麦克风时插上；Windows 发布了录音设备（按接口名找，不按随系统语言变的显示名）才算能接：一秒左右，一台电脑第一次插上时约 6 秒（Windows 要装好设备，录音设备会停用一下再回来）。关掉麦克风（或者切到别的连接）时不拔，选了它的程序不会换成别的麦克风：它就是一个静音的麦克风。打开过它的会话都结束了才拔：正常结束的马上拔，断掉的等 30 秒没连回来再拔。USB 序列号固定，Windows 每次都认得它，程序里的选择、默认设备的设置都还在 |
 | Mac / Linux 虚拟麦克风 | Mac 只截取本进程的单声道输出，用 `CATapMuted` 静音扬声器，并将 tap 作为 Airhand Microphone 的输入。Linux 通过 PipeWire 发布客户端持有的 `Audio/Source` 节点。录音回调从有界缓冲区取样，欠载时填静音。 |
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
@@ -271,7 +271,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 状态 | 桌面被控端在 `Hello` 之后说它能不能接手柄（`HostMsg::Gamepad`：不支持 / 缺驱动 / 没有权限 / 能接 / 出错了，带技术信息），之后有变化再说。不说的被控端（手机）不接手柄，控制端也就不发 |
 | 采集 | 控制台：Gamepad API，整个网页一个轮询（每 4 ms），交给正在查看的会话（`client/src/lib/gamepad.ts`）；Android：手柄设备的按键和摇杆事件（`controller/Gamepads.kt`，电视也是）；iOS：GameController（`Controller/Gamepads.swift`）。都换成 XInput 的格式（按钮按位置、扳机 0–255、摇杆 Y 向上为正）。手机上游戏按键里画面上的手柄（手柄的按钮、摇杆，`GameControls.kt` / `GameLayer.swift`）是同一个 `Gamepads` 里的又一个手柄：按着的手柄按钮、推着的摇杆拼成它的状态，第一次按下时分编号，方案里没有了就拔掉 |
 | 传输 | 和键盘鼠标一样是控制通道上的输入（`InputEvent::Gamepad` 是一个手柄完整的状态，`GamepadRemoved` 拔掉它）。只在变了的时候发（摇杆不到量程 1/1024 的抖动不算）；每个队列里同一个手柄、按钮一样的相邻状态只留最后一个，不会越过按钮的变化。过时的输入换成“释放所有按键”，对方把手柄都放回原位。按着不动的手柄不会再发什么，所以控制端服务把不在原位的手柄每 500 ms 再发一次，自己丢掉排着的输入时补的“释放所有按键”里带着每个手柄现在的样子（以及丢掉的“拔掉了”）；过时的 `GamepadRemoved` 被控端照样执行。界面不再把手柄交给一个会话之前，先让它把手柄放回原位 |
-| 虚拟手柄 | [airhand-dock](https://github.com/sqlpxc/airhand-dock)（`client/src-tauri/src/host/gamepad.rs`）：整个进程一个，第一次用时打开；插拔都在一个线程上（插一个要几十毫秒）。Windows：usbip-win2 把本机回环 USB/IP 服务器上的设备插上，系统用自带的 `xusb22` 驱动，安装包带着 usbip-win2 自己的安装程序、安装时问要不要装（`client/src-tauri/windows/usbip/`）；Linux：root 时用 `vhci-hcd`，否则用 `uinput`，airhand-dock 自己当 USB 主机、做 `xpad` 驱动做的事。macOS 不行 |
+| 虚拟手柄 | [airhand-dock](https://github.com/sqlpxc/airhand-dock)（`client/src-tauri/src/host/gamepad.rs`）：整个进程一个，和 Windows 的麦克风共用，第一次用时打开（`host/dock.rs`）；插拔都在一个线程上（插一个要几十毫秒）。Windows：usbip-win2 把本机回环 USB/IP 服务器上的设备插上，系统用自带的 `xusb22` 驱动，安装包带着 usbip-win2 自己的安装程序、安装时问要不要装（`client/src-tauri/windows/usbip/`）；Linux：root 时用 `vhci-hcd`，否则用 `uinput`，airhand-dock 自己当 USB 主机、做 `xpad` 驱动做的事。macOS 不行 |
 | 归属 | 手柄属于控制端（端到端握手里的身份），不属于会话：断线重连接着用。它的最后一个会话正常结束时马上拔掉，断掉的等 30 秒没连回来再拔 |
 | 震动 | airhand-dock 报告游戏设置的马达，被控端发 `HostMsg::Rumble` 给这个控制端最新的会话（每个手柄只留最新值，排在前面）。控制台用 `vibrationActuator`（震着时每 4 秒重放），Android 用手柄设备的振动器，iOS 用手柄两侧的 CoreHaptics；画面上的手柄用手机自己的马达 |
 ## 音画同步（可选，默认关闭）

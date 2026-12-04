@@ -327,9 +327,20 @@ export type Platform = "windows" | "mac" | "linux" | "android" | "ios";
 
 /**
  * 被控端能不能接本机的麦克风（airhand_proto::session::MicState）：unsupported = 那个平台还不支持；
- * noDevice = 打开转发时可安装驱动，steamMissing = 需要先安装 Steam，preparing = 正在准备设备，setupFailed = 驱动未就绪。
+ * noDriver = Windows 缺驱动 usbip-win2，preparing = 正在准备设备。
+ * 用 Steam Streaming Microphone 的旧版本 Windows 被控端还会发：noDevice = 打开转发时可安装驱动，
+ * steamMissing = 需要先安装 Steam，setupFailed = 驱动未就绪。
  */
-export type MicState = "unsupported" | "noDevice" | "ready" | "busy" | "failed" | "steamMissing" | "preparing" | "setupFailed";
+export type MicState =
+  | "unsupported"
+  | "noDevice"
+  | "ready"
+  | "busy"
+  | "failed"
+  | "steamMissing"
+  | "preparing"
+  | "setupFailed"
+  | "noDriver";
 
 /**
  * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方没装虚拟显示器驱动（或不是为所有用户安装的），

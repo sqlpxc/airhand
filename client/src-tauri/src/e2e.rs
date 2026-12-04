@@ -530,7 +530,7 @@ async fn e2e_roundtrip() {
     }
     assert!(rep.hello, "没有收到 Hello");
     assert!(rep.pongs >= 3, "Ping/Pong 不工作");
-    // 同一个版本的两端都懂麦克风：被控端会说它能不能接（Windows 看有没有 Steam Streaming Microphone）
+    // 同一个版本的两端都懂麦克风：被控端会说它能不能接（Windows 看有没有 usbip-win2）
     let mic = rep.mic.expect("被控端没有说麦克风的状态");
     assert_eq!(mic, crate::host::mic::probe(0).await.0);
     // 手柄也是：被控端会说它能不能接（Windows 看有没有 usbip-win2，Linux 看 vhci-hcd / uinput）
@@ -738,7 +738,7 @@ async fn e2e_multi_display() {
 /// 控制端的麦克风，从协议级的控制端一直到系统录音设备。每 20 ms 发一包 1 kHz 的声音，
 /// 故意丢一部分数据报，再通过独立的录音客户端检查频率和连续性。先启动中转服务器。
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires a relay and the system audio server; on Windows may install the Steam driver"]
+#[ignore = "requires a relay and the system audio server; on Windows plugs a USB microphone through usbip-win2"]
 async fn e2e_mic() {
     use crate::host::mic::tests::goertzel;
     #[cfg(not(windows))]
@@ -787,24 +787,19 @@ async fn e2e_mic() {
             continue;
         };
         println!("麦克风: {state:?} {detail:?}");
-        if state == MicState::SteamMissing && !enabled {
-            println!("这台电脑上没有 Steam，跳过声音的检查");
+        if state == MicState::NoDriver && !enabled {
+            println!("这台电脑上没有 usbip-win2，跳过声音的检查");
             return;
         }
         assert!(
-            matches!(
-                state,
-                MicState::Ready | MicState::NoDevice | MicState::Preparing
-            ),
+            matches!(state, MicState::Ready | MicState::Preparing),
             "{state:?}: {detail:?}"
         );
         if !enabled {
             ctl.send(&ControllerMsg::Mic { enabled: true }).await;
             enabled = true;
-            // Unix publishes its device on demand. Wait for the live lease's Ready.
-            if !cfg!(windows) {
-                continue;
-            }
+            // 打开之后才插上 / 发布设备：等它说 ready
+            continue;
         }
         if state == MicState::Ready {
             break;

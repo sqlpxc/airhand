@@ -75,6 +75,6 @@ main().catch((e) => {
   }
   console.warn(
     `warning: usbip-win2 couldn't be downloaded (${e.message ?? e}).\n` +
-      "The Windows installer is built without it and won't offer to install the gamepad driver.",
+      "The Windows installer is built without it and won't offer to install the gamepad and microphone driver.",
   );
 });

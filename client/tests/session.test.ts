@@ -704,10 +704,13 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   // 对方还没说（版本旧的对方不会说）：开关打开也不发
   s.setMicEnabled(true);
   assert.deepEqual(mics(), []);
-  // 对方最初没有 Steam，后来装上了：准备驱动期间不采集，也不重复发送打开请求
+  // 对方最初没有驱动，后来装上了：准备设备期间不采集，也不重复发送打开请求
+  s.onEvent({ type: "mic", state: "noDriver", detail: "usbip-win2 is not installed" });
+  assert.equal(s.micDetail, "usbip-win2 is not installed");
+  s.onEvent({ type: "mic", state: "preparing", detail: null });
+  // 旧版本的 Windows 被控端（Steam Streaming Microphone）也一样
   s.onEvent({ type: "mic", state: "steamMissing", detail: null });
   s.onEvent({ type: "mic", state: "noDevice", detail: null });
-  s.onEvent({ type: "mic", state: "preparing", detail: null });
   s.onEvent({ type: "mic", state: "setupFailed", detail: "restart required" });
   assert.equal(s.micDetail, "restart required");
   assert.deepEqual(mics(), [true]);

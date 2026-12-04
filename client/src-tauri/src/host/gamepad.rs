@@ -244,10 +244,9 @@ mod imp {
         }
     }
 
-    /// 插拔线程：整个进程一个，插拔都在这里一个一个做。airhand-dock 的 [`Dock`] 也在这里，第一次插手柄时打开
-    /// （Windows 上会顺便拔掉之前崩溃的进程留下的），之后一直留着
+    /// 插拔线程：整个进程一个，插拔都在这里一个一个做。手柄插在整个进程共用的 airhand-dock 的 [`Dock`] 上
+    /// （见 [`crate::host::dock`]：第一次插手柄时打开，之后一直留着）
     fn worker(rx: mpsc::Receiver<Job>) {
-        let mut dock: Option<Dock> = None;
         for job in rx {
             match job {
                 Job::Plug {
@@ -256,14 +255,7 @@ mod imp {
                     generation,
                     device,
                 } => {
-                    let result = match &dock {
-                        Some(d) => Ok(d.clone()),
-                        None => Dock::new().inspect(|d| {
-                            info!(backend = %d.backend(), "opened the gamepad dock");
-                            dock = Some(d.clone());
-                        }),
-                    }
-                    .and_then(|d| d.plug(&device));
+                    let result = crate::host::dock::get().and_then(|d| d.plug(&device));
                     let mut owners = owners();
                     let pad = owners
                         .get_mut(&controller)

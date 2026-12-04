@@ -329,10 +329,11 @@ export default {
   "mic.ready": "打开后，在对方电脑的程序里选 {device} 作为录音设备。只在查看这个连接时发送",
   "mic.live": "正在发送，请在对方的程序里选择 {device} 录音",
   "mic.macPermission": "Mac 可能会要求允许使用这个设备的程序录制系统音频。",
+  "mic.noDriver": "对方电脑要先装驱动 usbip-win2（和手柄用的是同一个）：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",
+  "mic.preparing": "正在对方电脑上创建 Airhand Microphone，就绪后会自动开始转发",
+  // 旧版本的 Windows 被控端（用 Steam Streaming Microphone）
   "mic.noDevice": "打开转发后，Airhand 会在对方电脑上安装 Steam 自带的虚拟麦克风驱动",
   "mic.steamMissing": "请先在对方电脑上安装 Steam，Airhand 会用它自带的驱动转发麦克风",
-  "mic.preparing": "正在对方电脑上创建 Airhand Microphone",
-  "mic.preparingSteam": "正在对方电脑上准备 Steam 虚拟麦克风，就绪后会自动开始转发",
   "mic.setupFailed": "对方电脑上的 Steam 虚拟麦克风未就绪（{detail}）。处理后可重新打开转发来重试",
   "mic.busy": "另一个控制端正在用对方的麦克风，它关掉之后自动换成你",
   "mic.failed": "对方电脑打不开 {device}，正在重试（{detail}）",

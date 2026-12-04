@@ -1,6 +1,6 @@
-# 手柄驱动（usbip-win2）
+# 手柄和麦克风的驱动（usbip-win2）
 
-控制端的手柄插到 Windows 被控端上要用到 usbip-win2 的驱动（见 `src/host/gamepad.rs` 和
+控制端的手柄、麦克风插到 Windows 被控端上要用到 usbip-win2 的驱动（见 `src/host/gamepad.rs`、`src/host/mic/usb.rs` 和
 [airhand-dock](https://github.com/sqlpxc/airhand-dock)）。Windows 安装包带着它的安装程序，安装时问用户要不要装
 （见 `windows/hooks.nsh`），用户不用自己去下载。
 
