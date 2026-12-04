@@ -49,7 +49,7 @@ enum BackgroundTask {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// 远程画面可以锁定方向（跟着对方画面横 / 竖）
+    /// 远程画面可以按 iPhone 设置锁定方向
     static var orientationLock: UIInterfaceOrientationMask = .all
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {

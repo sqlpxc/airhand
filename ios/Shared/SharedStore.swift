@@ -71,6 +71,8 @@ struct AppSettings: Codable, Equatable {
     var codec: String = ""
     /// auto / trackpad / touch
     var touchMode: String = "auto"
+    /// portrait / landscape：iPhone 进入远控会话时的方向
+    var sessionOrientation: String = "landscape"
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -99,6 +101,8 @@ struct AppSettings: Codable, Equatable {
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
+        sessionOrientation = (try? c.decode(String.self, forKey: .sessionOrientation))
+            .flatMap { ["portrait", "landscape"].contains($0) ? $0 : nil } ?? d.sessionOrientation
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys
