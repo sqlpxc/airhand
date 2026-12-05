@@ -2,6 +2,8 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "resources": {
+      "../windows-hid/publish/airhand-hid.exe": "hid/airhand-hid.exe",
+      "../windows-hid/publish/licenses/": "hid/licenses/",
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",

@@ -2,6 +2,10 @@ target/
 node_modules/
 client/dist/
 client/src-tauri/gen/
+client/windows-hid/bin/
+client/windows-hid/obj/
+client/windows-hid/publish/
+client/windows-hid/vendor/
 *.log
 web/.env
 .DS_Store

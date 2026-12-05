@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>airhand-hid</AssemblyName>
+    <PlatformTarget>x64</PlatformTarget>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="HIDMaestro.Core"><HintPath>vendor/HIDMaestro.Core.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Windows.SDK.NET"><HintPath>vendor/Microsoft.Windows.SDK.NET.dll</HintPath></Reference>
+    <Reference Include="WinRT.Runtime"><HintPath>vendor/WinRT.Runtime.dll</HintPath></Reference>
+    <Content Include="licenses/**/*" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <!-- Copy the notices from the actual runtime pack selected by this SDK,
+       rather than freezing notices for a different .NET servicing release. -->
+  <Target Name="PublishRuntimeNotices" AfterTargets="Publish" Condition="'$(SelfContained)' == 'true'">
+    <ItemGroup>
+      <_RuntimeNotices Include="%(ResolvedRuntimePack.PackageDirectory)/LICENSE.TXT;%(ResolvedRuntimePack.PackageDirectory)/THIRD-PARTY-NOTICES.TXT"
+                       Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+    </ItemGroup>
+    <Error Condition="'@(_RuntimeNotices)' == ''" Text="Could not locate the .NET runtime license notices." />
+    <Copy SourceFiles="@(_RuntimeNotices)" DestinationFiles="@(_RuntimeNotices->'$(PublishDir)licenses/dotnet-%(Filename)%(Extension)')" />
+  </Target>
+</Project>

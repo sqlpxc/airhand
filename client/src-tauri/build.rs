@@ -3,6 +3,26 @@ fn main() {
     // 延迟加载后程序仍能启动，并自动回退到软件编码。
     let target = std::env::var("TARGET").unwrap_or_default();
     if target.contains("windows-msvc") {
+        for path in [
+            "../windows-hid/Program.cs",
+            "../windows-hid/Airhand.Hid.csproj",
+            "../windows-hid/build.ps1",
+            "../windows-hid/sdk.json",
+            "../windows-hid/licenses",
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        let status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "../windows-hid/build.ps1",
+            ])
+            .status()
+            .expect("build HID mouse runtime (.NET 10 SDK required)");
+        assert!(status.success(), "building the HID mouse runtime failed");
         println!("cargo:rustc-link-arg=/DELAYLOAD:mfplat.dll");
         // 链接参数对这个包的所有目标生效：没有用到 Media Foundation 的（airhand.exe 的单元测试程序）链接器会报
         // LNK4199（没有来自 mfplat.dll 的导入，忽略 /DELAYLOAD）。本来就是无事可做，不算问题

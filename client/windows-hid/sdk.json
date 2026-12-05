@@ -1,0 +1,13 @@
+{
+  "source": "https://github.com/hifihedgehog/HIDMaestro/releases/tag/v2.4.2",
+  "version": "2.4.2",
+  "commit": "17f87c8c9124943d4c3ca96e86848c240f4d2036",
+  "archive_sha256": "3ad70c8e93a8984eb340faab3cbc72549432971cb8677b9c5eae5faa51a15f36",
+  "files": {
+    "HIDMaestro.Core.dll": "ad4ca788f37a29cc4ef23e4d43e71f7352712cf7593afeee69580c2ead6072b0",
+    "HIDMaestro.LICENSE.txt": "fba8db4fff568ac6a91e4c3100d1be32d83dae713d924eecb291182ffc11d885",
+    "Microsoft.Windows.SDK.NET.dll": "c633ab241cd09846c2aa409f0bee2026962610404a7bf132c75cbd66b0e5a9f4",
+    "THIRD-PARTY-NOTICES.txt": "0ce2271bc7c0d3da7d174eccd1612f2fbde5b9d467a639d29b0d3795d1b777ed",
+    "WinRT.Runtime.dll": "bcf3a14e8712a90837fc5c0d8c8a24696af2bd7f74e9767597ec81ededfb23db"
+  }
+}
