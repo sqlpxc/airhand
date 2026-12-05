@@ -6,6 +6,8 @@
 #[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(windows)]
+mod hid;
+#[cfg(windows)]
 mod keymap;
 #[cfg(target_os = "macos")]
 mod mackeys;
@@ -17,7 +19,9 @@ mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
-use airhand_proto::session::{DisplayInfo, InputEvent};
+use airhand_proto::session::{DisplayInfo, HidMouseState, InputEvent};
+
+pub type HidStatus = (HidMouseState, Option<String>);
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{INJECTED, modifier_mask};
@@ -26,6 +30,8 @@ pub use thread::InjectorThread;
 pub(crate) use windows::INJECTED;
 
 pub struct Injector {
+    #[cfg(windows)]
+    hid: hid::HidMouse,
     #[cfg(windows)]
     inner: windows::WinInjector,
     #[cfg(target_os = "linux")]
@@ -38,6 +44,8 @@ impl Injector {
     pub fn new() -> Self {
         Self {
             #[cfg(windows)]
+            hid: hid::HidMouse::new(),
+            #[cfg(windows)]
             inner: windows::WinInjector::default(),
             #[cfg(target_os = "linux")]
             inner: x11::X11Injector::default(),
@@ -49,11 +57,42 @@ impl Injector {
     /// 处理一批输入事件。`display` 为当前画面对应的显示器（用于坐标换算）。
     #[allow(unused_variables)]
     pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        #[cfg(windows)]
+        for event in events {
+            if matches!(event, InputEvent::ReleaseAll) {
+                self.hid.release();
+            }
+            if !self.hid.handle(event, display) {
+                self.inner.handle(std::slice::from_ref(event), display);
+                if self.hid.status.0 == HidMouseState::On {
+                    self.inner.barrier();
+                }
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.inner.handle(events, display);
     }
 
+    pub fn hid_status(&self) -> HidStatus {
+        #[cfg(windows)]
+        return self.hid.status.clone();
+        #[cfg(not(windows))]
+        (HidMouseState::Unsupported, None)
+    }
+
+    #[allow(unused_variables)]
+    pub fn set_hid(&mut self, enabled: bool, install: bool) {
+        self.release_all();
+        #[cfg(windows)]
+        {
+            self.inner.barrier();
+            self.hid.set(enabled, install);
+        }
+    }
+
     pub fn release_all(&mut self) {
+        #[cfg(windows)]
+        self.hid.release();
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         self.inner.release_all();
     }

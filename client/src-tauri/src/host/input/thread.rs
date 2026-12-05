@@ -16,10 +16,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use airhand_proto::session::{DisplayInfo, InputEvent};
+use airhand_proto::session::{DisplayInfo, HidMouseState, InputEvent};
+use tokio::sync::watch;
 use tracing::warn;
 
-use super::Injector;
+use super::{HidStatus, Injector};
 
 /// 排着还没注入完的输入最多占这么多字节（见 [`cost`]）。平时线程跟得上，排着的不到一批；
 /// 只有文字输得慢的时候才会排起来
@@ -33,6 +34,10 @@ const TEXT_PIECE: usize = 512;
 pub(super) trait Inject {
     fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo);
     fn release_all(&mut self);
+    fn set_hid(&mut self, _enabled: bool, _install: bool) {}
+    fn hid_status(&self) -> HidStatus {
+        (HidMouseState::Unsupported, None)
+    }
 }
 
 impl Inject for Injector {
@@ -42,6 +47,12 @@ impl Inject for Injector {
 
     fn release_all(&mut self) {
         Injector::release_all(self);
+    }
+    fn set_hid(&mut self, enabled: bool, install: bool) {
+        Injector::set_hid(self, enabled, install);
+    }
+    fn hid_status(&self) -> HidStatus {
+        Injector::hid_status(self)
     }
 }
 
@@ -54,6 +65,10 @@ enum Job {
         cost: usize,
     },
     ReleaseAll,
+    Hid {
+        enabled: bool,
+        install: bool,
+    },
 }
 
 /// 会话和注入线程都看得到的
@@ -62,10 +77,12 @@ struct Shared {
     queued: AtomicUsize,
     /// 会话结束了：排着的不再注入
     closed: AtomicBool,
+    hid: watch::Sender<HidStatus>,
 }
 
 /// 一个会话的注入线程（见模块说明）。丢掉时松开所有按键
 pub struct InjectorThread {
+    pub hid: watch::Receiver<HidStatus>,
     /// 线程起不来、或者意外结束了时为 `None`：之后的输入不再执行
     tx: Option<mpsc::Sender<Job>>,
     shared: Arc<Shared>,
@@ -81,9 +98,11 @@ impl InjectorThread {
     /// `make` 在注入线程上调用：注入器不用能在线程之间传
     fn spawn<I: Inject>(make: impl FnOnce() -> I + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (hid_tx, hid) = watch::channel((HidMouseState::Unsupported, None));
         let shared = Arc::new(Shared {
             queued: AtomicUsize::new(0),
             closed: AtomicBool::new(false),
+            hid: hid_tx,
         });
         let sh = shared.clone();
         let spawned = std::thread::Builder::new()
@@ -93,6 +112,7 @@ impl InjectorThread {
             warn!("can't start the input thread, this controller's input will be ignored: {e}");
         }
         Self {
+            hid,
             tx: spawned.is_ok().then_some(tx),
             shared,
             dropping: false,
@@ -135,6 +155,10 @@ impl InjectorThread {
         self.send(Job::ReleaseAll);
     }
 
+    pub fn set_hid(&mut self, enabled: bool, install: bool) {
+        self.send(Job::Hid { enabled, install });
+    }
+
     /// 马上取消尚未注入的事件，并唤醒空闲线程。停止编码器之前就应调用。
     pub fn cancel(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
@@ -175,6 +199,7 @@ fn cost(events: &[InputEvent]) -> usize {
 
 /// 注入线程：按顺序注入，直到会话结束
 fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
+    shared.hid.send_replace(injector.hid_status());
     while let Ok(job) = jobs.recv() {
         if shared.closed.load(Ordering::Acquire) {
             break;
@@ -189,7 +214,27 @@ fn run<I: Inject>(mut injector: I, jobs: mpsc::Receiver<Job>, shared: &Shared) {
                 shared.queued.fetch_sub(cost, Ordering::AcqRel);
             }
             Job::ReleaseAll => injector.release_all(),
+            Job::Hid { enabled, install } => {
+                shared.hid.send_replace((
+                    if install && enabled {
+                        HidMouseState::Installing
+                    } else {
+                        HidMouseState::Starting
+                    },
+                    None,
+                ));
+                injector.set_hid(enabled, install);
+            }
         }
+        let status = injector.hid_status();
+        shared.hid.send_if_modified(|old| {
+            if *old == status {
+                false
+            } else {
+                *old = status;
+                true
+            }
+        });
     }
     injector.release_all();
 }
@@ -250,12 +295,14 @@ mod tests {
     enum Call {
         Input(Vec<InputEvent>),
         ReleaseAll,
+        Hid(bool, bool),
     }
 
     /// 假的注入器：每注入一批先记下来，再等一个许可才算注入完（像 X11 上输入文字那样慢）
     struct Slow {
         calls: mpsc::Sender<Call>,
         permits: mpsc::Receiver<()>,
+        hid: bool,
     }
 
     impl Inject for Slow {
@@ -266,6 +313,20 @@ mod tests {
 
         fn release_all(&mut self) {
             let _ = self.calls.send(Call::ReleaseAll);
+        }
+        fn set_hid(&mut self, enabled: bool, install: bool) {
+            self.hid = enabled;
+            let _ = self.calls.send(Call::Hid(enabled, install));
+        }
+        fn hid_status(&self) -> HidStatus {
+            (
+                if self.hid {
+                    HidMouseState::On
+                } else {
+                    HidMouseState::Off
+                },
+                None,
+            )
         }
     }
 
@@ -310,6 +371,7 @@ mod tests {
         let thread = InjectorThread::spawn(move || Slow {
             calls: calls_tx,
             permits: permits_rx,
+            hid: false,
         });
         (thread, Probe { calls, permits })
     }
@@ -356,6 +418,29 @@ mod tests {
         assert_eq!(display_for(&mv(0), &displays).name, "test");
         assert_eq!(display_for(&mv(3), &displays).name, "test");
         assert_eq!(display_for(&key("KeyA", true), &displays).name, "test");
+    }
+
+    #[test]
+    fn backend_switch_is_ordered_with_input_and_reports_the_result() {
+        let (mut thread, probe) = start();
+        thread.handle(vec![key("ControlLeft", true)], &[display()]);
+        assert_eq!(probe.next(), Call::Input(vec![key("ControlLeft", true)]));
+        thread.set_hid(true, false);
+        thread.handle(vec![key("ControlLeft", false)], &[display()]);
+        assert!(probe.idle(), "switching never waits in the session task");
+        probe.permit(1);
+        assert_eq!(probe.next(), Call::Hid(true, false));
+        assert_eq!(probe.next(), Call::Input(vec![key("ControlLeft", false)]));
+        assert_eq!(thread.hid.borrow().0, HidMouseState::On);
+        thread.set_hid(false, false);
+        probe.permit(1);
+        assert_eq!(probe.next(), Call::Hid(false, false));
+        thread.release_all();
+        assert_eq!(probe.next(), Call::ReleaseAll);
+        assert_eq!(thread.hid.borrow().0, HidMouseState::Off);
+        drop(thread);
+        assert_eq!(probe.next(), Call::ReleaseAll);
+        assert!(probe.ended());
     }
 
     /// 会话把输入交出去就返回，注入器还卡在前一批上也一样；注入的顺序就是交来的顺序

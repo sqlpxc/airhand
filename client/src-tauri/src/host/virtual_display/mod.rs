@@ -106,6 +106,9 @@ struct Hub {
 
 #[derive(Default)]
 struct Wanted {
+    /// HID 输入不带 SendInput 标记，不能与防窥的本机输入拦截同时使用。
+    #[cfg(windows)]
+    hid_users: usize,
     /// 有哪些会话
     sessions: HashSet<u64>,
     /// 打开了防窥的会话
@@ -262,6 +265,14 @@ impl Lease {
         if !w.privacy_possible() || !allowed() || !w.sessions.contains(&self.session_id) {
             return;
         }
+        #[cfg(windows)]
+        if on && w.hid_users != 0 {
+            w.failed = Some(
+                "Switch off HID mouse Beta on all controllers before enabling privacy mode.".into(),
+            );
+            publish(&w);
+            return;
+        }
         w.failed = None;
         w.linger = None;
         if on {
@@ -296,6 +307,30 @@ impl Lease {
     /// 能补一块虚拟显示器（会话开始时没有显示器的话值得等它，见 [`APPEAR_WAIT`]）
     pub fn can_fill_in(&self) -> bool {
         HUB.wants.lock().unwrap().usable
+    }
+}
+
+/// 同一把锁保护两种功能的开启，包括多个控制端同时请求的情况。
+#[cfg(windows)]
+pub(crate) struct HidLease;
+
+#[cfg(windows)]
+impl HidLease {
+    pub fn acquire() -> anyhow::Result<Self> {
+        let mut w = HUB.wants.lock().unwrap();
+        anyhow::ensure!(
+            !w.on && !w.privacy(Instant::now()),
+            "Switch off privacy mode before enabling HID mouse Beta."
+        );
+        w.hid_users += 1;
+        Ok(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for HidLease {
+    fn drop(&mut self) {
+        HUB.wants.lock().unwrap().hid_users -= 1;
     }
 }
 

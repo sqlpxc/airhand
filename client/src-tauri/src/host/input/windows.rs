@@ -206,21 +206,33 @@ impl WinInjector {
         if self.batch.is_empty() {
             return;
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        let _ = INJECTOR.send((std::mem::take(&mut self.batch), None));
+    }
+
+    /// 跨 SendInput / HID 的切换保持先后顺序：已排队的按键、释放先注入完。
+    pub fn barrier(&self) {
+        let (tx, rx) = mpsc::sync_channel(0);
+        if INJECTOR.send((Vec::new(), Some(tx))).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
+        }
     }
 }
 
 /// 注入线程（第一次使用时启动，随进程退出）
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
+type Batch = (Vec<INPUT>, Option<mpsc::SyncSender<()>>);
+static INJECTOR: LazyLock<mpsc::Sender<Batch>> = LazyLock::new(|| {
+    let (tx, rx) = mpsc::channel::<Batch>();
     std::thread::Builder::new()
         .name("airhand-input".into())
         .spawn(move || {
-            while let Ok(batch) = rx.recv() {
+            while let Ok((batch, done)) = rx.recv() {
                 crate::host::desktop::follow();
                 crate::host::dpi_aware(|| unsafe {
                     SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
                 });
+                if let Some(done) = done {
+                    let _ = done.send(());
+                }
             }
         })
         .expect("spawn input thread");

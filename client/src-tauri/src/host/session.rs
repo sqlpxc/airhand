@@ -301,6 +301,7 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    HidMouse,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -534,16 +535,17 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
@@ -607,6 +609,8 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        let (state, detail) = self.injector.hid.borrow_and_update().clone();
+        self.out.send(&HostMsg::HidMouse { state, detail })?;
         Ok(())
     }
 
@@ -675,7 +679,7 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
-            Request::HidMouse { .. } => {}
+            Request::HidMouse { enabled, install } => self.injector.set_hid(enabled, install),
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -703,6 +707,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.injector.hid.changed() => Tick::HidMouse,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -774,6 +779,10 @@ impl Platform for Desktop {
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
+            Tick::HidMouse => {
+                let (state, detail) = self.injector.hid.borrow_and_update().clone();
+                self.out.send(&HostMsg::HidMouse { state, detail })?;
+            }
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)
