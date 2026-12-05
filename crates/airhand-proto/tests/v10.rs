@@ -209,6 +209,41 @@ fn session_messages_layout() {
         "820e82056178",
     );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
+    golden(
+        HostMsg::HidMouse {
+            state: HidMouseState::On,
+            detail: None,
+        },
+        "820f8105",
+    );
+    golden(
+        HostMsg::HidMouse {
+            state: HidMouseState::Failed,
+            detail: Some("x".into()),
+        },
+        "820f82066178",
+    );
+    golden(
+        ControllerMsg::HidMouse {
+            enabled: true,
+            install: false,
+        },
+        "820e82f5f4",
+    );
+    golden(
+        ControllerMsg::HidMouse {
+            enabled: true,
+            install: true,
+        },
+        "820e82f5f5",
+    );
+    golden(
+        ControllerMsg::HidMouse {
+            enabled: false,
+            install: false,
+        },
+        "820e82f4f4",
+    );
 }
 
 #[test]

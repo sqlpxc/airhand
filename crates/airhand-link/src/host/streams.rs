@@ -263,6 +263,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
+        ControllerMsg::HidMouse { enabled, install } => Request::HidMouse { enabled, install },
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
     })
@@ -781,6 +782,26 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Privacy { on: false }),
             Some(Request::Privacy(false))
+        );
+        assert_eq!(
+            request(ControllerMsg::HidMouse {
+                enabled: true,
+                install: false
+            }),
+            Some(Request::HidMouse {
+                enabled: true,
+                install: false
+            })
+        );
+        assert_eq!(
+            request(ControllerMsg::HidMouse {
+                enabled: true,
+                install: true
+            }),
+            Some(Request::HidMouse {
+                enabled: true,
+                install: true
+            })
         );
         let wild = QualitySettings {
             fps: 0,

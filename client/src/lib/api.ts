@@ -321,6 +321,8 @@ export type MicState = "unsupported" | "noDevice" | "ready" | "busy" | "failed" 
  * failed = 刚才没能打开（已恢复原样）。
  */
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+/** 可选的被控端鼠标后端，与 MouseMode 独立；failed 时关闭开关恢复传统输入。 */
+export type HidMouseState = "unsupported" | "off" | "missing" | "starting" | "installing" | "on" | "failed" | "adminRequired";
 
 /** 系统操作（手机的导航键等），与 airhand_proto::session::SystemAction 对应 */
 export type SystemAction =
@@ -380,6 +382,7 @@ export type SessionEvent =
   | { type: "mic"; state: MicState; detail: string | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  | { type: "hidMouse"; state: HidMouseState; detail: string | null }
   /** 被控端复制了文件（只有网页版会收到；桌面版直接放进本机剪贴板）：要内容时用 remoteList / remoteRead 取 */
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
@@ -421,6 +424,7 @@ export type Command =
   | { cmd: "mic"; sid: number; enabled: boolean }
   /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
   | { cmd: "privacy"; sid: number; on: boolean }
+  | { cmd: "hidMouse"; sid: number; enabled: boolean; install?: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */

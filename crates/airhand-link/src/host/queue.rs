@@ -76,6 +76,7 @@ impl Place {
             // 麦克风、防窥模式的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::HidMouse { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }

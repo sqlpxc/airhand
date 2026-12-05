@@ -17,8 +17,8 @@ use crate::secure::Sealer;
 use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, HostMsg,
-    MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
+    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, HidMouseState,
+    HostMsg, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
 };
 use airhand_proto::{MAX_STREAMS, datagram};
 use anyhow::Result;
@@ -302,6 +302,10 @@ pub enum SessionEvent {
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
     Privacy {
         state: PrivacyState,
+        detail: Option<String>,
+    },
+    HidMouse {
+        state: HidMouseState,
         detail: Option<String>,
     },
     /// `retry=false` 表示对方主动断开，不应自动重连
@@ -798,6 +802,14 @@ pub(super) async fn run(
                         PrivacyState::Unavailable
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
+                }
+                HostMsg::HidMouse { state, detail } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        HidMouseState::Unsupported
+                    };
+                    let _ = out.event(SessionEvent::HidMouse { state, detail });
                 }
             }
         }

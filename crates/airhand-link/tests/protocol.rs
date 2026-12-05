@@ -16,6 +16,42 @@ use airhand_proto::session::{
 };
 use serde_json::{Value, json};
 
+#[test]
+fn hid_installation_is_explicit_and_status_json_is_camel_case() {
+    use airhand_link::controller::SessionEvent;
+    use airhand_proto::session::HidMouseState;
+    let command: Command =
+        serde_json::from_value(json!({"cmd":"hidMouse", "sid":7, "enabled":true})).unwrap();
+    assert_eq!(command.sid(), 7);
+    assert!(matches!(
+        command,
+        Command::HidMouse {
+            enabled: true,
+            install: false,
+            ..
+        }
+    ));
+    let command: Command =
+        serde_json::from_value(json!({"cmd":"hidMouse", "sid":7, "enabled":true, "install":true}))
+            .unwrap();
+    assert!(matches!(
+        command,
+        Command::HidMouse {
+            enabled: true,
+            install: true,
+            ..
+        }
+    ));
+    assert_eq!(
+        serde_json::to_value(SessionEvent::HidMouse {
+            state: HidMouseState::Installing,
+            detail: None
+        })
+        .unwrap(),
+        json!({"type":"hidMouse", "state":"installing", "detail":null})
+    );
+}
+
 fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -128,6 +164,14 @@ fn commands() -> Vec<(Value, Command)> {
         (
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "hidMouse", "sid": 3, "enabled": true, "install": false }),
+            Command::HidMouse {
+                sid: 3,
+                enabled: true,
+                install: false,
+            },
         ),
         (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),

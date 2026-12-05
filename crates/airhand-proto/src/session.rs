@@ -229,6 +229,28 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// 可选的 HID 鼠标后端，独立于控制端的自动 / 桌面 / 游戏模式。
+    #[n(15)]
+    HidMouse {
+        #[n(0)]
+        state: HidMouseState,
+        #[n(1)]
+        detail: Option<String>,
+    },
+}
+
+open_enum! {
+    pub enum HidMouseState {
+        Unsupported = 0 => "unsupported",
+        Off = 1 => "off",
+        Missing = 2 => "missing",
+        Starting = 3 => "starting",
+        Installing = 4 => "installing",
+        On = 5 => "on",
+        /// 输入已停止，关闭开关才恢复传统鼠标，避免出错时悄悄降级。
+        Failed = 6 => "failed",
+        AdminRequired = 7 => "adminRequired",
+    }
 }
 
 open_enum! {
@@ -304,7 +326,8 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::HidMouse { .. } => SessionLane::Control,
         }
     }
 }
@@ -679,6 +702,14 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 只有 install=true 才允许安装驱动、添加证书信任；普通开启只检测。
+    #[n(14)]
+    HidMouse {
+        #[n(0)]
+        enabled: bool,
+        #[n(1)]
+        install: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -695,7 +726,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::HidMouse { .. } => SessionLane::Control,
         }
     }
 }
@@ -1192,6 +1224,34 @@ mod tests {
         assert_eq!(on.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::Privacy { on: true }));
+
+        for state in HidMouseState::KNOWN
+            .iter()
+            .copied()
+            .chain([HidMouseState::Unknown(42)])
+        {
+            let msg = HostMsg::HidMouse {
+                state,
+                detail: Some("driver status".into()),
+            };
+            let wire = minicbor::to_vec(&msg).unwrap();
+            let back: HostMsg = minicbor::decode(&wire).unwrap();
+            assert!(
+                matches!(back, HostMsg::HidMouse { state: s, detail: Some(ref d) } if s == state && d == "driver status")
+            );
+            assert_eq!(back.lane(), SessionLane::Control);
+            assert_eq!(wire[1], 15, "host tag is append-only");
+        }
+        for (enabled, install) in [(true, false), (true, true), (false, false)] {
+            let msg = ControllerMsg::HidMouse { enabled, install };
+            let wire = minicbor::to_vec(&msg).unwrap();
+            let back: ControllerMsg = minicbor::decode(&wire).unwrap();
+            assert!(
+                matches!(back, ControllerMsg::HidMouse { enabled: e, install: i } if e == enabled && i == install)
+            );
+            assert_eq!(back.lane(), SessionLane::Control);
+            assert_eq!(wire[1], 14, "controller tag is append-only");
+        }
 
         // 按钮不认识的输入事件：解得出来，被控端不执行
         let e = InputEvent::MouseButton {

@@ -66,6 +66,12 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "hidMouse",
+      "enabled": true,
+      "install": false,
+      "sid": 3
+    },
+    {
       "cmd": "clipboard",
       "sid": 3,
       "text": "hi"
