@@ -189,6 +189,12 @@ Relay latency benchmark (local loopback over real QUIC, excluding media encode a
 cargo test --release -p airhand-server relay_video_bench -- --ignored --nocapture
 ```
 
+### Windows HID mouse tests
+
+Windows desktop builds require the .NET 10 SDK for the optional HID runtime. Run `client/windows-hid/build.ps1` then `client/windows-hid/test.ps1` from PowerShell for driver-free IPC and distribution-notice checks. `cargo test --lib host::input` in `client/src-tauri` covers queued input and backend switching. These checks run in the HID mouse PR workflow; they do not install a driver or generate mouse input.
+
+The elevated interactive test, upstream S69/S70 regression references, SDK update checklist and license requirements are documented in the [component README](../client/windows-hid/README.md). Record actual live-test results separately from offline checks and name the backend/architecture tested. Use disposable machines for installation/removal tests. The [planned support list](hid-mouse.md#planned-support) records features not covered by the current Beta.
+
 ### One protocol, four implementations
 
 `crates/airhand-proto/tests/v10.rs` pins the current v10 wire bytes for handshakes, stream headers, control messages and media headers.

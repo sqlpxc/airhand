@@ -11,7 +11,7 @@ The clients have the **relay server's address and certificate fingerprint** comp
 | System | Needs |
 |---|---|
 | All | A recent stable Rust (edition 2024), Node.js 20+, CMake (to build libopus) |
-| Windows | Windows 10/11. WebView2 usually ships with the OS; if it's missing the installer downloads and installs it |
+| Windows | Windows 10/11 x64 and the .NET 10 SDK (to build the optional HID mouse component). WebView2 usually ships with the OS; if it's missing the installer downloads and installs it |
 | macOS | macOS 13 or later and the Xcode Command Line Tools with a macOS 14.2+ SDK for microphone forwarding (`xcode-select --install`); CMake can come from `brew install cmake` |
 | Linux | Tauri's dependencies, the PulseAudio and PipeWire development files and the GStreamer plugins the console uses to decode video (see below) |
 
@@ -71,6 +71,8 @@ The output is under `client/src-tauri/target/release/`:
 | Linux | `airhand` (single file, ~10 MB), `bundle/deb/Airhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
 
 ### Windows notes
+
+Windows builds run `client/windows-hid/build.ps1` to download and verify the pinned HIDMaestro 2.4.2 SDK, then bundle a self-contained mouse runtime and its [third-party notices](../client/windows-hid/licenses/README.md). The first build needs network access. Builds never install a driver or certificate; users do not need .NET installed. See [HID mouse input](hid-mouse.md) and the [component README](../client/windows-hid/README.md) for tests and dependency updates.
 
 - The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`
 - The virtual display driver (MttVDD, see [Virtual display](usage.md#virtual-display)) is in `client/src-tauri/windows/vdd/` and is packaged into `vdd\` in the install directory (`resources` in `tauri.windows.conf.json`). The files are taken unchanged from its release and carry its signature, so don't edit them; the `README.md` there explains how to update them

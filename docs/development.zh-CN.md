@@ -4,6 +4,10 @@
 
 ## 测试
 
+Windows 桌面构建还需要 .NET 10 SDK。HID 组件的无驱动测试为依次运行 `client/windows-hid/build.ps1`、`client/windows-hid/test.ps1`（PowerShell）；输入队列和后端切换测试在 `client/src-tauri` 运行 `cargo test --lib host::input`。这些测试在 HID 鼠标 PR 工作流执行，不安装驱动、不产生真实鼠标输入。
+
+需要提升权限的交互自测、上游 S69/S70 回归场景、SDK 升级检查及许可要求见[组件 README](../client/windows-hid/README.md)。真实测试与离线测试分别记录结果，注明后端和架构；安装、移除测试使用可丢弃的测试电脑。尚未完成的功能见[待完成清单](hid-mouse.zh-CN.md#待完成)。
+
 ```bash
 # 仓库根目录：协议 + 链路库 + 服务器（调试构建里服务器的每次加锁都检查先后，见 server/src/broker/lock.rs）
 cargo test

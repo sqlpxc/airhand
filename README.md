@@ -186,3 +186,5 @@ How to run the tests, the debugging tools and the project conventions (PR titles
 ## License
 
 [MIT](LICENSE)
+
+The optional Windows HID component also includes software under its [third-party licenses](client/windows-hid/licenses/README.md), which ship with the Windows package.

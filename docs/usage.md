@@ -291,6 +291,8 @@ While the pointer is locked, **hold Esc** (about a second) to free the mouse (in
 
 **Show my cursor when the picture has one** (in the mouse menu, on by default): a Windows host draws its cursor straight into the picture while a window is being dragged or resized. On: this computer's cursor stays visible and follows your hand with no delay, next to the (slightly slower) one in the picture. Off: only the one in the picture is shown. Either way the mouse keeps working by position and isn't locked. Not used in Game mode. Applies to all connections and is remembered on this computer.
 
+**HID mouse input · Beta** (Windows x64 host): an optional driver input path for applications such as some Unity engine games that do not accept traditional mouse input. This switch works with any of the modes above and starts off for each connection. The menu checks the remote computer's HIDMaestro driver and offers installation after confirmation. It currently supports the primary display and excludes privacy mode; keyboard input is unchanged. See [HID mouse input](hid-mouse.md) for permissions and planned support.
+
 ### Multiple displays
 
 When the remote computer has more than one display, the toolbar has a display button. By default you see one display: pick another in its menu to switch. Turn on **Show all displays at once** at the bottom of the menu to see all of them together, arranged the way they are on the remote desktop (side by side, stacked or offset, just like over there) and scaled to fit the window. Whichever one the mouse is over is the display you're controlling, and moving from one onto the next works like on the remote computer; keyboard, clipboard and sound work as with a single display. Click a display in the menu to go back to just that one.

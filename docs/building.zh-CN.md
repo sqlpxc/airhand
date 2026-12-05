@@ -11,7 +11,7 @@
 | 系统 | 需要 |
 |---|---|
 | 所有系统 | 较新的 stable Rust（edition 2024）、Node.js 20+、CMake（编译 libopus） |
-| Windows | Windows 10/11。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
+| Windows | Windows 10/11 x64、.NET 10 SDK（构建可选 HID 鼠标组件）。WebView2 一般是系统自带的，没有时安装程序会自动下载安装 |
 | macOS | macOS 13 及以上，Xcode 命令行工具（需 macOS 14.2 或更新的 SDK 来编译麦克风转发，`xcode-select --install`）；CMake 可以用 `brew install cmake` 安装 |
 | Linux | Tauri 的依赖、PulseAudio 和 PipeWire 开发库，以及控制台解码视频用的 GStreamer 插件（见下） |
 
@@ -71,6 +71,9 @@ npm run tauri build
 | Linux | `airhand`（单个文件，约 10 MB）、`bundle/deb/Airhand_<版本>_amd64.deb`（会自动装上托盘、声音、GStreamer 依赖） |
 
 ### Windows 说明
+
+- Windows 构建会运行 `client/windows-hid/build.ps1`，从固定的 HIDMaestro 2.4.2 发布下载 SDK 并核对归档和文件 SHA-256。首次构建需要联网；组件以 self-contained 形式随包带上，用户无需安装 .NET。普通构建不安装驱动、不修改证书。开发运行时也可单独执行此脚本。
+- 可选 HID 鼠标的使用、安装权限及 Beta 限制见 [HID 鼠标](hid-mouse.zh-CN.md)；依赖升级、测试及第三方许可见[组件 README](../client/windows-hid/README.md)。
 
 - 安装程序可以为所有用户安装并注册系统服务，也可以仅为当前用户安装（见 [Windows 安装版](usage.zh-CN.md#windows-安装版)），附加步骤在 `client/src-tauri/windows/hooks.nsh`
 - 虚拟显示器驱动（MttVDD，见[虚拟显示器](usage.zh-CN.md#虚拟显示器)）在 `client/src-tauri/windows/vdd/` 里，打包时放进安装目录的 `vdd\`（`tauri.windows.conf.json` 的 `resources`）。这几个文件原样取自它的发布包、带着签名，不要改；更新方法见那里的 `README.md`

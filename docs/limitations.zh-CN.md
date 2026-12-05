@@ -19,6 +19,8 @@
 
 ## Windows
 
+- [HID 鼠标输入（Beta）](hid-mouse.zh-CN.md) 需要有管理员权限的 Windows x64 被控端，目前仅支持主屏。这个后端暂不支持防窥、HID 键盘和游戏控制器转发；原有键盘与传统鼠标输入仍可使用。
+
 - 被控端只在控制台会话（物理屏幕）里运行：远程桌面（RDP）会话不能被控制
 - 还不能发送 `Ctrl+Alt+Del`（需要 `SendSAS`）
 - Windows 被标记成 Windows To Go（注册表 `HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0）时，Media Foundation 一个硬件编码器也不列出来，被控端只能软件编码（OpenH264）：帧率低、占 CPU。系统只看这个值，不管是不是真的从 U 盘启动，装机工具、克隆的系统、“优化”软件有时会把它留下。控制端会提示，托盘菜单里也有警告；不是从 U 盘启动的话，把它改成 0 再重启（Airhand 不替你改）

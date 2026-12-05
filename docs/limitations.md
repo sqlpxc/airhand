@@ -19,6 +19,8 @@
 
 ## Windows
 
+- [HID mouse input (Beta)](hid-mouse.md) requires an elevated Windows x64 host and supports the primary display only. Privacy mode, HID keyboard and game controller forwarding are not yet supported by this backend. The existing keyboard and traditional mouse paths remain available.
+
 - The host only runs in the console session (the physical screen): Remote Desktop (RDP) sessions can't be controlled
 - `Ctrl+Alt+Del` can't be sent yet (it needs `SendSAS`)
 - When Windows is marked as Windows To Go (`PortableOperatingSystem` under `HKLM\SYSTEM\CurrentControlSet\Control` isn't 0), Media Foundation lists no hardware encoders at all, so the host can only encode in software (OpenH264): low frame rate, high CPU use. Windows only looks at this value, not at whether it really booted from a USB drive, and setup tools, cloned systems and "tweak" utilities sometimes leave it behind. The controller shows a notice and the tray menu a warning; if the computer doesn't boot from a USB drive, set the value to 0 and restart (Airhand doesn't change it for you)

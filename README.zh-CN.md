@@ -186,3 +186,5 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> docker compose 
 ## 许可证
 
 [MIT](LICENSE)
+
+可选的 Windows HID 组件还包含遵循各自[第三方许可](client/windows-hid/licenses/README.md)的软件，相关声明随 Windows 安装包分发。
