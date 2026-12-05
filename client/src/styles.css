@@ -1304,7 +1304,14 @@ kbd {
 /* 鼠标菜单：三种模式（图标 + 名称 + 说明）、本机光标的开关、怎么放开鼠标 */
 .mouse-menu {
   width: 360px;
+  max-height: var(--pop-max-h, calc(100vh - 120px));
+  overflow-y: auto;
 }
+.hid-label { display: flex; align-items: center; gap: 6px; }
+.hid-detail { overflow-wrap: anywhere; margin-top: 4px; }
+.hid-install { padding: 0 11px 8px; }
+.hid-install p { margin: 0 0 8px; }
+.hid-install .btn + .btn { margin-left: 6px; }
 .scale-menu {
   width: 240px;
   max-height: var(--pop-max-h, calc(100vh - 120px));

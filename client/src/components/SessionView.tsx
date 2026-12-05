@@ -769,8 +769,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
 /** 鼠标菜单：三种模式（点了马上生效，游戏模式马上锁定指针），画面里有光标时显不显示本机光标，怎么放开鼠标 */
 function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  const [installPrompt, setInstallPrompt] = useState(false);
   const localCursor = useStore((st) => st.localCursor);
   const game = s.mouseMode === "game";
+  const hid = s.hidMouseState;
+  const hidBusy = hid === "starting" || hid === "installing";
+  const hidChecked = hidBusy || hid === "on" || hid === "failed";
+  const hidUnavailable = hid === null || hid === "unsupported";
   return (
     <Dropdown onClose={onClose} className="mouse-menu">
       <div className="dd-title pop-title">{t("mouse.title")}</div>
@@ -794,6 +799,39 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           </button>
         );
       })}
+      <div className="dd-sep" />
+      <label className={`dd-item toggle ${hidUnavailable || hidBusy ? "disabled" : ""}`}>
+        <span>
+          <span className="hid-label"><IconCpu size={16} />{t("mouse.hid")}<span className="badge warn">Beta</span></span>
+          <span className="muted small block">{t("mouse.hid.hint")}</span>
+        </span>
+        <input
+          type="checkbox"
+          className="switch"
+          checked={hidChecked}
+          disabled={hidUnavailable || hidBusy}
+          onChange={(e) => {
+            if (e.target.checked && hid === "missing") setInstallPrompt(true);
+            else { setInstallPrompt(false); s.setHidMouse(e.target.checked); }
+          }}
+        />
+      </label>
+      <div className="dd-foot muted small" role="status" aria-live="polite">
+        {t(`mouse.hid.${hid ?? "unsupported"}`)}
+        {s.hidMouseDetail && <span className="block hid-detail">{s.hidMouseDetail}</span>}
+      </div>
+      {hid === "missing" && (
+        <div className="hid-install">
+          {installPrompt ? (
+            <>
+              <p className="small">{t("mouse.hid.installConsent")}</p>
+              <button className="btn primary" onClick={() => { setInstallPrompt(false); s.setHidMouse(true, true); }}>{t("mouse.hid.installConfirm")}</button>
+              <button className="btn" onClick={() => setInstallPrompt(false)}>{t("confirm.cancel")}</button>
+            </>
+          ) : <button className="btn" onClick={() => setInstallPrompt(true)}>{t("mouse.hid.install")}</button>}
+        </div>
+      )}
+      <div className="dd-foot muted small">{t("mouse.hid.limits")}</div>
       <div className="dd-sep" />
       <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
         <span>

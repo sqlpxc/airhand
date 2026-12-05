@@ -36,6 +36,7 @@ import {
   type MicState,
   type Platform,
   type PrivacyState,
+  type HidMouseState,
   type StreamView,
   type SystemAction,
   type FileEntry,
@@ -169,6 +170,9 @@ export class RemoteSession {
   micError: MicError | null = null;
   /** 对方的防窥模式（hello 之后对方会说）；对方不支持、还没说时为 null：不显示这个开关 */
   privacyState: PrivacyState | null = null;
+  /** Beta 后端只在本次连接启用；重连后重新检测，不自动安装。 */
+  hidMouseState: HidMouseState | null = null;
+  hidMouseDetail: string | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
@@ -415,6 +419,8 @@ export class RemoteSession {
     this.micOn = false;
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
+    this.hidMouseState = null;
+    this.hidMouseDetail = null;
     this.privacyDetail = null;
     this.attemptAt = performance.now();
     let info;
@@ -676,6 +682,10 @@ export class RemoteSession {
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        break;
+      case "hidMouse":
+        this.hidMouseState = ev.state;
+        this.hidMouseDetail = ev.detail;
         break;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
@@ -1255,6 +1265,19 @@ export class RemoteSession {
       this.privacyDetail = null;
     }
     this.emit();
+  }
+
+  setHidMouse(enabled: boolean, install = false) {
+    if (this.sid === null || this.hidMouseState === null) return;
+    const sid = this.sid;
+    this.hidMouseState = install ? "installing" : "starting";
+    this.hidMouseDetail = null;
+    this.emit();
+    void api.command({ cmd: "hidMouse", sid, enabled, install }).catch(() => {
+      if (this.sid !== sid) return;
+      this.hidMouseState = "failed";
+      this.emit();
+    });
   }
 
   /** 正在把本机麦克风发给对方 */

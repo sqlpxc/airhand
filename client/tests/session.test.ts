@@ -66,6 +66,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "hidMouse" ? [c.cmd, c.sid, c.enabled, c.install]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -738,6 +739,36 @@ test("stale completion cannot finish a newer attempt", () => {
   assert.equal(attempt.attempting, true);
   attempt.finish(current);
   assert.equal(attempt.attempting, false);
+});
+
+test("HID is independent of mouse mode, installs only by explicit request, and resets on reconnect", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.session;
+  Object.assign(s, { hidMouseState: null, hidMouseDetail: null });
+  s.input.mode = "game";
+  await s.start();
+  const sent = () => h.calls.filter((c) => c[0] === "hidMouse");
+  s.setHidMouse(true);
+  assert.deepEqual(sent(), [], "old hosts get no unsupported command");
+  h.event({ type: "hidMouse", state: "off", detail: null });
+  s.setHidMouse(true);
+  assert.deepEqual(sent(), [["hidMouse", 7, true, false]]);
+  h.event({ type: "hidMouse", state: "missing", detail: null });
+  assert.equal(s.hidMouseState, "missing");
+  assert.equal(sent().length, 1, "missing driver never starts an automatic install");
+  s.setHidMouse(true, true);
+  assert.equal(s.hidMouseState, "installing");
+  assert.deepEqual(sent().at(-1), ["hidMouse", 7, true, true]);
+  h.event({ type: "hidMouse", state: "on", detail: null });
+  assert.equal(s.mouseMode, "game");
+  h.event({ type: "hidMouse", state: "failed", detail: "device removed" });
+  assert.equal(s.hidMouseDetail, "device removed");
+  s.setHidMouse(false);
+  assert.deepEqual(sent().at(-1), ["hidMouse", 7, false, false]);
+  await s.start();
+  assert.equal(s.hidMouseState, null);
+  assert.equal(s.hidMouseDetail, null);
+  assert.equal(sent().length, 3, "reconnect does not reinstall or enable HID");
 });
 
 test("对方 Mac 走 Wi-Fi 的提示：不盖住别的提示，撤下时只撤自己，关掉过就不再提示", () => {
