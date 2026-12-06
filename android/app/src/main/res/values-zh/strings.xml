@@ -113,7 +113,7 @@
     <string name="session_safety">安全码 %1$s</string>
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
-    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 托盘菜单里，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 主页上，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
@@ -594,12 +594,12 @@
     <string name="problem_server_timeout">服务器响应超时</string>
     <string name="problem_host_offline">对方已离线</string>
     <string name="problem_host_key_changed">对方设备的身份和上次连接时不一样：可能是对方重装了 Airhand，也可能有人在冒充它。确认是对方重装之后，输入对方现在的配对码重新配对</string>
-    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方的 Airhand 托盘菜单里，手机在对方 Airhand 的“共享本机”页</string>
+    <string name="problem_pairing_required">第一次连接这台设备，需要配对码：电脑在对方 Airhand 的主页上，手机在对方 Airhand 的“共享本机”页</string>
     <string name="problem_pairing_failed">配对码不对，请核对对方显示的配对码</string>
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
-    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的托盘菜单里勾选“允许远程终端”），或者那台设备（手机）不支持</string>
+    <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
     <string name="problem_kicked">对方断开了你的连接</string>

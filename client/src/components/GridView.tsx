@@ -21,7 +21,7 @@ export function GridView() {
         {sessions.map((s) => (
           <Tile key={s.id} s={s} />
         ))}
-        <button className="tile add" onClick={store.newTab}>
+        <button className="tile add" onClick={store.goHome}>
           <IconPlus size={26} />
           <span>{t("grid.add")}</span>
         </button>

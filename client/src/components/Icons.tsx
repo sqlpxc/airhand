@@ -240,6 +240,81 @@ export const IconSearch = (p: P) =>
       <path d="M16 16l4.5 4.5" />
     </>,
   );
+/** 主页 */
+export const IconHome = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M4 10.5L12 4l8 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z" />
+      <path d="M9.5 20.5v-6h5v6" />
+    </>,
+  );
+/** 浅色 */
+export const IconSun = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" />
+    </>,
+  );
+/** 深色 */
+export const IconMoon = (p: P) => base(p, <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />);
+/** 跟随系统（一半亮一半暗） */
+export const IconContrast = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" />
+    </>,
+  );
+/** 语言 */
+export const IconGlobe = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5S9.7 5.9 12 3.5z" />
+    </>,
+  );
+/** 安全（配对、安全码） */
+export const IconShieldCheck = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z" />
+      <path d="M8.8 12.2l2.2 2.2 4.2-4.4" />
+    </>,
+  );
+/** 配对码 */
+export const IconKey = (p: P) =>
+  base(
+    p,
+    <>
+      <circle cx="8" cy="15" r="4" />
+      <path d="M11 12l8.5-8.5M16 7l2.5 2.5M14 9l2 2" />
+    </>,
+  );
+/** 返回 */
+export const IconArrowLeft = (p: P) => base(p, <path d="M19 12H5M11 6l-6 6 6 6" />);
+/** 更新 */
+export const IconDownload = (p: P) => base(p, <path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14" />);
+/** 退出 */
+export const IconLogOut = (p: P) =>
+  base(p, <path d="M14 4.5h3.5A1.5 1.5 0 0 1 19 6v12a1.5 1.5 0 0 1-1.5 1.5H14M10 16.5L5.5 12 10 7.5M5.5 12H15" />);
+/** 卸载 */
+export const IconTrash = (p: P) =>
+  base(p, <path d="M4.5 7h15M10 11v6M14 11v6M6 7l1 12.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5L18 7M9 7V4.5h6V7" />);
+/** 连着的两台设备（正在控制本机） */
+export const IconLink = (p: P) =>
+  base(
+    p,
+    <>
+      <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1" />
+      <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
+    </>,
+  );
 
 // 窗口按钮：细线图标（10×10），与 Windows 11 的标题栏按钮一致
 function win(children: React.ReactNode) {

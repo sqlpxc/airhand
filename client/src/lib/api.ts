@@ -16,6 +16,7 @@ import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { ThemePref } from "./theme";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -158,6 +159,80 @@ export interface ServerConfig {
   /** 编译进程序的地址和指纹（恢复默认用） */
   defaultServer: string;
   defaultFingerprint: string;
+}
+
+/** 正在控制本机的一个控制端（Rust 的 status::ControllerView） */
+export interface HostController {
+  id: number;
+  /** 对方自己报的设备名，空的是不知道 */
+  name: string;
+  /** 服务器看到的 IP */
+  ip: string;
+  /** 安全码（端到端握手之后才有）：对方显示的是同一个 */
+  safety: string | null;
+  /** 开的是远程终端（不看画面） */
+  terminal: boolean;
+}
+
+/**
+ * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
+ * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
+ */
+export interface HostState {
+  /** 本机有被控端（调试构建只当控制端时没有） */
+  available: boolean;
+  /** Windows 安装版：系统服务里的被控端没在运行 / 正在启动 / 在屏幕前的另一个用户那里运行（这时下面的状态没有意义） */
+  runtime: "running" | "stopped" | "starting" | "elsewhere";
+  server: ServerState;
+  /** 控制码（6 位数字，连上服务器时才有） */
+  code: string | null;
+  pairing: string | null;
+  /** 有人多次输错配对码，配对暂停了：换一个配对码才恢复 */
+  pairingLocked: boolean;
+  /** 配对过的控制端有几个 */
+  paired: number;
+  controllers: HostController[];
+  /** 开机 / 登录时自动启动。note（macOS）：notInstalled = 先拖进"应用程序"文件夹，needsApproval = 要在系统设置里允许 */
+  autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
+  lockOnEnd: boolean | null;
+  remoteTerminal: boolean | null;
+  /** macOS：不自动睡眠 */
+  preventSleep: boolean | null;
+  /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
+  pauseAwdl: { on: boolean; busy: boolean; paused: boolean; problem: "missing" | "outdated" | "failed" | null } | null;
+  /** macOS：还没授予的权限（都授予了时为 null） */
+  permissions: { screen: boolean; input: boolean } | null;
+  /** Windows：被标记成了 Windows To Go，用不了硬件编码 */
+  windowsToGo: boolean;
+  /** Windows：仅为当前用户安装（不能控制锁屏和 UAC） */
+  userInstall: boolean;
+  /** macOS：可以在设置里卸载 */
+  canUninstall: boolean;
+}
+
+/** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
+export type HostAction =
+  | { cmd: "kickAll" }
+  | { cmd: "newCode" }
+  | { cmd: "newPairing" }
+  | { cmd: "forgetPaired" }
+  | { cmd: "setLockOnEnd"; on: boolean }
+  | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setPreventSleep"; on: boolean }
+  | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "startService" }
+  | { cmd: "setPauseAwdl"; on: boolean }
+  | { cmd: "repairAwdl" }
+  | { cmd: "openPermission"; pane: "screen" | "input" }
+  | { cmd: "uninstall" }
+  | { cmd: "quit" };
+
+/** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
+export interface LocalHost {
+  state(): Promise<HostState>;
+  /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
+  onChanged(cb: (s: HostState) => void): () => void;
+  run(action: HostAction): Promise<void>;
 }
 
 /** 桌面版：在控制台里改中转服务器的设置（网页版的服务器由部署时的环境变量决定，不能在页面里改） */
@@ -544,6 +619,8 @@ export interface Backend {
   localClipboardText(): Promise<string>;
   /** 切换界面语言（桌面版同时作用于托盘菜单） */
   setLanguage(lang: Lang): Promise<void>;
+  /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
+  setTheme(theme: ThemePref): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
@@ -589,6 +666,8 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
+  readonly host?: LocalHost;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

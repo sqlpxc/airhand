@@ -1,6 +1,6 @@
-//! 全局运行状态（被控端、控制台开没开），托盘菜单据此刷新。
+//! 全局运行状态（被控端、主窗口开没开），托盘菜单和主窗口的"本机"据此刷新（主窗口看的是 [`HostView`]）。
 //!
-//! 被控端和控制端不互斥：被控端一直运行（本进程里，或者 Windows 安装版的系统服务里），打开控制台时本机照样能被控制。
+//! 被控端和控制端不互斥：被控端一直运行（本进程里，或者 Windows 安装版的系统服务里），打开主窗口时本机照样能被控制。
 
 use std::sync::Arc;
 
@@ -105,4 +105,235 @@ pub type StatusHub = Arc<watch::Sender<AppStatus>>;
 
 pub fn new_hub() -> StatusHub {
     Arc::new(watch::Sender::new(AppStatus::default()))
+}
+
+// ───────────────────────────── 主窗口的"本机" ─────────────────────────────
+
+/// 主窗口里"本机"那一块（主页的控制码、配对码、谁在控制本机，设置里本机的选项）显示的。
+/// 主窗口打开时取一次（`host_state` 命令），之后有变化时发 `host-changed` 事件（见 `crate::run`）。
+/// 和界面之间的 JSON 是 camelCase（见 `client/src/lib/api.ts` 的 `HostState`）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    /// 本机有被控端（调试构建只当控制端时没有：主窗口里不显示"本机"）
+    pub available: bool,
+    /// 被控端在不在运行：`running`；Windows 安装版的服务没在运行 `stopped`、正在启动 `starting`、
+    /// 在屏幕前的另一个用户那里运行 `elsewhere`（这三种时下面的状态没有意义）
+    pub runtime: &'static str,
+    pub server: ServerState,
+    /// 控制码（6 位数字，连上服务器时才有）
+    pub code: Option<String>,
+    pub pairing: Option<String>,
+    pub pairing_locked: bool,
+    pub paired: usize,
+    pub controllers: Vec<ControllerView>,
+    /// 开机 / 登录时自动启动。`None`：这里没有这一项（Linux、调试构建）
+    pub autostart: Option<AutostartView>,
+    pub lock_on_end: Option<bool>,
+    pub remote_terminal: Option<bool>,
+    pub prevent_sleep: Option<bool>,
+    /// macOS：远程控制时暂停隔空投送
+    pub pause_awdl: Option<AwdlView>,
+    /// macOS：还没授予的权限（都授予了、不是 macOS 时为 `None`）
+    pub permissions: Option<Permissions>,
+    /// Windows：被标记成了 Windows To Go，用不了硬件编码
+    pub windows_to_go: bool,
+    /// Windows：仅为当前用户安装（不能控制锁屏和 UAC）
+    pub user_install: bool,
+    /// macOS：可以在设置里卸载（是从 App 运行的）
+    pub can_uninstall: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerView {
+    pub id: u64,
+    pub name: String,
+    pub ip: String,
+    pub safety: Option<String>,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartView {
+    pub on: bool,
+    /// 能不能切换（Windows 安装版没连上服务里的被控端时不能；macOS 不在"应用程序"文件夹里时不能）
+    pub enabled: bool,
+    /// macOS：`notInstalled`（先拖进"应用程序"文件夹）、`needsApproval`（要在系统设置里允许）
+    pub note: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwdlView {
+    pub on: bool,
+    /// 正在安装组件（等用户输入管理员密码）
+    pub busy: bool,
+    /// 正暂停着
+    pub paused: bool,
+    /// 打开着却没做成：`missing`（组件不见了）、`outdated`（要更新）、`failed`（没能暂停），点一下重新安装
+    pub problem: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Permissions {
+    /// 缺"屏幕与系统录音"
+    pub screen: bool,
+    /// 缺"辅助功能"
+    pub input: bool,
+}
+
+impl HostView {
+    /// `hosting`：本机有被控端（本进程里的，或者 Windows 安装版服务里的）
+    pub fn of(st: &AppStatus, hosting: bool) -> Self {
+        let h = &st.host;
+        let runtime = match st.service {
+            Some(s) if s.connected => "running",
+            Some(s) if !s.running => "stopped",
+            Some(s) if s.elsewhere => "elsewhere",
+            Some(_) => "starting",
+            None => "running",
+        };
+        let code = match (&h.server, h.code) {
+            (ServerState::Connected, Some(c)) => Some(format!("{c:06}")),
+            _ => None,
+        };
+        Self {
+            available: hosting,
+            runtime,
+            server: h.server.clone(),
+            code,
+            pairing: h.pairing.clone(),
+            pairing_locked: h.pairing_locked,
+            paired: h.paired,
+            controllers: h
+                .controllers
+                .iter()
+                .map(|c| ControllerView {
+                    id: c.session_id,
+                    name: c.peer.name.clone(),
+                    ip: c.peer.ip.to_string(),
+                    safety: c.safety.clone(),
+                    terminal: c.terminal,
+                })
+                .collect(),
+            autostart: autostart(st),
+            lock_on_end: h.lock_on_end,
+            remote_terminal: h.remote_terminal,
+            prevent_sleep: h.prevent_sleep,
+            pause_awdl: awdl(),
+            permissions: permissions(hosting),
+            windows_to_go: windows_to_go(),
+            user_install: user_install(st),
+            can_uninstall: can_uninstall(),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn autostart(st: &AppStatus) -> Option<AutostartView> {
+    if let Some(on) = st.user_autostart {
+        return Some(AutostartView {
+            on,
+            enabled: true,
+            note: None,
+        });
+    }
+    st.service.map(|s| AutostartView {
+        on: s.autostart,
+        enabled: s.connected,
+        note: None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn autostart(st: &AppStatus) -> Option<AutostartView> {
+    use crate::login_item::State;
+    st.login_item.map(|s| AutostartView {
+        on: s == State::On,
+        enabled: s != State::NotInstalled,
+        note: match s {
+            State::NotInstalled => Some("notInstalled"),
+            State::NeedsApproval => Some("needsApproval"),
+            State::On | State::Off => None,
+        },
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn autostart(_: &AppStatus) -> Option<AutostartView> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn awdl() -> Option<AwdlView> {
+    use crate::awdl::Installed;
+    let v = crate::awdl::view();
+    let problem = match (v.installed, &v.error) {
+        _ if !v.enabled || v.busy => None,
+        (Installed::No, _) => Some("missing"),
+        (Installed::Outdated, _) => Some("outdated"),
+        (Installed::Yes, Some(_)) => Some("failed"),
+        (Installed::Yes, None) => None,
+    };
+    Some(AwdlView {
+        on: v.enabled,
+        busy: v.busy,
+        paused: v.paused,
+        problem,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn awdl() -> Option<AwdlView> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn permissions(hosting: bool) -> Option<Permissions> {
+    if !hosting {
+        return None;
+    }
+    let p = crate::host::macos::permissions();
+    (!p.screen || !p.input).then_some(Permissions {
+        screen: !p.screen,
+        input: !p.input,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn permissions(_: bool) -> Option<Permissions> {
+    None
+}
+
+#[cfg(windows)]
+fn windows_to_go() -> bool {
+    crate::host::encoder::windows_to_go()
+}
+
+#[cfg(not(windows))]
+fn windows_to_go() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn user_install(st: &AppStatus) -> bool {
+    st.user_autostart.is_some()
+}
+
+#[cfg(not(windows))]
+fn user_install(_: &AppStatus) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn can_uninstall() -> bool {
+    crate::login_item::bundle().is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn can_uninstall() -> bool {
+    false
 }

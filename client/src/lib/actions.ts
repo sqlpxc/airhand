@@ -1,5 +1,5 @@
-// 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭控制台（先确认）、全屏。
-import { api, toProblem, type QualitySettings, type SavedDevice } from "./api";
+// 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
+import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
@@ -8,7 +8,7 @@ import type { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
-/** 新建连接标签里正在连的会话（关掉这个标签就放弃） */
+/** 主页上正在连的会话（点"取消"就放弃） */
 let pending: Session | null = null;
 
 /**
@@ -20,14 +20,13 @@ export interface OpenOptions {
 }
 
 /**
- * 连接控制码为 `code` 的电脑，在新建连接标签里显示进度和错误，连上后这个标签变成会话标签。
+ * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
   const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
   if (dup) {
-    if (st.view === "new") store.closeDraft();
     store.setView(dup.id);
     if (dup.state === "closed") {
       if (opts.pairing) dup.pairWith(opts.pairing);
@@ -35,8 +34,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     }
     return;
   }
-  if (!st.draft) store.newTab();
-  if (store.get().draft?.busy) return;
+  if (st.draft.busy) return;
+  if (st.view !== "home") store.setView("home");
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
@@ -46,7 +45,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   try {
     await s.open();
     if (pending !== s) {
-      // 等待期间关掉了新建连接标签
+      // 等待期间取消了
       s.dispose();
       return;
     }
@@ -65,13 +64,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
 }
 
 /**
- * 在控制码为 `code` 的电脑上开一个远程终端（不传画面，见 terminal.ts），在新建连接标签里显示进度和错误，连上后这个标签变成终端标签。
+ * 在控制码为 `code` 的电脑上开一个远程终端（不传画面，见 terminal.ts），在主页上显示进度和错误，连上后打开一个终端标签。
  * 同一台电脑可以开好几个终端（每个标签一个）
  */
 export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
   const st = store.get();
-  if (!st.draft) store.newTab();
-  if (store.get().draft?.busy) return;
+  if (st.draft.busy) return;
+  if (st.view !== "home") store.setView("home");
   store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
   const saved = st.devices.find((d) => d.code === code);
@@ -102,27 +101,32 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   }
 }
 
-/** 关闭新建连接标签（正在连接就放弃） */
-export function closeDraft() {
-  const st = store.get();
-  if (!st.draft || st.sessions.length === 0) return;
+/** 放弃主页上正在进行的连接 */
+export function cancelConnect() {
+  if (!pending) return;
   pending = null;
-  store.closeDraft();
+  store.patchDraft({ busy: false, error: null });
 }
 
-/** 关闭标签：会话标签 = 断开连接，新建连接标签 = 放弃输入 */
+/** 关闭标签：会话标签 = 断开连接（主页、多屏总览不能关） */
 export function closeTab(view: string) {
-  if (view === "new") closeDraft();
-  else if (view !== "grid") store.remove(view);
+  if (view === "settings") store.closeSettings();
+  else if (view !== "home" && view !== "grid") store.remove(view);
 }
 
 /** 重新打开最近关闭的会话（Ctrl+Shift+T） */
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  store.newTab();
   if (r.settings) void openSession(r.code, r.settings);
   else void openTerminal(r.code);
+}
+
+// ── 本机 ──
+
+/** 对本机（被控端）和 Airhand 本身的操作（桌面版） */
+export function hostAction(action: HostAction) {
+  void api.host?.run(action).catch((e) => console.warn("the action failed", action, e));
 }
 
 // ── 我的设备 ──
@@ -210,7 +214,7 @@ export const renameDevice = (code: string, name: string) =>
 export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
-/** 等正在保存的存完（关闭控制台之前） */
+/** 等正在保存的存完（关闭窗口之前） */
 const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
@@ -219,19 +223,19 @@ export function focusActive() {
   st.sessions.find((s) => s.id === st.view)?.focus();
 }
 
-/** 新建连接标签：清空输入 */
+/** 主页上的连接：清空输入（画质的选择留着） */
 export function resetDraft() {
-  store.patchDraft(emptyDraft());
+  store.patchDraft({ ...emptyDraft(), preset: store.get().draft.preset });
 }
 
-// ── 关闭控制台 ──
+// ── 关闭窗口 ──
 
-/** 还连着（或者在等、在重连）的会话数：为 0 时关闭控制台不会丢掉什么，不用问 */
+/** 还连着（或者在等、在重连）的会话数：为 0 时关闭窗口不会丢掉什么，不用问 */
 const activeSessions = () => store.get().sessions.filter((s) => s.state !== "closed").length;
 
 /**
  * 窗口要关闭了（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯，见 App 里的 onCloseRequested）：
- * 关闭控制台 = 断开所有会话（本机的被控端不受影响，一直运行），有会话时先问一下。返回 true 表示直接关
+ * 关闭窗口 = 断开所有会话（本机的被控端不受影响，一直在托盘里运行），有会话时先问一下。返回 true 表示直接关
  */
 export function allowClose(): boolean {
   const n = activeSessions();
@@ -247,11 +251,18 @@ export function allowClose(): boolean {
   return true;
 }
 
-/** 用户确认之后 */
-export async function quit() {
+/** 用户确认之后关闭窗口 */
+export async function closeWindow() {
   store.setConfirm(null);
   await devicesSaved();
   await api.frame?.destroy();
+}
+
+/** 用户确认之后退出 Airhand（被控端也停下） */
+export async function quitApp() {
+  store.setConfirm(null);
+  await devicesSaved();
+  hostAction({ cmd: "quit" });
 }
 
 // ── 全屏 ──

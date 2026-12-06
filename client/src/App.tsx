@@ -1,9 +1,10 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { ConnectView } from "./components/ConnectView";
 import { GridView } from "./components/GridView";
+import { HomeView } from "./components/HomeView";
 import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
+import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
@@ -23,7 +24,7 @@ export function App() {
   useLang();
   // 网页版：不是安全页面（HTTPS / localhost）或浏览器太旧，没有视频解码可用
   const unsupported = webUnsupported();
-  return unsupported ? <WebUnsupported reason={unsupported} /> : <Console />;
+  return unsupported ? <WebUnsupported reason={unsupported} /> : <Main />;
 }
 
 /**
@@ -39,9 +40,11 @@ function shortcut(e: KeyboardEvent): boolean {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
   } else if (key === "t") {
     if (e.shiftKey) reopenLast();
-    else store.newTab();
+    else store.goHome();
   } else if (key === "w" && !e.shiftKey) {
     closeTab(st.view);
+  } else if (e.key === "," && !e.shiftKey) {
+    store.openSettings();
   } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
     store.selectTab(Number(e.code.slice(5)));
   } else {
@@ -50,7 +53,7 @@ function shortcut(e: KeyboardEvent): boolean {
   return true;
 }
 
-function Console() {
+function Main() {
   const view = useStore((s) => s.view);
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
@@ -62,6 +65,9 @@ function Console() {
       setLang(info.lang);
     });
     void api.serverStatus().then(store.setServer);
+    // 本机的被控端（桌面版）：主页上的控制码、谁在控制本机，设置里本机的选项
+    const unHost = api.host?.onChanged(store.setHost);
+    void api.host?.state().then(store.setHost);
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
@@ -81,7 +87,7 @@ function Console() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
-      if (!(e.target instanceof HTMLInputElement)) e.preventDefault();
+      if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);
     // 网页版：关闭或刷新标签页会断开所有会话，先让浏览器确认一下
@@ -102,6 +108,7 @@ function Console() {
       unStatus();
       unOnline();
       unLang();
+      unHost?.();
       unUpdate?.();
       unClose?.();
       unWinFs();
@@ -125,7 +132,9 @@ function Console() {
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
       <main className="main">
-        {view === "grid" && sessions.some(isDesktop) ? (
+        {view === "settings" ? (
+          <SettingsView />
+        ) : view === "grid" && sessions.some(isDesktop) ? (
           <GridView />
         ) : active?.kind === "terminal" ? (
           <Suspense fallback={null}>
@@ -134,7 +143,7 @@ function Console() {
         ) : active ? (
           <SessionView key={active.id} s={active} />
         ) : (
-          <ConnectView />
+          <HomeView />
         )}
       </main>
       <ConfirmDialog />

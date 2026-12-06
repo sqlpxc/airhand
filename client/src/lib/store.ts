@@ -1,8 +1,8 @@
-// 全局状态：标签（会话 / 新建连接 / 多屏总览）、我的设备、服务器状态等。
+// 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -16,10 +16,13 @@ export type Session = RemoteSession | TerminalSession;
 /** 桌面会话（多屏总览、弹出窗口、画面的设置只管它们） */
 export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop";
 
-/** "new" = 新建连接标签，"grid" = 多屏总览，其余为会话 id */
-export type View = "new" | "grid" | string;
+/** "home" = 主页（本机 + 连接 + 我的设备），"grid" = 多屏总览，"settings" = 设置，其余为会话 id */
+export type View = "home" | "grid" | "settings" | string;
 
-/** 新建连接标签里正在输入的内容（切到别的标签再回来时还在） */
+/** 设置页的各部分 */
+export type SettingsSection = "general" | "host" | "server" | "updates" | "about";
+
+/** 主页上"连接"里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
   digits: string[];
   preset: PresetId;
@@ -39,15 +42,27 @@ export interface Recent {
   settings: QualitySettings | null;
 }
 
-/** 等用户确认的操作：关闭控制台会断开所有会话 */
-export type Confirm = null | { kind: "close"; sessions: number };
+/**
+ * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
+ */
+export type Confirm =
+  | null
+  | { kind: "close"; sessions: number }
+  | { kind: "newCode" }
+  | { kind: "forgetPaired"; n: number }
+  | { kind: "quit" };
 
 interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
   view: View;
-  /** 新建连接标签（总在会话标签后面）；没有会话时一定有 */
-  draft: Draft | null;
+  /** 从哪里打开的设置（关掉设置时回去） */
+  settingsFrom: View;
+  settingsSection: SettingsSection;
+  /** 主页上的连接 */
+  draft: Draft;
+  /** 每次要求把键盘放到主页的控制码输入框时加一（Ctrl+T、点 +） */
+  homeFocus: number;
   recent: Recent[];
   /** 我的设备：连接过的电脑，最近连过的在前面 */
   devices: SavedDevice[];
@@ -66,6 +81,8 @@ interface State {
    */
   switchingServer: boolean;
   app: AppInfo | null;
+  /** 本机的被控端（桌面版）；网页版、还没读到时为 null */
+  host: HostState | null;
   /** 自动更新（桌面版）；网页版、还没读到时为 null */
   update: UpdateStatus | null;
   decoders: Codec[];
@@ -135,8 +152,11 @@ export const emptyDraft = (): Draft => ({
 
 let state: State = {
   sessions: [],
-  view: "new",
+  view: "home",
+  settingsFrom: "home",
+  settingsSection: "general",
   draft: emptyDraft(),
+  homeFocus: 0,
   recent: [],
   devices: [],
   devicesSaved: false,
@@ -145,6 +165,7 @@ let state: State = {
   serverProblem: null,
   switchingServer: false,
   app: null,
+  host: null,
   update: null,
   decoders: ["h264"],
   immersive: false,
@@ -187,10 +208,14 @@ export type ServerStatus = "connected" | "connecting" | "offline";
 export const serverStatus = (st: State): ServerStatus =>
   st.server.state === "connected" ? "connected" : st.serverProblem ? "offline" : "connecting";
 
-/** 标签栏从左到右的顺序 */
+/** 标签栏从左到右的顺序（设置不是标签） */
 export function tabOrder(st: State = state): View[] {
-  return [...(showGrid(st) ? ["grid"] : []), ...st.sessions.map((s) => s.id), ...(st.draft ? ["new"] : [])];
+  return ["home", ...(showGrid(st) ? ["grid"] : []), ...st.sessions.map((s) => s.id)];
 }
+
+/** 有几个控制端正在控制本机（标题栏、主页上提示） */
+export const controlledBy = (st: State) =>
+  st.host?.available && st.host.runtime === "running" ? st.host.controllers.length : 0;
 
 export const store = {
   get: () => state,
@@ -227,11 +252,13 @@ export const store = {
     for (const s of state.sessions) s.hostOnline(code);
   },
   setApp: (app: AppInfo) => set({ app }),
+  setHost: (host: HostState) => set({ host }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {
-    if (view === "new" && !state.draft) return store.newTab();
-    set({ view, immersive: view === "new" || view === "grid" ? false : state.immersive });
+    if (view === "settings") return store.openSettings();
+    const isSession = state.sessions.some((s) => s.id === view);
+    set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
   /** 画面增强：记下来，所有会话马上按它重画 */
@@ -257,24 +284,33 @@ export const store = {
 
   // ── 标签 ──
 
-  /** 打开新建连接标签（已经有了就切过去） */
-  newTab: () => set({ draft: state.draft ?? emptyDraft(), view: "new", immersive: false }),
-  patchDraft: (patch: Partial<Draft>) => {
-    if (state.draft) set({ draft: { ...state.draft, ...patch } });
+  /** 回到主页，键盘放到控制码的输入框里（Ctrl+T、标签栏的 +） */
+  goHome: () => set({ view: "home", immersive: false, homeFocus: state.homeFocus + 1 }),
+  patchDraft: (patch: Partial<Draft>) => set({ draft: { ...state.draft, ...patch } }),
+  /** 打开设置（`section`：直接到那一部分）。再打开一次是关掉 */
+  openSettings: (section?: SettingsSection) => {
+    if (state.view === "settings" && !section) return store.closeSettings();
+    set({
+      view: "settings",
+      settingsFrom: state.view === "settings" ? state.settingsFrom : state.view,
+      settingsSection: section ?? state.settingsSection,
+      immersive: false,
+    });
   },
-  /** 关闭新建连接标签。没有会话时它是唯一的标签，不能关 */
-  closeDraft: () => {
-    if (!state.draft || state.sessions.length === 0) return;
-    // 它在最右边：关掉后显示左边那个
-    const view = state.view === "new" ? state.sessions[state.sessions.length - 1].id : state.view;
-    set({ draft: null, view });
+  setSettingsSection: (settingsSection: SettingsSection) => set({ settingsSection }),
+  /** 关掉设置：回到打开它之前的地方（那个会话已经关了的话回主页） */
+  closeSettings: () => {
+    if (state.view !== "settings") return;
+    const back = state.settingsFrom;
+    const ok = back === "grid" ? showGrid(state) : state.sessions.some((s) => s.id === back);
+    set({ view: ok ? back : "home" });
   },
-  /** 连上了：新建连接标签变成这个会话的标签 */
+  /** 连上了：切到这个会话的标签，主页上的连接清空（画质的选择留着） */
   add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: null,
+      draft: { ...emptyDraft(), preset: state.draft.preset },
       recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
@@ -289,14 +325,11 @@ export const store = {
       { code: s.code, name: s.hostName, settings },
       ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
     ].slice(0, MAX_RECENT);
-    let { view, draft } = state;
-    if (sessions.length === 0) {
-      draft = draft ?? emptyDraft();
-      view = "new";
-    } else if (view === id) {
-      view = sessions[idx]?.id ?? (draft ? "new" : sessions[idx - 1].id);
+    let { view } = state;
+    if (view === id || (view === "grid" && !sessions.some(isDesktop))) {
+      view = sessions[idx]?.id ?? sessions[idx - 1]?.id ?? "home";
     }
-    set({ sessions, view, draft, recent, immersive: view === state.view ? state.immersive : false });
+    set({ sessions, view, recent, immersive: view === state.view ? state.immersive : false });
   },
   /** 拖动标签：把会话移到第 `to` 个（只在会话之间排序） */
   move: (id: string, to: number) => {

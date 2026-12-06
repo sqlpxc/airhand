@@ -6,9 +6,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { Backend, PopoutFrames, SavedDevice, ServerConfig, ServerSettings, UpdateStatus, Updates, WindowFrame } from "../api";
+import type {
+  Backend,
+  HostState,
+  LocalHost,
+  PopoutFrames,
+  SavedDevice,
+  ServerConfig,
+  ServerSettings,
+  UpdateStatus,
+  Updates,
+  WindowFrame,
+} from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
+import type { ThemePref } from "../theme";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -61,12 +73,20 @@ const serverSettings: ServerSettings = {
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
 };
 
+/** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */
+const host: LocalHost = {
+  state: () => invoke<HostState>("host_state"),
+  onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
+  run: (action) => invoke<void>("app_action", { action }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly host = host;
 
   constructor() {
     super(() => invoke<string>("console_url"));
@@ -86,6 +106,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setLanguage(lang: Lang) {
     return invoke<void>("set_language", { lang });
+  }
+
+  setTheme(theme: ThemePref) {
+    return invoke<void>("set_theme", { theme });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

@@ -145,8 +145,10 @@ pub struct Settings {
     pub server_fp: String,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
-    /// 界面语言（`language`）：托盘菜单、控制台里选过的。`None`：没选过，跟随系统语言
+    /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
+    /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
+    pub theme: crate::theme::Theme,
     /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
@@ -189,6 +191,7 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
+            theme: crate::theme::Theme::System,
             privacy_mode: true,
             lock_on_end: true,
             remote_terminal: true,
@@ -341,6 +344,12 @@ fn parse(text: &str) -> Result<Settings> {
         s.language = Lang::from_code(v);
         if s.language.is_none() {
             warn!("config.toml: unknown language {v:?}, following the system language");
+        }
+    }
+    if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
+        match crate::theme::Theme::from_code(v) {
+            Some(t) => s.theme = t,
+            None => warn!("config.toml: unknown theme {v:?}, following the system"),
         }
     }
     #[cfg(target_os = "linux")]
@@ -553,16 +562,16 @@ fn put_server(doc: &mut DocumentMut, c: &ServerChoice) {
 /// `server` 前面的说明（控制台里改的时候加上；模板里只有注释掉的示例）
 fn server_note() -> String {
     tr!(
-        "# 中转服务器地址 host:port（UDP），在控制台里修改时记下（点标签栏右侧的服务器状态）。删掉这一项就用编译进程序的地址\n",
-        "# Relay server address host:port (UDP), saved when you change it in the console (click the server status on the right of the tab bar). Delete this line to use the address built into the program\n"
+        "# 中转服务器地址 host:port（UDP），在主窗口的设置 → 服务器里修改时记下。删掉这一项就用编译进程序的地址\n",
+        "# Relay server address host:port (UDP), saved when you change it in the main window's Settings → Server. Delete this line to use the address built into the program\n"
     )
 }
 
 /// `server_fp` 前面的说明
 fn server_fp_note() -> String {
     tr!(
-        "# 中转服务器证书的 SHA-256 指纹，在控制台里修改时记下。\"\" 表示不固定：第一次连接时记住服务器的证书。删掉这一项就用编译进程序的指纹\n",
-        "# SHA-256 fingerprint of the relay server certificate, saved when you change it in the console. \"\" means no fixed fingerprint: the server's certificate is remembered on the first connection. Delete this line to use the built-in fingerprint\n"
+        "# 中转服务器证书的 SHA-256 指纹，在主窗口的设置 → 服务器里修改时记下。\"\" 表示不固定：第一次连接时记住服务器的证书。删掉这一项就用编译进程序的指纹\n",
+        "# SHA-256 fingerprint of the relay server certificate, saved when you change it in the main window's Settings → Server. \"\" means no fixed fingerprint: the server's certificate is remembered on the first connection. Delete this line to use the built-in fingerprint\n"
     )
 }
 
@@ -657,12 +666,12 @@ fn template() -> String {
 #[cfg(windows)]
 fn template_windows(server: &str, fp: &str) -> String {
     tr!(
-        r#"# Airhand 配置文件。修改后要重新启动 Airhand 才生效（托盘菜单"退出"，然后再打开 Airhand）。
-# 这个文件由 Airhand 维护（保存控制码、开机自动启动、界面语言、控制台的"我的设备"），手动修改的内容和注释都会保留。
+        r#"# Airhand 配置文件。修改后要重新启动 Airhand 才生效（托盘菜单"退出 Airhand"，然后再打开 Airhand）。
+# 这个文件由 Airhand 维护（保存控制码、开机自动启动、界面语言、主窗口的"我的设备"），手动修改的内容和注释都会保留。
 # 不小心删掉了也没关系：Airhand 会按默认配置重新生成，控制码和我的设备不会丢。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
-# 服务器地址和下面的证书指纹也可以在控制台里修改（点标签栏右侧的服务器状态），马上生效
+# 服务器地址和下面的证书指纹也可以在主窗口的设置 → 服务器里修改，马上生效
 # server = "relay.example.com:4433"
 
 # 中转服务器证书的 SHA-256 指纹（服务器日志里打印的 64 位十六进制，可以用 : 或空格分隔）。
@@ -670,20 +679,20 @@ fn template_windows(server: &str, fp: &str) -> String {
 # server_fp = ""
 
 # 开机自动启动。为所有用户安装时：开机后被控端服务自动运行（登录之前也能被控制），登录后显示托盘图标；
-# 仅为当前用户安装时：这个用户登录后自动打开 Airhand。托盘菜单里也可以切换
+# 仅为当前用户安装时：这个用户登录后自动在托盘里打开 Airhand。主窗口的设置 → 本机里也可以切换
 autostart = true
 
 # 控制码：第一次连上服务器时由服务器分配，之后一直使用同一个（重启、掉线、升级都不变）。
-# 托盘菜单"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
+# 主窗口主页上的"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
 # secret 是取回这个控制码的凭据，用 Windows DPAPI 加密过，只有这台电脑上的 Airhand 能解开
 [code]
 "#,
-        r#"# Airhand configuration. Restart Airhand after editing it (tray menu "Quit", then open Airhand again).
-# Airhand maintains this file (it saves the control code, the autostart setting, the UI language and the console's "My devices"); your edits and comments are kept.
+        r#"# Airhand configuration. Restart Airhand after editing it (tray menu "Quit Airhand", then open Airhand again).
+# Airhand maintains this file (it saves the control code, the autostart setting, the UI language and the main window's "My devices"); your edits and comments are kept.
 # If it gets deleted by accident, Airhand recreates it with the default settings, keeping the control code and your devices.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
-# The address and the certificate fingerprint below can also be changed in the console (click the server status on the right of the tab bar), taking effect right away
+# The address and the certificate fingerprint below can also be changed in the main window's Settings → Server, taking effect right away
 # server = "relay.example.com:4433"
 
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
@@ -691,11 +700,11 @@ autostart = true
 # server_fp = ""
 
 # Start with Windows. Installed for all users: the host service runs after boot (the computer can be controlled before anyone signs in),
-# and the tray icon shows up after signing in. Installed just for one user: Airhand opens when that user signs in. Can also be changed in the tray menu
+# and the tray icon shows up after signing in. Installed just for one user: Airhand starts in the tray when that user signs in. Can also be changed in the main window's Settings → This device
 autostart = true
 
 # Control code: assigned by the server the first time, then always the same (across restarts, disconnects and upgrades).
-# "Change control code" in the tray menu gets a new one; delete code and secret to get a new one at the next start.
+# "Change control code" on the main window's home page gets a new one; delete code and secret to get a new one at the next start.
 # secret proves to the server that this computer owns the code. It's encrypted with Windows DPAPI, only Airhand on this computer can read it
 [code]
 "#
@@ -707,20 +716,20 @@ autostart = true
 fn template_user(server: &str, fp: &str) -> String {
     let quit = if cfg!(target_os = "macos") {
         tr!(
-            "菜单栏图标的菜单里选\"退出\"",
-            "\"Quit\" in the menu bar icon's menu"
+            "菜单栏图标的菜单里选\"退出 Airhand\"",
+            "\"Quit Airhand\" in the menu bar icon's menu"
         )
     } else {
-        tr!("托盘菜单\"退出\"", "tray menu \"Quit\"")
+        tr!("托盘菜单\"退出 Airhand\"", "tray menu \"Quit Airhand\"")
     };
     tr!(
         r#"# Airhand 配置文件。修改后要重新启动 Airhand 才生效（{quit}，然后再打开 Airhand）。
-# 这个文件由 Airhand 维护（保存控制码、界面语言和控制台的"我的设备"），手动修改的内容和注释都会保留。
+# 这个文件由 Airhand 维护（保存控制码、界面语言和主窗口的"我的设备"），手动修改的内容和注释都会保留。
 # 不小心删掉了也没关系：Airhand 会按默认配置重新生成，控制码和我的设备不会丢。
 # 里面的控制码能用来控制电脑，所以只有你的账户能读写这个文件（权限 600），不要发给别人。
 
 # 中转服务器地址 host:port（UDP）。不设置时使用编译进程序的地址：{server}
-# 服务器地址和下面的证书指纹也可以在控制台里修改（点标签栏右侧的服务器状态），马上生效
+# 服务器地址和下面的证书指纹也可以在主窗口的设置 → 服务器里修改，马上生效
 # server = "relay.example.com:4433"
 
 # 中转服务器证书的 SHA-256 指纹（服务器日志里打印的 64 位十六进制，可以用 : 或空格分隔）。
@@ -728,17 +737,17 @@ fn template_user(server: &str, fp: &str) -> String {
 # server_fp = ""
 
 # 本机的控制码：第一次连上服务器时由服务器分配，之后一直使用同一个（重启、掉线、升级都不变）。
-# 菜单里"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
+# 主窗口主页上的"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
 # secret 是取回这个控制码的凭据
 [code]
 "#,
         r#"# Airhand configuration. Restart Airhand after editing it ({quit}, then open Airhand again).
-# Airhand maintains this file (it saves the control code, the UI language and the console's "My devices"); your edits and comments are kept.
+# Airhand maintains this file (it saves the control code, the UI language and the main window's "My devices"); your edits and comments are kept.
 # If it gets deleted by accident, Airhand recreates it with the default settings, keeping the control code and your devices.
 # The control codes in it can be used to control computers, so only your account can read and write it (mode 600). Don't share it.
 
 # Relay server address host:port (UDP). Without it the address built into the program is used: {server}
-# The address and the certificate fingerprint below can also be changed in the console (click the server status on the right of the tab bar), taking effect right away
+# The address and the certificate fingerprint below can also be changed in the main window's Settings → Server, taking effect right away
 # server = "relay.example.com:4433"
 
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
@@ -746,7 +755,7 @@ fn template_user(server: &str, fp: &str) -> String {
 # server_fp = ""
 
 # This computer's control code: assigned by the server the first time, then always the same (across restarts, disconnects and upgrades).
-# "Change control code" in the menu gets a new one; delete code and secret to get a new one at the next start.
+# "Change control code" on the main window's home page gets a new one; delete code and secret to get a new one at the next start.
 # secret proves to the server that this computer owns the code
 [code]
 "#
@@ -766,8 +775,8 @@ fn devices_comment() -> String {
         "code is the remote computer's control code: anyone who has it can control that computer."
     );
     tr!(
-        "# 我的设备：控制台连接过的电脑，连上时自动保存（\"新建连接\"页里的\"我的设备\"，最多 50 台）。\n# {how}\n",
-        "# My devices: computers the console has connected to, saved automatically (\"My devices\" on the New connection page, up to 50).\n# {how}\n"
+        "# 我的设备：主窗口连接过的电脑，连上时自动保存（主页上的\"我的设备\"，最多 50 台）。\n# {how}\n",
+        "# My devices: computers the main window has connected to, saved automatically (\"My devices\" on the home page, up to 50).\n# {how}\n"
     )
 }
 
@@ -811,6 +820,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         .and_then(Lang::from_code)
     {
         put_language(&mut doc, lang);
+    }
+    if let Some(t) = old
+        .get("theme")
+        .and_then(Item::as_str)
+        .and_then(crate::theme::Theme::from_code)
+    {
+        put_theme(&mut doc, t);
     }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
@@ -1102,7 +1118,28 @@ fn put_language(doc: &mut DocumentMut, lang: Lang) {
     );
 }
 
-/// 保存"结束远程后锁屏"（托盘菜单里切换的）
+/// 保存主窗口的外观（设置里切换的）
+pub fn save_theme(theme: crate::theme::Theme) -> Result<()> {
+    edit(|doc| {
+        put_theme(doc, theme);
+        Ok(())
+    })
+}
+
+/// 写入 `theme`（模板里没有：默认跟随系统。加上时带一段说明）
+fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
+    put_setting(doc, "theme", toml_edit::value(theme.code()), theme_note);
+}
+
+/// `theme` 前面的说明
+fn theme_note() -> String {
+    tr!(
+        "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
+        "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
+    )
+}
+
+/// 保存"结束远程后锁屏"（主窗口的设置里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
         put_lock_on_end(doc, on);
@@ -1118,12 +1155,12 @@ fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
 /// `lock_on_end` 前面的说明
 fn lock_on_end_note() -> String {
     tr!(
-        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单\"结束远程后锁屏\"里切换时记下\n",
-        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch \"Lock screen when remote control ends\" in the tray menu\n"
+        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在主窗口的设置 → 本机里切换时记下\n",
+        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the main window's Settings → This device\n"
     )
 }
 
-/// 保存"允许远程终端"（托盘菜单里切换的）
+/// 保存"允许远程终端"（主窗口的设置里切换的）
 pub fn save_remote_terminal(on: bool) -> Result<()> {
     edit(|doc| {
         put_remote_terminal(doc, on);
@@ -1144,8 +1181,8 @@ fn put_remote_terminal(doc: &mut DocumentMut, on: bool) {
 /// `remote_terminal` 前面的说明
 fn remote_terminal_note() -> String {
     tr!(
-        "# 允许远程终端：配对过的控制端不看画面，以登录的用户的身份在这台电脑上开命令行终端。在托盘菜单\"允许远程终端\"里切换时记下。\n# 终端里跑什么 shell 可以用 terminal_shell 改（Windows 是一整条命令行，macOS / Linux 是 shell 的路径），重新启动后生效\n",
-        "# Allow remote terminal: paired controllers can open a command-line terminal on this computer as the signed-in user, without the screen. Saved when you switch \"Allow remote terminal\" in the tray menu.\n# Change the shell with terminal_shell (a whole command line on Windows, the shell's path on macOS / Linux); takes effect after a restart\n"
+        "# 允许远程终端：配对过的控制端不看画面，以登录的用户的身份在这台电脑上开命令行终端。在主窗口的设置 → 本机里切换时记下。\n# 终端里跑什么 shell 可以用 terminal_shell 改（Windows 是一整条命令行，macOS / Linux 是 shell 的路径），重新启动后生效\n",
+        "# Allow remote terminal: paired controllers can open a command-line terminal on this computer as the signed-in user, without the screen. Saved when you switch it in the main window's Settings → This device.\n# Change the shell with terminal_shell (a whole command line on Windows, the shell's path on macOS / Linux); takes effect after a restart\n"
     )
 }
 
@@ -1170,8 +1207,8 @@ fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
 /// `prevent_sleep` 前面的说明
 fn prevent_sleep_note() -> String {
     tr!(
-        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏图标的菜单\"不自动睡眠\"里切换时记下\n",
-        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch \"Prevent automatic sleeping\" in the menu bar icon's menu\n"
+        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在主窗口的设置 → 本机里切换时记下\n",
+        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch it in the main window's Settings → This device\n"
     )
 }
 
@@ -1192,8 +1229,8 @@ fn put_pause_awdl(doc: &mut DocumentMut, on: bool) {
 /// `pause_awdl` 前面的说明
 fn pause_awdl_note() -> String {
     tr!(
-        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏图标的菜单\"远程控制时暂停隔空投送\"里打开、关掉时记下\n",
-        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch \"Pause AirDrop during remote control\" in the menu bar icon's menu\n"
+        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在主窗口的设置 → 本机里打开、关掉时记下\n",
+        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch it in the main window's Settings → This device\n"
     )
 }
 
@@ -1229,24 +1266,24 @@ fn put_check_updates(doc: &mut DocumentMut, on: bool) {
 /// `update_channel` 前面的说明
 fn update_channel_note() -> String {
     tr!(
-        "# 更新通道：\"stable\"（正式版，默认）或 \"prerelease\"（预发布版：也升级到正在测试的 -rc 版本，新功能来得早，可能不稳定）。在托盘菜单、控制台的设置里切换时记下。只往新版本升级：换回正式版不会降级\n",
-        "# Update channel: \"stable\" (releases, the default) or \"prerelease\" (also the -rc versions being tested: new features sooner, possibly unstable). Saved when you switch it in the tray menu or the console's settings. Updates only go forward: switching back to stable doesn't downgrade\n"
+        "# 更新通道：\"stable\"（正式版，默认）或 \"prerelease\"（预发布版：也升级到正在测试的 -rc 版本，新功能来得早，可能不稳定）。在主窗口的设置 → 更新里切换时记下。只往新版本升级：换回正式版不会降级\n",
+        "# Update channel: \"stable\" (releases, the default) or \"prerelease\" (also the -rc versions being tested: new features sooner, possibly unstable). Saved when you switch it in the main window's Settings → Updates. Updates only go forward: switching back to stable doesn't downgrade\n"
     )
 }
 
 /// `check_updates` 前面的说明
 fn check_updates_note() -> String {
     tr!(
-        "# 自动检查更新（启动后和每 6 小时问一次 GitHub）。发现新版本只提示，点了\"更新\"才下载安装。在托盘菜单、控制台的设置里切换时记下\n",
-        "# Check for updates automatically (asks GitHub after starting and every 6 hours). A new version is only announced; it's downloaded and installed when you click \"Update\". Saved when you switch it in the tray menu or the console's settings\n"
+        "# 自动检查更新（启动后和每 6 小时问一次 GitHub）。发现新版本只提示，点了\"更新\"才下载安装。在主窗口的设置 → 更新里切换时记下\n",
+        "# Check for updates automatically (asks GitHub after starting and every 6 hours). A new version is only announced; it's downloaded and installed when you click \"Update\". Saved when you switch it in the main window's Settings → Updates\n"
     )
 }
 
 /// `language` 前面的说明
 fn language_note() -> String {
     tr!(
-        "# 界面语言：\"zh\"（简体中文）或 \"en\"（English），在托盘菜单或控制台里切换时记下。删掉这一项就跟随系统语言\n",
-        "# UI language: \"zh\" (Simplified Chinese) or \"en\" (English), saved when you switch it in the tray menu or the console. Delete this line to follow the system language\n"
+        "# 界面语言：\"zh\"（简体中文）或 \"en\"（English），在主窗口的设置里切换时记下。删掉这一项就跟随系统语言\n",
+        "# UI language: \"zh\" (Simplified Chinese) or \"en\" (English), saved when you switch it in the main window's settings. Delete this line to follow the system language\n"
     )
 }
 
@@ -2133,6 +2170,27 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(parse(&again).unwrap().language, Some(Lang::Zh));
         assert_eq!(again.matches("language = ").count(), 1);
+    }
+
+    /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
+    #[test]
+    fn theme_is_saved() {
+        use crate::theme::Theme;
+        assert_eq!(parse("").unwrap().theme, Theme::System);
+        assert_eq!(parse("theme = \"dark\"").unwrap().theme, Theme::Dark);
+        assert_eq!(parse("theme = \"purple\"").unwrap().theme, Theme::System);
+
+        let mut doc: DocumentMut = template().parse().unwrap();
+        put_theme(&mut doc, Theme::Light);
+        put_theme(&mut doc, Theme::Dark);
+        let text = doc.to_string();
+        assert_eq!(text.matches("theme = ").count(), 1);
+        assert_eq!(text.matches(theme_note().lines().next().unwrap()).count(), 1);
+        assert!(text.find("theme = \"dark\"").unwrap() < text.find("[code]").unwrap());
+        assert_eq!(parse(&text).unwrap().theme, Theme::Dark);
+
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(parse(&again).unwrap().theme, Theme::Dark);
     }
 
     /// 我的设备写在 [code] 后面，带一段说明；再次保存时整个换掉，说明只有一份；删光了就没有 [[device]]

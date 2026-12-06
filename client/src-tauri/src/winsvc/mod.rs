@@ -450,14 +450,14 @@ fn forget_startup_disabled(root: HKEY) -> Result<()> {
     Ok(())
 }
 
-/// 登录时启动托盘（所有用户）
+/// 登录时启动托盘（所有用户）：只在托盘里，不打开主窗口（[`crate::BACKGROUND_ARG`]）
 fn set_run_key(on: bool) -> Result<()> {
     let key = HSTRING::from(RUN_KEY);
     let name = HSTRING::from(SERVICE_NAME);
     unsafe {
         if on {
             let exe = std::env::current_exe()?;
-            let value: Vec<u16> = format!("\"{}\"", exe.display())
+            let value: Vec<u16> = format!("\"{}\" {}", exe.display(), crate::BACKGROUND_ARG)
                 .encode_utf16()
                 .chain([0])
                 .collect();
