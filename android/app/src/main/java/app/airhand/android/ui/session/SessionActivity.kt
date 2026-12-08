@@ -327,6 +327,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
         session?.setZoom(zoomed, shownW, shownH)
     }
 
+    override fun onViewport(size: Pair<Int, Int>?) {
+        session?.setViewport(size)
+    }
+
     override fun onInput(events: List<Any>, now: Boolean) {
         session?.input(events, now)
     }

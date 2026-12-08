@@ -117,6 +117,14 @@ final class RemoteSession {
     @ObservationIgnored private var zoomShown: CGSize?
     @ObservationIgnored private var zoomWanted: CGSize?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
+    /// 远程画面有多少像素（画面视图告诉的，见 setViewport）。不放大时不向对方要比这更大的画面
+    @ObservationIgnored private var viewport: CGSize?
+    @ObservationIgnored private var viewportWanted: CGSize?
+    @ObservationIgnored private var viewportWork: DispatchWorkItem?
+    /// 还没有画面视图时（连接的时候在首页）按窗口估计的，见 viewportPixels
+    @ObservationIgnored private let windowPixels: CGSize?
+    /// iPhone 上远程画面跟着对方横 / 竖（iPad 随意转）
+    @ObservationIgnored private let followsRemoteOrientation = UIDevice.current.userInterfaceIdiom == .phone
     @ObservationIgnored private var frameLimit: (Codec, Int)?
     @ObservationIgnored private var handlerIds: [UUID] = []
     @ObservationIgnored private var grantName = ""
@@ -137,6 +145,7 @@ final class RemoteSession {
         avSyncOn = app.settings.avSync
         let codec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
         quality = Preset.of(app.settings.preset).quality(codec)
+        windowPixels = Self.keyWindowPixels()
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
@@ -501,11 +510,35 @@ final class RemoteSession {
 
     private func decodableMaxShort(_ q: Quality) -> Int {
         var s = q.maxShort
-        if let d = displays.first(where: { $0.index == currentDisplay }), let z = zoomShown {
-            s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, z.width, z.height))
+        if let d = displays.first(where: { $0.index == currentDisplay }) {
+            if let z = zoomShown {
+                // 放大了：按放大后显示的大小往上取档，可以比画质设置的更清楚；“原画”（不限）也只要放大后显示得出来的
+                let need = VideoFit.zoomMaxShort(d.width, d.height, z.width, z.height)
+                s = s == 0 ? need : VideoFit.looser(s, need)
+            } else if let v = viewportPixels(d) {
+                // 没放大：不要比屏幕上显示得出来的更多的像素。多出来的解码之后又被缩掉，白白发热、费电、占带宽
+                // （“原画”向 4K 的电脑要 4K，iPad mini 只显示得出约 2266×1275）
+                s = VideoFit.stricter(s, VideoFit.viewMaxShort(d.width, d.height, v.width, v.height))
+            }
         }
         if let (c, limit) = frameLimit, c == q.codec { s = VideoFit.stricter(s, limit) }
         return s
+    }
+
+    /// 远程画面有多少像素。还没有画面视图时按窗口估计：iPhone 上画面会转成和对方一样的横 / 竖
+    private func viewportPixels(_ d: DisplayInfo) -> CGSize? {
+        if let v = viewport { return v }
+        guard var v = windowPixels else { return nil }
+        if followsRemoteOrientation, (v.width > v.height) != (d.width > d.height) { v = CGSize(width: v.height, height: v.width) }
+        return v
+    }
+
+    private static func keyWindowPixels() -> CGSize? {
+        guard let w = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
+        let b = w.bounds.size
+        let s = w.screen.scale
+        guard b.width > 0, b.height > 0, s > 0 else { return nil }
+        return CGSize(width: b.width * s, height: b.height * s)
     }
 
     private func onTooLarge(_ c: Codec, _ w: Int, _ h: Int) {
@@ -578,6 +611,21 @@ final class RemoteSession {
         }
         zoomWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
+    }
+
+    /// 远程画面视图有多大（像素，整个视图：键盘盖住的部分也算，键盘开开关关不用换分辨率）。
+    /// 第一次马上用；之后变了（转屏、调窗口大小）等它停下来一会儿再发，免得对方一直重建编码器
+    func setViewport(_ px: CGSize) {
+        guard px.width > 0, px.height > 0, px != viewportWanted else { return }
+        let first = viewportWanted == nil
+        viewportWanted = px
+        viewportWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            self?.viewport = px
+            self?.refreshSettings()
+        }
+        viewportWork = w
+        if first { w.perform() } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w) }
     }
 
     /// 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低
@@ -814,6 +862,21 @@ enum VideoFit {
         let need = CGFloat(short) * min(shownW / CGFloat(srcW), shownH / CGFloat(srcH)) / 1.04
         guard let step = zoomSteps.first(where: { CGFloat($0) >= need }) else { return 0 }
         return step >= short ? 0 : step
+    }
+
+    /// 请求的短边不小于这个值（与桌面控制台的 MIN_VIEW_SHORT、Android 的 MIN_SHORT 相同）
+    static let minShort = 360
+    /// 收到的画面比显示区域小、但放大不到这么多时按 1:1 显示，不做接近 1 倍的缩放（每个像素都和旁边的混在一起，文字发虚）
+    static let snap: CGFloat = 1.04
+
+    /// 对方的屏幕 `srcW`×`srcH`（像素）整个显示在 `viewW`×`viewH`（像素）里要的短边上限；放得下、不用缩小时是 0（不限）。
+    /// 被控端按它缩出来的画面四舍五入之后也不会超出显示区域，收到之后按 1:1 显示（见 snap）。
+    /// 和桌面控制台的 viewMaxShort（client/src/lib/fit.ts）一样
+    static func viewMaxShort(_ srcW: Int, _ srcH: Int, _ viewW: CGFloat, _ viewH: CGFloat) -> Int {
+        guard srcW > 0, srcH > 0, viewW > 0, viewH > 0 else { return 0 }
+        let s = min(viewW / CGFloat(srcW), viewH / CGFloat(srcH))
+        if s >= 1 { return 0 }
+        return max(minShort, Int((CGFloat(min(srcW, srcH)) * s + 1e-6).rounded(.down)))
     }
 
     static func stricter(_ a: Int, _ b: Int) -> Int { a == 0 ? b : (b == 0 ? a : min(a, b)) }

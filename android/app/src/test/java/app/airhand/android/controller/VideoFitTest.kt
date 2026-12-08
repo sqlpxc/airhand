@@ -99,4 +99,40 @@ class VideoFitTest {
         assertEquals(2160, VideoFit.looser(2160, VideoFit.zoomMaxShort(3840, 2160, 2304f, 1296f)))
         assertEquals(1440, VideoFit.looser(1080, VideoFit.zoomMaxShort(3840, 2160, 2304f, 1296f)))
     }
+
+    /** 和桌面控制台 client/tests/fit.test.ts、iOS 的 VideoFitTests 同样的用例 */
+    @Test
+    fun viewMaxShortAsksForWhatTheViewShows() {
+        assertEquals(0, VideoFit.viewMaxShort(1920, 1080, 1920, 1080))
+        assertEquals(0, VideoFit.viewMaxShort(1920, 1080, 2560, 1400))
+        assertEquals(1079, VideoFit.viewMaxShort(1920, 1080, 1919, 1080))
+        assertEquals(VideoFit.MIN_SHORT, VideoFit.viewMaxShort(2880, 1800, 320, 200))
+        assertEquals(0, VideoFit.viewMaxShort(0, 0, 100, 100))
+        assertEquals(0, VideoFit.viewMaxShort(1920, 1080, 0, 0))
+        // 4K 的电脑在 3392×2400 的平板、2400×1080 的手机上横着看
+        assertEquals(1908, VideoFit.viewMaxShort(3840, 2160, 3392, 2400))
+        assertEquals(1080, VideoFit.viewMaxShort(3840, 2160, 2400, 1080))
+    }
+
+    /** 桌面被控端按要的短边上限编出来的画面放得进视图，而且和它差不多大：按 1:1 显示（不缩放第二次） */
+    @Test
+    fun requestedFrameFitsTheViewAndShowsOneToOne() {
+        val screens = listOf(3840 to 2160, 2560 to 1440, 2560 to 1600, 3024 to 1964, 1920 to 1080, 5120 to 2880, 1080 to 2400)
+        val views = listOf(3392 to 2400, 2400 to 3392, 2400 to 1080, 1080 to 2400, 2560 to 1600, 1920 to 1200)
+        for ((w, h) in screens) {
+            for ((vw, vh) in views) {
+                val ms = VideoFit.viewMaxShort(w, h, vw, vh)
+                if (ms == 0) {
+                    assertTrue("${w}x$h in ${vw}x$vh", w <= vw && h <= vh)
+                    continue
+                }
+                val (fw, fh) = VideoFit.sizes(w, h, ms)[1]
+                assertTrue("${w}x$h in ${vw}x$vh: ${fw}x$fh", fw <= vw && fh <= vh)
+                if (ms > VideoFit.MIN_SHORT) {
+                    val s = minOf(vw.toFloat() / fw, vh.toFloat() / fh)
+                    assertTrue("${w}x$h in ${vw}x$vh: ${fw}x$fh would be scaled by $s", s < VideoFit.SNAP)
+                }
+            }
+        }
+    }
 }

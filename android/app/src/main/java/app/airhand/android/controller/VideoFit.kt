@@ -1,5 +1,6 @@
 package app.airhand.android.controller
 
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -10,18 +11,37 @@ import kotlin.math.roundToInt
  * * 让画面尺寸落在本机解码器的能力范围内：电视的硬件解码器常常只到 1080p（约 8160 个宏块），
  *   或者只到 4096×2304 这类横着的尺寸，竖屏手机原样的 1080×2400 放不下：解码器起不来或者解不出画面，
  *   一直黑屏（最低画质的 720×1600 就没事）；
+ * * 没放大时不要比屏幕上显示得出来的更大的画面（[viewMaxShort]），多出来的解码之后又被缩掉；
  * * 双指放大之后要更清楚的画面（[zoomMaxShort]），不然放大的只是原来那点像素。
  */
 object VideoFit {
-    /** 缩到这么小还放不下，多半是解码器报的能力不对：不再缩，照原样 */
-    private const val MIN_SHORT = 360
+    /**
+     * 缩到这么小还放不下，多半是解码器报的能力不对：不再缩，照原样。按显示的大小要的也不小于它
+     * （和桌面控制台的 MIN_VIEW_SHORT 相同）
+     */
+    const val MIN_SHORT = 360
     private const val STEP = 8
 
     /** 放大时要的分辨率按这几档（和画质设置里的分辨率一样）往上取，再往上就是原始分辨率 */
     private val ZOOM_STEPS = intArrayOf(720, 1080, 1440, 2160)
 
-    /** 放大不到这个比例就不再要更高的一档（和桌面控制台的 fit.ts 的 SNAP 一样） */
-    private const val SNAP = 1.04f
+    /**
+     * 放大不到这个比例就不再要更高的一档；收到的画面比显示区域小、但放大不到这么多时按 1:1 显示
+     * （和桌面控制台的 fit.ts 的 SNAP 一样）
+     */
+    const val SNAP = 1.04f
+
+    /**
+     * 没放大时要的短边上限：对方的屏幕 `srcW`×`srcH`（像素）整个显示在 `viewW`×`viewH`（本机像素）里要多大的画面；
+     * 放得下、不用缩小时是 0（不限）。桌面被控端按它缩出来的画面四舍五入之后也不会超出显示区域，收到之后按 1:1 显示
+     * （见 [SNAP]）。和桌面控制台的 viewMaxShort（client/src/lib/fit.ts）一样
+     */
+    fun viewMaxShort(srcW: Int, srcH: Int, viewW: Int, viewH: Int): Int {
+        if (srcW <= 0 || srcH <= 0 || viewW <= 0 || viewH <= 0) return 0
+        val s = min(viewW.toDouble() / srcW, viewH.toDouble() / srcH)
+        if (s >= 1.0) return 0
+        return max(MIN_SHORT, floor(min(srcW, srcH) * s + 1e-6).toInt())
+    }
 
     /**
      * 双指放大之后要的短边上限：对方的屏幕 `srcW`×`srcH`（像素）整个画面放大到 `shownW`×`shownH`（本机像素）时，

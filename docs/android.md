@@ -47,6 +47,8 @@ Two **touch input modes** (two big buttons under Mouse & touch in the menu switc
 
 When the remote phone runs Android 7 (no continuous multi-finger gestures), only one finger is passed through and pinching zooms the local view.
 
+Besides the resolution cap, the picture is never larger than what the screen actually shows: when the remote screen is larger than this phone's or tablet's (Original on a 4K computer, say), the host scales straight to the screen size and the picture is shown 1:1 instead of being scaled a second time (sharper text, and far fewer pixels to decode, so the device runs cooler and uses less power). Opening the keyboard doesn't change the resolution; after rotating or resizing in split screen, it changes once things settle. On a TV set to Fill or Stretch the screen size doesn't limit the resolution.
+
 After you pinch to zoom the local view, a moment after your fingers stop the app asks the remote side for a sharper picture (based on the zoomed size, rounded up to 720p / 1080p / 1440p / 4K, at most the remote screen's native resolution, a bit less if this device's decoder can't take it), and goes back to the quality setting's resolution when you zoom out. The bitrate cap stays the same: moving content may look a little softer than before, still content sharpens up within a few frames.
 
 - In trackpad mode the pointer is drawn locally (with the remote shape), so it moves without lag; in touch mode a fading circle shows where you tapped

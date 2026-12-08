@@ -493,8 +493,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
         }
+        // 不向对方要比这里显示得出来的更大的画面（见 RemoteSession.decodableMaxShort）
+        session.setViewport(CGSize(width: b.width * pixelScale, height: b.height * pixelScale))
         layoutVideo()
     }
+
+    /// 屏幕像素 / 点
+    private var pixelScale: CGFloat { view.window?.screen.scale ?? max(traitCollection.displayScale, 1) }
 
     /// 画面能用的区域：去掉键盘和导航键
     private func availableRect() -> CGRect {
@@ -504,11 +509,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return r
     }
 
-    /// 画面整个按比例放进可用区域（适应屏幕）
+    /// 画面整个按比例放进可用区域（适应屏幕）。收到的画面是按屏幕的大小要的（见 RemoteSession.setViewport），
+    /// 比可用区域小一点点（放大不到 VideoFit.snap）时按 1:1 显示：一个画面像素对一个屏幕像素，文字不发虚
     private func fittedRect() -> CGRect {
         let avail = availableRect()
         guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
-        let s = min(avail.width / vs.width, avail.height / vs.height)
+        var s = min(avail.width / vs.width, avail.height / vs.height)
+        let px = pixelScale
+        if s * px >= 1, s * px < VideoFit.snap { s = 1 / px }
         let size = CGSize(width: vs.width * s, height: vs.height * s)
         return CGRect(x: avail.midX - size.width / 2, y: avail.midY - size.height / 2, width: size.width, height: size.height)
     }
@@ -539,9 +547,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         clampOffset()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        video.frame = contentRect.integral
+        video.frame = alignedToPixels(contentRect)
         CATransaction.commit()
         updateCursorLayer()
+    }
+
+    /// 对齐到屏幕像素：1:1 显示时不能因为取整到点又被缩放一点点（例如 1275 像素高取整成 638 点 = 1276 像素）
+    private func alignedToPixels(_ r: CGRect) -> CGRect {
+        let s = pixelScale
+        func a(_ v: CGFloat) -> CGFloat { (v * s).rounded() / s }
+        return CGRect(x: a(r.minX), y: a(r.minY), width: a(r.width), height: a(r.height))
     }
 
     // ───────────────────────────── 方向、模式 ─────────────────────────────
@@ -816,7 +831,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func zoomChanged() {
         let r = contentRect
-        let s = view.window?.screen.scale ?? UIScreen.main.scale
+        let s = pixelScale
         session.setZoom(zoom > 1.05, shown: CGSize(width: r.width * s, height: r.height * s))
     }
 

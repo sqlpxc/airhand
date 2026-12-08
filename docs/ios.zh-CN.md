@@ -37,6 +37,8 @@
 | 双指捏合 | 放大画面，画面跟着指针走 | 放大 / 移动画面 | 〃 |
 | 三指点击 | 打开 / 收起键盘 | 同左 | 〃（键盘在菜单里打开） |
 
+分辨率上限之外，画面也不会超过它在屏幕上实际显示的大小：对方的屏幕比这台 iPhone / iPad 的屏幕大时（例如用“原画”看 4K 的电脑），被控端直接把画面缩到屏幕的大小，这里按 1:1 显示，不再缩放第二次（文字更清楚，也少解码很多像素：iPad mini 上横着看 4K 的电脑，每帧只要原来约三分之一的像素，不那么烫、更省电）。打开键盘不改分辨率；转屏、在 iPad 上调整窗口大小时，停下来之后才切换。
+
 双指放大之后，手指停下一会儿就向对方要更清楚的画面（720p / 1080p / 1440p / 4K 往上取，最多到对方屏幕的原始分辨率），缩回去之后恢复画质设置里的分辨率。
 
 - 触控板模式下指针由本机画出来（形状来自对方），移动没有延迟；触屏模式点按处有一个淡出的圆作为反馈
@@ -145,7 +147,7 @@ flowchart TB
 
 - **一份网络代码**：`crates/airhand-mobile` 是 Android 和 iOS 共用的手机核心（控制端服务的包装、被控端的服务器连接和会话、在途控制和码率、剪贴板文件），Android 在 `android/native` 里包一层 JNI，iOS 在 `ios/native` 里包一层 C 接口（`ios/native/include/airhand.h`，Swift 里 `import AirhandCore`）。命令、事件和 Android 一样是 JSON；会话数据是媒体包（Rust 的内存直接交给 Swift，不再复制）；Rust 不回调 Swift，Swift 的线程阻塞地 `poll`
 - **控制端**和 Android 版是同一套逻辑（`ios/Airhand/Controller/RemoteSession.swift` 对应 `RemoteSession.kt`）：断线自动重连、对方离线时等它上线、凭证作废时的处理、后台降帧、放大时要更清楚的画面
-- **画面**：Annex-B 换成长度前缀、参数集做成格式描述（AV1 从序列头拼 av1C），`VTDecompressionSession` 实时模式同步解码，解完标记“立即显示”交给 `AVSampleBufferDisplayLayer`，不排队等时钟。送进解码器后确认（音画同步时在有界等待队列里确认）；格式、参数集变了，出错，回到前台时重建解码器，从关键帧开始。本机能硬件解码哪些格式（H.264 总是；HEVC、AV1 看芯片）就告诉对方用哪些，按 AV1 > HEVC > H.264 选
+- **画面**：Annex-B 换成长度前缀、参数集做成格式描述（AV1 从序列头拼 av1C），`VTDecompressionSession` 实时模式同步解码，解完标记“立即显示”交给 `AVSampleBufferDisplayLayer`，不排队等时钟。送进解码器后确认（音画同步时在有界等待队列里确认）；格式、参数集变了，出错，回到前台时重建解码器，从关键帧开始。本机能硬件解码哪些格式（H.264 总是；HEVC、AV1 看芯片）就告诉对方用哪些，按 AV1 > HEVC > H.264 选。没放大时按远程画面视图的像素大小算短边上限（`VideoFit.viewMaxShort`，和桌面控制台的 `client/src/lib/fit.ts` 相同），和画质设置的取较严的，放在画质设置的 `maxShort` 里发给对方（手机被控端不看 `view` 命令）；收到的画面比显示区域小不到 4% 时按 1:1 显示、对齐到屏幕像素
 - **声音**：Opus 用系统的 AudioToolbox 解码（不额外带 libopus），抖动缓冲、变速、音画同步时钟和 Android / 网页版是同一套算法；一个 `AVAudioEngine` 同时负责播放和麦克风（同一个引擎才能做回声消除）
 - **输入**：手势（`Gestures.swift`，和 `Gestures.kt` 同一套规则）、软键盘（看不见的输入框，等输入法组完字再发）、外接键盘（HID 键码 → `KeyboardEvent.code`）、外接鼠标（`GCMouse` 的原始移动量、`UIHoverGestureRecognizer` 的位置、锁定指针）、游戏按键，最后都是协议里的输入事件，每 8 ms 合并成一批发出去
 - **被控端**在屏幕广播扩展里（App 切到后台也照样共享）：`Shared/HostRunner.swift` 把 ReplayKit 交来的画面按方向转正、缩到对方要的短边上限，用 VideoToolbox 低延迟模式（H.264 / HEVC，无 B 帧，只在需要时出关键帧）编码；声音重采样到 48 kHz、每 20 ms 一包 Opus，没有声音时不发。在途控制、码率、关键帧都由 Rust 的 `VideoHub` 决定（和 Android 被控端相同）。扩展的内存上限很小（约 50 MB），只保留编码需要的几个缓冲区

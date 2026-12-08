@@ -34,6 +34,7 @@ import androidx.core.view.WindowInsetsCompat
 import app.airhand.android.controller.CursorState
 import app.airhand.android.controller.Input
 import app.airhand.android.controller.PadState
+import app.airhand.android.controller.VideoFit
 import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
@@ -42,6 +43,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sign
 
 /**
@@ -65,6 +67,12 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
         /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
         fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
+
+        /**
+         * 视图有多大（本机像素），没放大时不向对方要比它更大的画面；null：不按视图限制
+         * （铺满 / 拉伸显示时，画面不是整个放进视图里）
+         */
+        fun onViewport(size: Pair<Int, Int>?)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
 
@@ -233,8 +241,13 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         set(v) {
             if (field == v) return
             field = v
+            reportViewport()
             fit()
         }
+
+    private fun reportViewport() {
+        if (width > 0 && height > 0) host.onViewport(if (scaleMode == ScaleMode.FIT) width to height else null)
+    }
 
     /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
@@ -244,7 +257,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         } else {
             val sx = width.toFloat() / videoW
             val sy = height.toFloat() / videoH
-            val s = if (scaleMode == ScaleMode.FILL) max(sx, sy) else min(sx, sy)
+            val s = if (scaleMode == ScaleMode.FILL) max(sx, sy) else fitScale()
             val w = videoW * s
             val h = videoH * s
             content.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
@@ -296,8 +309,15 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     val zoomed: Boolean get() = rel > 1.01f
 
-    private fun fitScale(): Float =
-        if (videoW == 0 || videoH == 0 || width == 0) 0f else min(width.toFloat() / videoW, height.toFloat() / videoH)
+    /**
+     * 完整显示时的缩放比例。收到的画面是按视图的大小要的（见 [Host.onViewport]），比视图小一点点
+     * （放大不到 [VideoFit.SNAP]）时按 1:1 显示：一个画面像素对一个屏幕像素，不做接近 1 倍的缩放（文字发虚）
+     */
+    private fun fitScale(): Float {
+        if (videoW == 0 || videoH == 0 || width == 0) return 0f
+        val s = min(width.toFloat() / videoW, height.toFloat() / videoH)
+        return if (s >= 1f && s < VideoFit.SNAP) 1f else s
+    }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
@@ -306,6 +326,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        reportViewport()
         if (!zoomed || scaleMode != ScaleMode.FIT || oldw == 0 || oldh == 0 || content.width() <= 0f) {
             fit()
             return
@@ -388,7 +409,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (width == 0 || height == 0) return
         val m = Matrix()
         m.setScale(content.width() / width, content.height() / height)
-        m.postTranslate(content.left, content.top)
+        // 平移对齐到整像素：1:1 显示时落在半个像素上，每个像素都会和旁边的混在一起
+        m.postTranslate(content.left.roundToInt().toFloat(), content.top.roundToInt().toFloat())
         texture.setTransform(m)
         overlay.invalidate()
         host.onZoom(zoomed, content.width(), content.height())

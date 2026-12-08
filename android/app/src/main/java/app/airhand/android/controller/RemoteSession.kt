@@ -222,6 +222,25 @@ class RemoteSession(
     private var zoomWanted: Pair<Float, Float>? = null
     private var zoomJob: Job? = null
 
+    /**
+     * 远程画面视图有多大（本机像素，见 [setViewport]）：没放大时不向对方要比它更大的画面。
+     * null：不按视图限制（电视铺满 / 拉伸显示时）。[viewportKnown] 之前（连接时还在首页）按屏幕估计，见 [viewportPixels]
+     */
+    @Volatile
+    private var viewport: Pair<Int, Int>? = null
+
+    @Volatile
+    private var viewportKnown = false
+
+    /** 最近一次 [setViewport] 要的（变了等停下来才生效），只在主线程上用 */
+    private var viewportWanted: Pair<Int, Int>? = null
+    private var viewportReported = false
+    private var viewportJob: Job? = null
+
+    /** 还没有画面视图时按屏幕估计（电视等画面视图说：铺满 / 拉伸时不限） */
+    private val screenPixels: Pair<Int, Int>? = if (AirhandApp.isTv(app)) null else
+        app.resources.displayMetrics.let { m -> (m.widthPixels to m.heightPixels).takeIf { it.first > 0 && it.second > 0 } }
+
     /** 最近发给对方的画质设置 */
     @Volatile
     private var sentSettings: Quality? = null
@@ -635,12 +654,20 @@ class RemoteSession(
     /**
      * 本机解码器放得下的短边上限。电视的硬件解码器常常只到 1080p，或者不认竖着的尺寸，
      * 竖屏手机原样的 1080×2400 发过来就一直黑屏：按对方屏幕的尺寸（和收到过的放不下的画面）缩小一些。
-     * 双指放大着时先放宽到放大后需要的（见 [setZoom]，不会比画质设置里的低）。界面上的画质选择不变。
+     * 双指放大着时先放宽到放大后需要的（见 [setZoom]，不会比画质设置里的低；“原画”也只要放大后显示得出来的）；
+     * 没放大时不要比屏幕上显示得出来的更大的画面（见 [setViewport]）。界面上的画质选择不变。
      */
     private fun decodableMaxShort(q: Quality): Int {
         var s = q.maxShort
         displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
-            zoomShown?.let { (w, h) -> s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, w, h)) }
+            val zoom = zoomShown
+            if (zoom != null) {
+                val need = VideoFit.zoomMaxShort(d.width, d.height, zoom.first, zoom.second)
+                s = if (s == 0) need else VideoFit.looser(s, need)
+            } else {
+                // 多出来的像素解码之后又被缩掉，白白发热、费电、占带宽
+                viewportPixels(d)?.let { (w, h) -> s = VideoFit.stricter(s, VideoFit.viewMaxShort(d.width, d.height, w, h)) }
+            }
             s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
         frameLimit?.let { (c, limit) -> if (c == q.codec) s = VideoFit.stricter(s, limit) }
@@ -707,6 +734,37 @@ class RemoteSession(
         zoomJob = scope.launch {
             delay(ZOOM_SETTLE_MS)
             zoomShown = want
+            refreshSettings()
+        }
+    }
+
+    /** 远程画面有多少像素。还没有画面视图时按屏幕估计：画面默认跟着对方横 / 竖，按对方的方向转过来 */
+    private fun viewportPixels(d: DisplayInfo): Pair<Int, Int>? {
+        if (viewportKnown) return viewport
+        val (w, h) = screenPixels ?: return null
+        return if ((w > h) != (d.width > d.height)) h to w else w to h
+    }
+
+    /**
+     * 远程画面视图有多大（本机像素，[RemoteView] 在主线程上说；null：不按视图限制）。键盘盖在画面上、不改视图的大小，
+     * 开开关关不用换分辨率。第一次马上用；之后变了（转屏、分屏调大小）等停下来一会儿再发，免得对方一直重建编码器
+     */
+    fun setViewport(size: Pair<Int, Int>?) {
+        if (viewportReported && size == viewportWanted) return
+        val first = !viewportReported
+        viewportReported = true
+        viewportWanted = size
+        viewportJob?.cancel()
+        if (first) {
+            viewport = size
+            viewportKnown = true
+            refreshSettings()
+            return
+        }
+        viewportJob = scope.launch {
+            delay(ZOOM_SETTLE_MS)
+            viewport = size
+            viewportKnown = true
             refreshSettings()
         }
     }
