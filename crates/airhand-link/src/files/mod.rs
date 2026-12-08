@@ -23,7 +23,7 @@ mod serve;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_proto::files::{FileEntry, FileError, FileMsg};
+use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
@@ -59,6 +59,15 @@ pub trait Provider: Send + Sync + 'static {
         path: &[String],
         offset: u64,
     ) -> Result<(Box<dyn std::io::Read + Send>, FileEntry), FileError>;
+}
+
+/// 只有目录公告能授权访问子路径；访问公告项本身时，类型也必须和公告时一致。
+fn matches_offered_root(item: &FileEntry, path: &[String], kind: FileKind) -> bool {
+    let [name] = item.path.as_slice() else {
+        return false;
+    };
+    let root_kind = if path.len() == 1 { kind } else { FileKind::Dir };
+    path.first() == Some(name) && item.kind == root_kind
 }
 
 /// 值得告诉用户的事（控制端交给界面显示）

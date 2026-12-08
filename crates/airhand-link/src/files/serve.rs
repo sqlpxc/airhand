@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tracing::debug;
 
-use super::{Inner, Provider};
+use super::{Inner, Provider, matches_offered_root};
 use crate::lanes::open_lane;
 
 /// 最多留着这么多个本端的公告（最新的和之前的：对方可能还在从之前的那个复制）
@@ -120,8 +120,13 @@ pub(super) fn withdraw(inner: &Arc<Inner>) {
     inner.pending.send_replace(None);
 }
 
-/// 公告 `clip` 里的东西（最新的和之前的）；路径不合规矩、第一段不是公告里的一项的不行
-fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileError> {
+/// 在仍保留的公告里找允许这次列目录或读文件的顶层项。
+fn find(
+    inner: &Inner,
+    clip: u32,
+    path: &[String],
+    kind: FileKind,
+) -> Result<Arc<Offer>, FileError> {
     if !valid_path(path) {
         return Err(FileError::Invalid);
     }
@@ -131,7 +136,11 @@ fn find(inner: &Inner, clip: u32, path: &[String]) -> Result<Arc<Offer>, FileErr
         .iter()
         .find(|o| o.clip == clip)
         .ok_or(FileError::Expired)?;
-    if !offer.items.iter().any(|i| i.path.first() == path.first()) {
+    if !offer
+        .items
+        .iter()
+        .any(|i| matches_offered_root(i, path, kind))
+    {
         return Err(FileError::NotFound);
     }
     Ok(offer.clone())
@@ -145,7 +154,7 @@ pub(super) fn list(
     recursive: bool,
     cursor: u32,
 ) {
-    let offer = match find(inner, clip, &path) {
+    let offer = match find(inner, clip, &path, FileKind::Dir) {
         Ok(o) => o,
         Err(e) => return inner.send(listing_error(req, e)),
     };
@@ -299,7 +308,7 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
                 return Err(FileError::Busy);
             }
         }
-        let offer = find(inner, req.clip, &req.path)?;
+        let offer = find(inner, req.clip, &req.path, FileKind::File)?;
         if req.offset > req.size {
             return Err(FileError::Invalid);
         }
