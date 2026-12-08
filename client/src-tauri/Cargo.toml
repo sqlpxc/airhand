@@ -37,7 +37,9 @@ rand = "0.9"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-arboard = { version = "3", default-features = false }
+arboard = { version = "3", features = ["image-data"], default-features = false }
+# 剪贴板位图的传输格式（无损 RGBA PNG）
+png = "0.18"
 # 编码：OpenH264（屏幕内容模式），YUV 转换与缩放均使用 SIMD
 bytes = "1"
 openh264 = "0.9"
