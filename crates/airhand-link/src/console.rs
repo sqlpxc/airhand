@@ -186,10 +186,20 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    DiscoverLan,
     /// 连接被控端：`code`、`ch`、`clipboard`（桌面版：开始时是否同步剪贴板），加上 [`ConnectOptions`] 的字段
     /// （重连凭证、记下的对方公钥、配对码、开始时的画质和声音，和 Android 一样）
     Connect {
         code: String,
+        ch: u32,
+        #[serde(default)]
+        clipboard: bool,
+        #[serde(flatten)]
+        opts: ConnectOptions,
+    },
+    /// 通过地址直连局域网被控端。
+    ConnectLan {
+        addr: String,
         ch: u32,
         #[serde(default)]
         clipboard: bool,
@@ -293,6 +303,54 @@ where
     S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Send,
     E: std::fmt::Display,
 {
+    serve_with_options(socket, setup, None).await
+}
+
+/// 服务普通控制台连接，并可启用局域网发现与优先直连。
+pub async fn serve_with_options<S, E>(
+    socket: S,
+    setup: Setup,
+    discovery: Option<crate::lan::LanDiscovery>,
+) -> Result<()>
+where
+    S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Send,
+    E: std::fmt::Display,
+{
+    serve_with_mode(socket, setup, false, discovery).await
+}
+
+/// 只服务局域网直连请求，使用 Setup 里的设备名称、系统和身份。
+pub async fn serve_lan<S, E>(socket: S, setup: Setup) -> Result<()>
+where
+    S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Send,
+    E: std::fmt::Display,
+{
+    serve_lan_with_options(socket, setup, None).await
+}
+
+/// 服务纯局域网控制台连接，并可启用局域网发现。
+pub async fn serve_lan_with_options<S, E>(
+    socket: S,
+    setup: Setup,
+    discovery: Option<crate::lan::LanDiscovery>,
+) -> Result<()>
+where
+    S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Send,
+    E: std::fmt::Display,
+{
+    serve_with_mode(socket, setup, true, discovery).await
+}
+
+async fn serve_with_mode<S, E>(
+    socket: S,
+    setup: Setup,
+    lan: bool,
+    discovery: Option<crate::lan::LanDiscovery>,
+) -> Result<()>
+where
+    S: Stream<Item = Result<WsMessage, E>> + Sink<WsMessage, Error = E> + Send,
+    E: std::fmt::Display,
+{
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Queued>(OUTBOX);
     let overflow = Arc::new(Notify::new());
@@ -320,38 +378,49 @@ where
         }
     };
 
-    let _ = out.json(&Out::Server {
-        state: &ServerState::Connecting,
-    });
-    let report: Report = {
-        let out = out.clone();
-        let host = setup.report;
-        let last = Mutex::new(ServerState::Connecting);
-        Arc::new(move |s: ServerState| {
-            if let Some(r) = &host {
-                r(s.clone());
-            }
-            let mut last = last.lock().unwrap();
-            if *last != s {
-                let _ = out.json(&Out::Server { state: &s });
-                *last = s;
-            }
-        })
-    };
-    let host_online: HostOnline = {
-        let out = out.clone();
-        Arc::new(move |code| {
-            let _ = out.json(&Out::HostOnline { code });
-        })
-    };
-    let mut console = Console {
-        svc: Arc::new(ControllerService::start(
+    let mut svc = if lan {
+        ControllerService::start_lan(
+            setup.link.name.clone(),
+            setup.link.os.clone(),
+            Handle::current(),
+            setup.identity,
+        )
+    } else {
+        let _ = out.json(&Out::Server {
+            state: &ServerState::Connecting,
+        });
+        let report: Report = {
+            let out = out.clone();
+            let host = setup.report;
+            let last = Mutex::new(ServerState::Connecting);
+            Arc::new(move |s: ServerState| {
+                if let Some(r) = &host {
+                    r(s.clone());
+                }
+                let mut last = last.lock().unwrap();
+                if *last != s {
+                    let _ = out.json(&Out::Server { state: &s });
+                    *last = s;
+                }
+            })
+        };
+        let host_online: HostOnline = {
+            let out = out.clone();
+            Arc::new(move |code| {
+                let _ = out.json(&Out::HostOnline { code });
+            })
+        };
+        ControllerService::start(
             setup.link,
             Handle::current(),
             report,
             host_online,
             setup.identity,
-        )),
+        )
+    };
+    svc.set_lan_discovery(discovery);
+    let mut console = Console {
+        svc: Arc::new(svc),
         local: Arc::new(LocalLink {
             out: out.clone(),
             next: std::sync::atomic::AtomicU32::new(1),
@@ -637,10 +706,34 @@ impl Console {
                 return;
             }
         };
+        let lan = matches!(&req.call, Call::ConnectLan { .. });
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::DiscoverLan => {
+                while self.tasks.try_join_next().is_some() {}
+                if self.tasks.len() >= MAX_CONNECTING {
+                    self.out
+                        .reply(req.id, Err(Problem::failed("too many pending requests")));
+                    return;
+                }
+                let (svc, out) = (self.svc.clone(), self.out.clone());
+                self.tasks.spawn(async move {
+                    let result = svc
+                        .discover_lan()
+                        .await
+                        .map(|peers| serde_json::json!({ "peers": peers }));
+                    out.reply(req.id, result);
+                });
+                return;
+            }
             Call::Connect {
-                code,
+                code: target,
+                ch,
+                clipboard,
+                opts,
+            }
+            | Call::ConnectLan {
+                addr: target,
                 ch,
                 clipboard,
                 opts,
@@ -668,7 +761,11 @@ impl Console {
                         out: out.clone(),
                         _guard: guard,
                     });
-                    let r = svc.connect(&code, opts, ui, frontend).await;
+                    let r = if lan {
+                        svc.connect_lan(&target, opts, ui, frontend).await
+                    } else {
+                        svc.connect(&target, opts, ui, frontend).await
+                    };
                     out.reply(
                         req.id,
                         r.and_then(|info| serde_json::to_value(info).map_err(Problem::failed)),
@@ -959,6 +1056,28 @@ mod tests {
     }
 
     #[test]
+    fn parses_lan_connect_with_flattened_options() {
+        let request: Request = serde_json::from_value(json!({
+            "id": 7, "cmd": "connectLan", "addr": "[::1]:4434", "ch": 3,
+            "pairing": "012345", "audio": true
+        }))
+        .unwrap();
+        let Call::ConnectLan {
+            addr,
+            ch,
+            clipboard,
+            opts,
+        } = request.call
+        else {
+            panic!("expected a LAN connect call");
+        };
+        assert_eq!(request.id, Some(7));
+        assert_eq!((addr.as_str(), ch, clipboard), ("[::1]:4434", 3, false));
+        assert_eq!(opts.pairing.as_deref(), Some("012345"));
+        assert!(opts.audio);
+    }
+
+    #[test]
     fn parse_requests() {
         let r: Request = serde_json::from_value(json!({
             "id": 7, "cmd": "connect", "code": "123 456", "ch": 3, "audio": true, "clipboard": true,
@@ -1196,6 +1315,19 @@ mod tests {
         );
         // 不带 id 的输入没有回复
         assert_eq!(replies[4], json!({ "type": "reply", "id": 5, "ok": null }));
+        to_service
+            .send(WsMessage::Text(r#"{"id":6,"cmd":"discoverLan"}"#.into()))
+            .unwrap();
+        loop {
+            let reply = next().await;
+            if reply["type"] == "reply" {
+                assert_eq!(
+                    reply,
+                    json!({ "type": "reply", "id": 6, "ok": { "peers": [] } })
+                );
+                break;
+            }
+        }
         to_service.send(WsMessage::Close).unwrap();
         served.await.unwrap().unwrap();
     }

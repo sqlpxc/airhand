@@ -14,4 +14,14 @@ class SavedDeviceTest {
         val on = old.copy(swapCtrlCommand = true)
         assertEquals(on, SavedDevice.parse(on.toJson()))
     }
+    @Test
+    fun keepsLanAddressesAndBitratePreferences() {
+        val legacy = SavedDevice.parse(JSONObject().put("code", "482913"))
+        assertEquals(null, legacy.bitrateKbps)
+        val lan = SavedDevice("[2001:db8::1]:4434", bitrateKbps = 500_000)
+        assertEquals(lan, SavedDevice.parse(lan.toJson()))
+        assertEquals(lan.code, SavedDevice.parse(JSONObject().put("code", "2001:0DB8::1")).code)
+        assertEquals(legacy, SavedDevice.parse(legacy.toJson()))
+    }
+
 }

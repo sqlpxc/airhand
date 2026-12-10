@@ -7,7 +7,7 @@
 //
 // 输入的内容放在 store 里（Draft），切到别的标签再回来时还在。网页版没有本机，只有连接和我的设备。
 import { useEffect, useRef, useState } from "react";
-import { api, type HostState, type SavedDevice } from "../lib/api";
+import { api, type HostState, type LanPeer, type SavedDevice } from "../lib/api";
 import {
   cancelConnect,
   fmtCode,
@@ -20,10 +20,11 @@ import {
   restoreDevice,
 } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
-import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
+import { deviceTitle, findDevice, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT, type MsgKey } from "../lib/i18n";
+import { DEFAULT_LAN_PORT, isLanTarget, normalizeTarget, parseLanAddr } from "../lib/lan";
 import { problemText, sessionStateText } from "../lib/messages";
-import { CODEC_LABEL, PRESETS, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { CODEC_LABEL, availablePresets, matchPreset, presetDesc, presetForMode, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, store, useSession, useStore, type Draft } from "../lib/store";
 import {
@@ -53,6 +54,7 @@ export function HomeView() {
           {showHost && <ThisDevice host={host} />}
           <ConnectCard />
         </div>
+        {api.kind === "desktop" && api.discoverLan && <NearbyLanDevices />}
         <MyDevices />
       </div>
     </div>
@@ -88,6 +90,10 @@ function hostStatus(h: HostState | null): { tone: Tone; label: MsgKey } {
   if (h.runtime === "stopped") return { tone: "bad", label: "host.status.stopped" };
   if (h.runtime === "starting") return { tone: "warn", label: "host.status.starting" };
   if (h.runtime === "elsewhere") return { tone: "muted", label: "host.status.elsewhere" };
+  if (h.lanMode) {
+    if (h.lanError) return { tone: "bad", label: "lan.listenerFailed" };
+    return h.lanPort ? { tone: "good", label: "lan.ready" } : { tone: "warn", label: "lan.starting" };
+  }
   if (h.server.state === "connected" && h.code) return { tone: "good", label: "host.status.online" };
   if (h.server.state === "disconnected") return { tone: "bad", label: "host.status.offline" };
   return { tone: "warn", label: "host.status.connecting" };
@@ -187,7 +193,32 @@ function Codes({ host }: { host: HostState }) {
   const { code, pairing } = host;
   return (
     <div className="codes">
-      <div className="code-main">
+      {host.lanMode ? (
+        <div className="code-main">
+          <div className="code-label">{t("lan.addresses")}</div>
+          {host.lanError ? (
+            <div className="alert bad" role="alert">
+              <IconWarn size={16} />
+              <span className="alert-text">{t("lan.listenerFailed")} · {host.lanError}</span>
+            </div>
+          ) : host.lanAddrs?.length ? (
+            <ul className="lan-addresses">
+              {host.lanAddrs.map((addr) => (
+                <li key={addr}>
+                  <button className="lan-address" title={t("host.clickToCopy")} onClick={() => copy(addr, addr)}>
+                    <span className="mono">{addr}</span>
+                    {copied === addr ? <IconCheck size={15} /> : <IconCopy size={15} />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : host.lanPort ? (
+            <p className="field-hint">{t("lan.noAddresses")} · <span className="mono">{t("lan.udpPort", { port: host.lanPort })}</span></p>
+          ) : (
+            <p className="field-hint">{t("lan.starting")}</p>
+          )}
+        </div>
+      ) : <div className="code-main">
         <div className="code-label">
           <span>{t("host.code")}</span>
           <span className="code-tools">
@@ -226,7 +257,7 @@ function Codes({ host }: { host: HostState }) {
         {!code && host.server.state === "disconnected" && (
           <p className="code-problem">{problemText(host.server.reason)}</p>
         )}
-      </div>
+      </div>}
 
       {host.pairingLocked ? (
         <div className="alert warn" role="alert">
@@ -272,7 +303,7 @@ function Codes({ host }: { host: HostState }) {
 function Controllers({ host }: { host: HostState }) {
   const t = useT();
   const list = host.controllers;
-  if (list.length === 0) return <p className="card-foot">{t("host.share")}</p>;
+  if (list.length === 0) return <p className="card-foot">{t(host.lanMode ? "lan.share" : "host.share")}</p>;
   return (
     <div className="controllers" role="status">
       <div className="controllers-head">
@@ -316,32 +347,48 @@ function ConnectCard() {
   const homeFocus = useStore((s) => s.homeFocus);
   const server = useStore((s) => s.server);
   const serverProblem = useStore((s) => s.serverProblem);
+  const app = useStore((s) => s.app);
+  const consoleConnected = useStore((s) => s.consoleConnected);
   const decoders = useStore((s) => s.decoders);
   const devices = useStore((s) => s.devices);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const lanInput = useRef<HTMLInputElement>(null);
 
-  const { digits, preset, pairing, busy, error } = draft;
+  const { digits, lanAddr, pairing, busy, error } = draft;
+  const lanMode = app?.lanMode === true;
+  const lan = lanMode || draft.lanTarget;
+  const preset = presetForMode(draft.preset, lan);
+  const pairingProblem = !!error && PAIRING_PROBLEMS.has(error.kind);
 
   // 打开主页时（Ctrl+T、标签栏的 + 也是）光标放在第一个空格里；连接失败后放在最后一格，方便改
   useEffect(() => {
+    if (pairingProblem) return;
+    if (lan) {
+      lanInput.current?.focus();
+      return;
+    }
     const i = store.get().draft.digits.findIndex((d) => !d);
     inputs.current[i < 0 ? 5 : i]?.focus();
-  }, [homeFocus]);
+  }, [homeFocus, lan, pairingProblem]);
   useEffect(() => {
     // 要配对码时光标留在配对码里
-    if (!busy && error && !PAIRING_PROBLEMS.has(error.kind)) inputs.current[5]?.focus();
-  }, [busy, error]);
+    if (!busy && error && !pairingProblem) {
+      if (lan) lanInput.current?.focus();
+      else inputs.current[5]?.focus();
+    }
+  }, [busy, error, lan, pairingProblem]);
 
   // 还不知道对方支持什么：先按本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
   const codec = bestCodec(decoders);
-  const code = digits.join("");
-  const ready = /^\d{6}$/.test(code) && code[0] !== "0";
-  const online = server.state === "connected";
+  const target = lan ? lanAddr : digits.join("");
+  const code = lan ? parseLanAddr(target) : normalizeTarget(target);
+  const ready = code !== null;
+  const desktop = api.kind === "desktop";
+  const online = desktop ? consoleConnected : server.state === "connected";
   // 输入的是我的设备里的：告诉用户是哪台
-  const known = ready ? devices.find((d) => d.code === code) : undefined;
+  const known = code ? findDevice(devices, code) : undefined;
 
   // 对方要配对码（或者已经粘贴 / 输入了配对码）：显示配对码一栏
-  const pairingProblem = !!error && PAIRING_PROBLEMS.has(error.kind);
   const showPairing = pairingProblem || pairing.length > 0;
   const pairingReady = /^\d{6}$/.test(pairing);
 
@@ -365,13 +412,13 @@ function ConnectCard() {
   };
 
   const connect = () => {
-    if (!ready || busy || !online) return;
-    void openSession(code, presetSettings(preset, codec), { pairing: pairingReady ? pairing : null });
+    if (!code || busy || !online) return;
+    void openSession(code, presetSettings(preset, codec, lan), { pairing: pairingReady ? pairing : null });
   };
 
   /** 只开终端（不传画面，见 lib/terminal.ts） */
   const connectTerminal = () => {
-    if (!ready || busy || !online) return;
+    if (!code || busy || !online) return;
     void openTerminal(code, { pairing: pairingReady ? pairing : null });
   };
 
@@ -392,16 +439,49 @@ function ConnectCard() {
       <div className="field">
         <div className="field-label">
           <span>
-            {t("connect.code")}
+            {lan ? <label htmlFor="connect-address">{t("lan.target")}</label> : t("connect.code")}
             {known && <span className="field-known">{t("devices.known", { name: deviceTitle(known) })}</span>}
           </span>
-          {code.length > 0 && !busy && (
-            <button className="text-btn" onClick={() => (resetDraft(), inputs.current[0]?.focus())}>
-              {t("connect.clear")}
-            </button>
-          )}
+          <span className="connect-field-actions">
+            {lan && !lanMode && !busy && (
+              <button className="text-btn" onClick={() => store.patchDraft({ lanTarget: false, pairing: "", error: null, preset: presetForMode(preset, false) })}>
+                {t("lan.backToCode")}
+              </button>
+            )}
+            {target.length > 0 && !busy && (
+              <button className="text-btn" onClick={() => {
+                resetDraft();
+                if (lan) lanInput.current?.focus();
+                else inputs.current[0]?.focus();
+              }}>
+                {t("connect.clear")}
+              </button>
+            )}
+          </span>
         </div>
-        <div
+        {lan ? (
+          <input
+            ref={lanInput}
+            id="connect-address"
+            className={`text-input mono lan-target-input ${lanAddr.trim() && !ready ? "invalid" : ""}`}
+            value={lanAddr}
+            aria-invalid={!!lanAddr.trim() && !ready}
+            aria-describedby="lan-target-hint"
+            placeholder="192.168.1.10"
+            autoComplete="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            disabled={busy}
+            onChange={(e) => {
+              const lanAddr = e.target.value;
+              const same = parseLanAddr(lanAddr) === code && code !== null;
+              store.patchDraft({ lanAddr, error: null, ...(same ? {} : { pairing: "" }) });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) enter();
+            }}
+          />
+        ) : <div
           className={`code-inputs ${error ? "invalid" : ""}`}
           onPaste={(e) => (e.preventDefault(), setFrom(0, e.clipboardData.getData("text")))}
         >
@@ -447,8 +527,12 @@ function ConnectCard() {
               }}
             />
           ))}
-        </div>
-        <div className="field-hint">{t("connect.hint")}</div>
+        </div>}
+        {lan ? (
+          <div id="lan-target-hint" className={lanAddr.trim() && !ready ? "field-error" : "field-hint"}>
+            {lanAddr.trim() && !ready ? t("lan.invalidAddress") : t("lan.targetHint", { port: app?.defaultLanPort ?? DEFAULT_LAN_PORT })}
+          </div>
+        ) : <div className="field-hint">{t("connect.hint")}</div>}
       </div>
 
       {showPairing && (
@@ -479,8 +563,8 @@ function ConnectCard() {
         <div className="field-label">
           <span>{t("connect.quality")}</span>
         </div>
-        <div className="segmented presets" role="group" aria-label={t("connect.quality")}>
-          {PRESETS.map((p) => (
+        <div className={`segmented presets ${lan ? "wrap" : ""}`} role="group" aria-label={t("connect.quality")}>
+          {availablePresets(lan).map((p) => (
             <button
               key={p.id}
               className={preset === p.id ? "active" : ""}
@@ -504,13 +588,12 @@ function ConnectCard() {
           <span className="alert-text">{problemText(error)}</span>
         </div>
       )}
-      {/* 连不上服务器：说明为什么连接按钮不能点（会自动重试，重试期间也留着） */}
-      {!online && serverProblem && (
+      {!lan && server.state !== "connected" && (desktop || serverProblem) && (
         <div className="alert" role="status">
           <span className={`dot ${server.state === "connecting" ? "connecting" : "closed"}`} />
           <span className="alert-text">
-            {problemText(serverProblem)}
-            <span className="alert-sub">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span>
+            {serverProblem ? problemText(serverProblem) : t("connect.waitServer")}
+            <span className="alert-sub">{t(desktop ? "lan.offlineHint" : server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span>
           </span>
         </div>
       )}
@@ -518,7 +601,7 @@ function ConnectCard() {
       <div className="card-actions">
         <button className="primary-btn large" disabled={!ready || busy || !online} onClick={connect}>
           {busy && !draft.terminal && <span className="spinner" />}
-          <span>{busy ? t("connect.busy") : !online ? t("connect.waitServer") : t("connect.go")}</span>
+          <span>{busy ? t("connect.busy") : !online ? t(desktop ? "lan.waitConsole" : "connect.waitServer") : t("connect.go")}</span>
         </button>
         {busy ? (
           <button className="ghost-btn large" onClick={cancelConnect}>
@@ -542,6 +625,101 @@ function ConnectCard() {
 const SEARCH_FROM = 7;
 
 /** 我的设备：连接过的电脑，最近连过的在前面。点一下就连；可以重命名、移除（能撤销） */
+const LAN_SCAN_MS = 10_000;
+
+function NearbyLanDevices() {
+  const t = useT();
+  const consoleConnected = useStore((s) => s.consoleConnected);
+  const busy = useStore((s) => s.draft.busy);
+  const devices = useStore((s) => s.devices);
+  const preset = useStore((s) => s.draft.preset);
+  const decoders = useStore((s) => s.decoders);
+  const [peers, setPeers] = useState<LanPeer[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const refresh = useRef<() => void>(null);
+
+  useEffect(() => {
+    if (!consoleConnected) {
+      setPeers([]);
+      setScanning(false);
+      setFailed(false);
+      return;
+    }
+    let active = true;
+    let pending = false;
+    const scan = async () => {
+      if (pending) return;
+      pending = true;
+      setScanning(true);
+      try {
+        const found = await api.discoverLan?.();
+        if (active) {
+          setPeers(found ?? []);
+          setFailed(false);
+        }
+      } catch {
+        if (active) setFailed(true);
+      } finally {
+        pending = false;
+        if (active) setScanning(false);
+      }
+    };
+    refresh.current = () => void scan();
+    refresh.current();
+    const timer = window.setInterval(refresh.current, LAN_SCAN_MS);
+    return () => {
+      active = false;
+      refresh.current = null;
+      window.clearInterval(timer);
+    };
+  }, [consoleConnected]);
+
+  const status = !consoleConnected ? t("lan.waitConsole")
+    : failed ? t("lan.discoveryFailed")
+    : scanning && !peers.length ? t("lan.scanning")
+    : !peers.length ? t("lan.noPeers") : null;
+  const disabled = !consoleConnected || busy;
+
+  return (
+    <section className="devices nearby-lan" aria-labelledby="nearby-lan-title">
+      <div className="section-head">
+        <h2 id="nearby-lan-title" className="section-title">{t("lan.nearby")}</h2>
+        <button className="ghost-btn" disabled={!consoleConnected || scanning} onClick={() => refresh.current?.()}>
+          <IconRefresh size={14} /> {t("lan.refresh")}
+        </button>
+      </div>
+      {consoleConnected && peers.length > 0 && (
+        <div className="device-grid">
+          {peers.map((peer) => {
+            const saved = findDevice(devices, peer.addr);
+            const title = (saved && deviceTitle(saved)) || peer.hostName || peer.addr;
+            const settings = saved?.quality ?? presetSettings(preset, bestCodec(decoders), true);
+            return (
+              <div className="device-item nearby-device" key={peer.hostKeyHash}>
+                <button className="nearby-connect" disabled={disabled} onClick={() => void openSession(peer.addr, settings)}>
+                  <span className="avatar" aria-hidden="true">{title.slice(0, 1).toUpperCase()}</span>
+                  <span className="device-meta">
+                    <span className="device-name"><span className="ellipsis">{title}</span><span className="badge">LAN</span></span>
+                    <span className="device-sub lan">
+                      <span className="device-code mono">{peer.addr}</span>
+                      {peer.hostOs && <span className="ellipsis">· {peer.hostOs}</span>}
+                    </span>
+                  </span>
+                </button>
+                <button className="icon-btn" title={t("devices.terminal")} aria-label={t("devices.terminal")} disabled={disabled} onClick={() => void openTerminal(peer.addr)}>
+                  <IconTerminal size={14} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {status && <p className="nearby-status" role="status">{status}</p>}
+    </section>
+  );
+}
+
 function MyDevices() {
   const t = useT();
   const devices = useStore((s) => s.devices);
@@ -550,7 +728,10 @@ function MyDevices() {
   const busy = useStore((s) => s.draft.busy);
   const preset = useStore((s) => s.draft.preset);
   const decoders = useStore((s) => s.decoders);
-  const online = useStore((s) => s.server.state === "connected");
+  const serverConnected = useStore((s) => s.server.state === "connected");
+  const lanMode = useStore((s) => s.app?.lanMode === true);
+  const consoleConnected = useStore((s) => s.consoleConnected);
+  const online = api.kind === "desktop" ? consoleConnected : serverConnected;
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
@@ -576,9 +757,9 @@ function MyDevices() {
   // 桌面会话开着的显示"已打开"、点一下切过去；终端可以开好几个，不算
   const open = new Map(sessions.filter(isDesktop).map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
-  const disabled = busy || !online;
   /** 用上次的画质连（没记下画质的用主页上选的） */
-  const openDevice = (d: SavedDevice) => void openSession(d.code, d.quality ?? presetSettings(preset, bestCodec(decoders)));
+  const openDevice = (d: SavedDevice, lan: boolean) =>
+    void openSession(d.code, d.quality ?? presetSettings(preset, bestCodec(decoders), lan));
 
   return (
     <section className="devices" aria-labelledby="devices-title">
@@ -587,7 +768,7 @@ function MyDevices() {
           {t("devices.title")}
           <span className="count">{devices.length}</span>
         </h2>
-        {devices.length >= SEARCH_FROM ? (
+        {devices.length >= SEARCH_FROM || devices.some((d) => isLanTarget(d.code)) ? (
           <label className="search">
             <IconSearch size={14} />
             <input
@@ -619,22 +800,28 @@ function MyDevices() {
       )}
 
       <div className="device-grid">
-        {shown.map((d) => (
-          <DeviceItem
-            key={d.code}
-            d={d}
-            session={open.get(d.code)}
-            disabled={disabled}
-            editing={editing === d.code}
-            onOpen={() => openDevice(d)}
-            onTerminal={() => void openTerminal(d.code)}
-            onEdit={(on) => setEditing(on ? d.code : null)}
-            onForget={() => {
-              forgetDevice(d.code);
-              setRemoved(d);
-            }}
-          />
-        ))}
+        {shown.map((d) => {
+          const lan = isLanTarget(d.code);
+          const relayBlocked = lanMode && !lan;
+          return (
+            <DeviceItem
+              key={d.code}
+              d={d}
+              lan={lan}
+              session={open.get(d.code)}
+              relayBlocked={relayBlocked}
+              disabled={busy || !online}
+              editing={editing === d.code}
+              onOpen={() => openDevice(d, lan)}
+              onTerminal={() => void openTerminal(d.code)}
+              onEdit={(on) => setEditing(on ? d.code : null)}
+              onForget={() => {
+                forgetDevice(d.code);
+                setRemoved(d);
+              }}
+            />
+          );
+        })}
       </div>
       {shown.length === 0 && <p className="devices-empty">{t("devices.noMatch")}</p>}
     </section>
@@ -643,7 +830,9 @@ function MyDevices() {
 
 function DeviceItem({
   d,
+  lan,
   session,
+  relayBlocked,
   disabled,
   editing,
   onOpen,
@@ -652,9 +841,11 @@ function DeviceItem({
   onForget,
 }: {
   d: SavedDevice;
+  lan: boolean;
   /** 已经打开的标签（点一下就切过去） */
   session: RemoteSession | undefined;
   disabled: boolean;
+  relayBlocked: boolean;
   editing: boolean;
   onOpen: () => void;
   onTerminal: () => void;
@@ -664,14 +855,14 @@ function DeviceItem({
   const t = useT();
   useSession(session);
   const title = deviceTitle(d);
-  // 打开着的可以随时切过去；其余的要等服务器连上、没有正在进行的连接
-  const off = disabled && !session;
-  const status = session
+  // 已打开的会话可以随时切过去。
+  const off = relayBlocked || (disabled && !session);
+  const status = relayBlocked ? t("lan.relayDeviceDisabled") : session
     ? session.state === "live"
       ? t("devices.open")
       : sessionStateText(session)
     : relativeTime(d.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
-  const p = d.quality ? matchPreset(d.quality) : null;
+  const p = d.quality ? matchPreset(d.quality, lan) : null;
   const finish = (value: string | null) => {
     if (value !== null) renameDevice(d.code, value);
     onEdit(false);
@@ -682,7 +873,7 @@ function DeviceItem({
       role="button"
       tabIndex={0}
       className={`device-item ${session ? "open" : ""} ${off ? "disabled" : ""} ${editing ? "editing" : ""}`}
-      title={[title !== d.name && d.name, d.os, fmtCode(d.code)].filter(Boolean).join(" · ")}
+      title={[title !== d.name && d.name, d.os, fmtCode(d.code), relayBlocked && status].filter(Boolean).join(" · ")}
       aria-disabled={off}
       onClick={() => !off && !editing && onOpen()}
       onKeyDown={(e) => e.key === "Enter" && !off && !editing && onOpen()}
@@ -706,11 +897,11 @@ function DeviceItem({
             onBlur={(e) => finish(e.currentTarget.value)}
           />
         ) : (
-          <span className="device-name">{title}</span>
+          <span className="device-name"><span className="ellipsis">{title}</span>{lan && <span className="badge">LAN</span>}</span>
         )}
-        <span className="device-sub">
+        <span className={`device-sub ${lan ? "lan" : ""}`}>
           {session && <span className={`dot ${session.state}`} />}
-          <span className="device-code">{fmtCode(d.code)}</span>
+          <span className={`device-code ${lan ? "mono" : ""}`}>{fmtCode(d.code)}</span>
           {status && <span className="ellipsis">· {status}</span>}
           {!session && d.quality && <span className="ellipsis">· {p ? presetName(p) : t("connect.customQuality")}</span>}
         </span>
@@ -721,7 +912,7 @@ function DeviceItem({
             className="icon-btn"
             title={t("devices.terminal")}
             aria-label={t("devices.terminal")}
-            disabled={disabled}
+            disabled={disabled || relayBlocked}
             onClick={(e) => {
               e.stopPropagation();
               onTerminal();

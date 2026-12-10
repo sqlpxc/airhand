@@ -81,26 +81,29 @@ mod receiver;
 mod session;
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::direct;
 use crate::files::{Files, Provider, RemoteOffer};
-use crate::lanes::Router;
-use crate::secure::{self, Identity, InitiatorParams};
+use crate::lan;
+use crate::lanes::{Router, Via};
+use crate::secure::{self, Identity, Initiator, InitiatorParams};
 use crate::tasks::OwnedTask;
 use crate::wire::{read_msg, write_msg};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
-use airhand_proto::handshake::SEAL_OVERHEAD;
+use airhand_proto::handshake::{PublicKey, SEAL_OVERHEAD};
+use airhand_proto::lan::{LanReject, LanReply};
 use airhand_proto::media;
 use airhand_proto::session::{
     ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
-use airhand_proto::{MAX_SIGNAL_MSG, Role};
+use airhand_proto::{LAN_PAIRING_CODE, LAN_VERSION, MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use quinn::{Connection, Endpoint};
@@ -110,9 +113,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
+pub use crate::lan::{LanDiscovery, LanPeer};
 use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
-pub use link::{Established, establish};
+pub use link::{Established, establish, establish_with_via};
 pub use receiver::{FromHost, HostReceiver};
 pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 
@@ -389,6 +393,7 @@ struct Live {
 }
 
 struct SessionHandle {
+    lan: bool,
     tx: queue::Sender,
     /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
@@ -415,7 +420,8 @@ struct Mic {
 }
 
 struct Inner {
-    cfg: Arc<LinkConfig>,
+    name: String,
+    os: String,
     /// 本机的身份（端到端握手里的静态密钥）：被控端据此认出配对过的控制端
     identity: Identity,
     rt: Handle,
@@ -423,21 +429,56 @@ struct Inner {
     sessions: Mutex<HashMap<u32, SessionHandle>>,
     next_req: AtomicU32,
     next_sid: AtomicU32,
-    host_online: HostOnline,
 }
 
 pub struct ControllerService {
     inner: Arc<Inner>,
-    task: JoinHandle<()>,
+    task: Option<JoinHandle<()>>,
+    lan_discovery: Option<LanDiscovery>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+struct SessionTarget {
+    code: String,
+    host_name: String,
+    host_os: String,
+    resume: ResumeToken,
+}
+
+fn saved_host_key(opts: &ConnectOptions) -> Result<Option<PublicKey>, Problem> {
+    opts.host_key
+        .as_deref()
+        .filter(|key| !key.is_empty())
+        .map(|key| secure::unhex32(key).ok_or_else(|| Problem::failed("invalid saved host key")))
+        .transpose()
+}
+
+fn pairing_code(opts: &ConnectOptions) -> Result<Option<String>, Problem> {
+    match opts.pairing.as_deref().map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(code) => airhand_proto::parse_pairing(code)
+            .map(Some)
+            .ok_or(Problem::PairingFailed),
+    }
+}
+
+enum SessionRoute {
+    Relay {
+        endpoint: Endpoint,
+        observed: SocketAddr,
+        file_limit: Option<u64>,
+    },
+    Lan(lan::Client, OwnedTask<()>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub sid: u32,
     pub code: String,
     pub host_name: String,
     pub host_os: String,
+    #[serde(default)]
+    pub lan: bool,
     /// 重连凭证：这个会话断了之后重连时交给 [`ControllerService::connect`]
     pub resume: ResumeToken,
     /// 被控端的公钥（64 位十六进制）：界面保存下来，之后连它时带上（[`ConnectOptions::host_key`]）
@@ -457,18 +498,46 @@ impl ControllerService {
         host_online: HostOnline,
         identity: Identity,
     ) -> Self {
-        let inner = Arc::new(Inner {
-            cfg,
-            identity,
-            rt: rt.clone(),
-            live: Mutex::default(),
-            sessions: Mutex::default(),
-            next_req: AtomicU32::new(0),
-            next_sid: AtomicU32::new(0),
-            host_online,
-        });
-        let task = rt.spawn(run(inner.clone(), report));
-        Self { inner, task }
+        let mut svc = Self::start_lan(cfg.name.clone(), cfg.os.clone(), rt.clone(), identity);
+        svc.task = Some(rt.spawn(run(svc.inner.clone(), cfg, report, host_online)));
+        svc
+    }
+
+    /// 启动纯局域网控制端。可直接连接被控端地址，不建立服务器连接。
+    pub fn start_lan(
+        name: impl Into<String>,
+        os: impl Into<String>,
+        rt: Handle,
+        identity: Identity,
+    ) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                name: name.into(),
+                os: os.into(),
+                identity,
+                rt,
+                live: Mutex::default(),
+                sessions: Mutex::default(),
+                next_req: AtomicU32::new(0),
+                next_sid: AtomicU32::new(0),
+            }),
+            task: None,
+            lan_discovery: None,
+        }
+    }
+
+    /// 启用或关闭普通连接中的局域网优先匹配及设备发现。
+    pub fn set_lan_discovery(&mut self, discovery: Option<LanDiscovery>) {
+        self.lan_discovery = discovery;
+    }
+
+    pub async fn discover_lan(&self) -> Result<Vec<LanPeer>, Problem> {
+        match &self.lan_discovery {
+            Some(config) => lan::discover_lan(config, config.discover_timeout)
+                .await
+                .map_err(Problem::failed),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
@@ -481,35 +550,42 @@ impl ControllerService {
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
         let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
-        let pairing = match opts.pairing.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(p) => Some(airhand_proto::parse_pairing(p).ok_or(Problem::PairingFailed)?),
-        };
-        let host_key = match opts.host_key.as_deref() {
-            None | Some("") => None,
-            Some(k) => {
-                Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
+        let pairing = pairing_code(&opts)?;
+        let host_key = saved_host_key(&opts)?;
+        if let Some(config) = &self.lan_discovery {
+            match lan::resolve_lan(config, code, host_key.as_ref(), config.resolve_timeout).await {
+                Ok(addrs) => {
+                    for addr in addrs {
+                        let (initiator, init) =
+                            self.initiate(LAN_PAIRING_CODE, &opts, host_key, pairing.as_deref())?;
+                        match Self::establish_lan(
+                            addr,
+                            initiator,
+                            init,
+                            airhand_proto::format_code(code),
+                        )
+                        .await
+                        {
+                            Ok((link, target, route)) => {
+                                return Ok(self.start_session(link, target, route, ui, frontend));
+                            }
+                            Err(
+                                error @ (Problem::PairingRequired
+                                | Problem::PairingFailed
+                                | Problem::PairingUnavailable
+                                | Problem::HostKeyChanged
+                                | Problem::PeerIncompatible { .. }
+                                | Problem::TerminalUnavailable),
+                            ) => return Err(error),
+                            Err(error) => debug!(%addr, %error, "LAN connection attempt failed"),
+                        }
+                    }
+                }
+                Err(error) => debug!(%error, "LAN resolution failed"),
             }
-        };
-        // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
-        // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
-        let mut intro = secure::controller_intro(
-            &self.inner.cfg.name,
-            &self.inner.cfg.os,
-            opts.settings,
-            opts.audio,
-            opts.view,
-            opts.privacy,
-        );
-        intro.terminal = opts.terminal;
-        let (initiator, init) = secure::initiate(InitiatorParams {
-            code,
-            me: &self.inner.identity,
-            host_key,
-            pairing: pairing.as_deref(),
-            intro: &intro,
-        })
-        .map_err(Problem::failed)?;
+        }
+
+        let (initiator, init) = self.initiate(code, &opts, host_key, pairing.as_deref())?;
         let resume = opts.resume;
         let live = self
             .inner
@@ -557,7 +633,135 @@ impl ControllerService {
         let link = establish(&live.router, &live.conn, grant.session_id, initiator)
             .await
             .map_err(|e| Problem::from_error(e, Problem::failed))?;
-        let (peer, safety) = (link.peer, link.safety.clone());
+        Ok(self.start_session(
+            link,
+            SessionTarget {
+                code: airhand_proto::format_code(code),
+                host_name: grant.host_name,
+                host_os: grant.host_os,
+                resume: grant.resume,
+            },
+            SessionRoute::Relay {
+                endpoint: live.endpoint,
+                observed: grant.observed,
+                file_limit: live.file_limit,
+            },
+            ui,
+            frontend,
+        ))
+    }
+
+    /// 连接局域网被控端。使用与中转会话相同的设备身份和配对认证。
+    pub async fn connect_lan(
+        &self,
+        addr: &str,
+        opts: ConnectOptions,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
+        let addr = lan::parse_lan_addr(addr).map_err(Problem::failed)?;
+        let pairing = pairing_code(&opts)?;
+        let (initiator, init) = self.initiate(
+            LAN_PAIRING_CODE,
+            &opts,
+            saved_host_key(&opts)?,
+            pairing.as_deref(),
+        )?;
+        let (link, target, route) =
+            Self::establish_lan(addr, initiator, init, addr.to_string()).await?;
+        Ok(self.start_session(link, target, route, ui, frontend))
+    }
+
+    async fn establish_lan(
+        addr: SocketAddr,
+        initiator: Initiator,
+        init: Vec<u8>,
+        code: String,
+    ) -> Result<(Established, SessionTarget, SessionRoute), Problem> {
+        let (client, reply) =
+            tokio::time::timeout(lan::BOOTSTRAP_TIMEOUT, lan::connect(addr, init))
+                .await
+                .map_err(|_| Problem::failed("LAN connection timed out"))?
+                .map_err(Problem::failed)?;
+        let (session_id, host_name, host_os) = match reply {
+            LanReply::Accepted {
+                session_id,
+                host_name,
+                host_os,
+            } => (session_id, host_name, host_os),
+            LanReply::Rejected {
+                reason: LanReject::Incompatible { host },
+            } => {
+                return Err(Problem::PeerIncompatible {
+                    peer: host,
+                    ours: LAN_VERSION,
+                });
+            }
+            LanReply::Rejected {
+                reason: LanReject::HostBusy,
+            } => return Err(Problem::HostBusy),
+        };
+        let (router, task) = Router::start_with_via(&client.conn, Via::Direct);
+        let link = establish_with_via(&router, &client.conn, session_id, initiator, Via::Direct)
+            .await
+            .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        Ok((
+            link,
+            SessionTarget {
+                code,
+                host_name,
+                host_os,
+                resume: ResumeToken::default(),
+            },
+            SessionRoute::Lan(client, task),
+        ))
+    }
+
+    fn initiate(
+        &self,
+        code: u32,
+        opts: &ConnectOptions,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+    ) -> Result<(Initiator, Vec<u8>), Problem> {
+        // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
+        let mut intro = secure::controller_intro(
+            &self.inner.name,
+            &self.inner.os,
+            opts.settings,
+            opts.audio,
+            opts.view.clone(),
+            opts.privacy,
+        );
+        if code == LAN_PAIRING_CODE {
+            intro.settings = opts.settings.sanitized_lan();
+        }
+        intro.terminal = opts.terminal;
+        secure::initiate(InitiatorParams {
+            code,
+            me: &self.inner.identity,
+            host_key,
+            pairing,
+            intro: &intro,
+        })
+        .map_err(Problem::failed)
+    }
+
+    fn start_session(
+        &self,
+        link: Established,
+        target: SessionTarget,
+        route: SessionRoute,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> SessionInfo {
+        let session_id = link.session_id;
+        let lan = matches!(&route, SessionRoute::Lan(..));
+        let file_limit = match &route {
+            SessionRoute::Relay { file_limit, .. } => *file_limit,
+            SessionRoute::Lan(..) => None,
+        };
+        let (peer, safety) = (link.peer, link.safety);
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 
         let sid = self.inner.next_sid.fetch_add(1, Ordering::Relaxed) + 1;
@@ -570,10 +774,10 @@ impl ControllerService {
         };
         let (file_keys, file_streams) = link.files;
         let (files, files_task) = Files::start(
-            grant.session_id,
+            session_id,
             link.paths.clone(),
             file_keys,
-            live.file_limit,
+            file_limit,
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
@@ -582,18 +786,31 @@ impl ControllerService {
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
         // 直连：等被控端发来候选地址
         let (offers_tx, offers) = mpsc::channel(4);
-        let answer = tx.clone();
-        let direct = direct::controller::run(direct::controller::Session {
-            endpoint: live.endpoint.clone(),
-            session_id: grant.session_id,
-            observed: grant.observed,
-            paths: link.paths.clone(),
-            feed: link.feed,
-            offers,
-            answer: Box::new(move |offer| {
-                let _ = answer.send(ControllerMsg::Direct(offer));
-            }),
-        });
+        let (task, lan_connection): (_, Option<_>) = match route {
+            SessionRoute::Relay {
+                endpoint, observed, ..
+            } => {
+                let answer = tx.clone();
+                let task = direct::controller::run(direct::controller::Session {
+                    endpoint,
+                    session_id,
+                    observed,
+                    paths: link.paths.clone(),
+                    feed: link.feed,
+                    offers,
+                    answer: Box::new(move |offer| {
+                        let _ = answer.send(ControllerMsg::Direct(offer));
+                    }),
+                });
+                (
+                    Box::pin(task) as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>,
+                    None,
+                )
+            }
+            SessionRoute::Lan(client, router) => {
+                (Box::pin(std::future::pending()), Some((client, router)))
+            }
+        };
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
                 let enabled = Arc::new(AtomicBool::new(sync));
@@ -617,9 +834,9 @@ impl ControllerService {
             paths: link.paths,
             direct: session::Direct {
                 offers: offers_tx,
-                task: Box::pin(direct),
+                task,
             },
-            mic: (grant.session_id, mic_rx, link.mic),
+            mic: (session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
             remote: remote.clone(),
         };
@@ -631,6 +848,7 @@ impl ControllerService {
         let mut sessions = self.inner.sessions.lock().unwrap();
         let handle = self.inner.rt.spawn(async move {
             // 会话结束或者被中止时随之注销
+            let _lan_connection = lan_connection;
             let _registration = registration;
             session::run(sid, io, tx2, rx).await;
             inner.sessions.lock().unwrap().remove(&sid);
@@ -638,6 +856,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                lan,
                 tx,
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
@@ -650,16 +869,17 @@ impl ControllerService {
                 remote,
             },
         );
-        info!(sid, code, host = %grant.host_name, %safety, "session established");
-        Ok(SessionInfo {
+        info!(sid, code = %target.code, host = %target.host_name, %safety, "session established");
+        SessionInfo {
             sid,
-            code: airhand_proto::format_code(code),
-            host_name: grant.host_name,
-            host_os: grant.host_os,
-            resume: grant.resume,
+            code: target.code,
+            host_name: target.host_name,
+            host_os: target.host_os,
+            lan,
+            resume: target.resume,
             host_key: secure::hex(&peer),
             safety,
-        })
+        }
     }
 
     /// 执行界面的命令
@@ -667,7 +887,14 @@ impl ControllerService {
         let msg = match cmd {
             Command::Input { sid, events } => return self.input(sid, queue::input(events)),
             Command::Settings { sid, settings } => {
-                (sid, ControllerMsg::Settings(settings.sanitized()))
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                let settings = if s.lan {
+                    settings.sanitized_lan()
+                } else {
+                    settings.sanitized()
+                };
+                return s.tx.send(ControllerMsg::Settings(settings));
             }
             Command::Keyframe { sid, stream } => {
                 let sessions = self.inner.sessions.lock().unwrap();
@@ -936,16 +1163,18 @@ impl Drop for ControllerService {
         for (_, s) in self.inner.sessions.lock().unwrap().drain() {
             s.task.abort();
         }
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 
-async fn run(inner: Arc<Inner>, report: Report) {
+async fn run(inner: Arc<Inner>, cfg: Arc<LinkConfig>, report: Report, host_online: HostOnline) {
     let mut reconnect = Reconnect::new(report.clone());
     loop {
         reconnect.begin();
         // 控制端不会主动要求重连：控制流正常结束也算掉线
-        let result = connect_once(&inner, &report)
+        let result = connect_once(&inner, &cfg, &report, &host_online)
             .await
             .and_then(|()| Err(anyhow!("the server closed the control stream")));
         let live = inner.live.lock().unwrap().take();
@@ -957,8 +1186,13 @@ async fn run(inner: Arc<Inner>, report: Report) {
     }
 }
 
-async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
-    let sig = net::connect_signal(&inner.cfg, Role::Controller, None).await?;
+async fn connect_once(
+    inner: &Arc<Inner>,
+    cfg: &LinkConfig,
+    report: &Report,
+    host_online: &HostOnline,
+) -> Result<()> {
+    let sig = net::connect_signal(cfg, Role::Controller, None).await?;
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
@@ -976,7 +1210,6 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
 
     let mut send = sig.send;
     let mut recv = sig.recv;
-    let inner = inner.clone();
     let writer = async move {
         while let Some(m) = rx.recv().await {
             write_msg(&mut send, &m).await?;
@@ -998,7 +1231,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 }
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
-                    (inner.host_online)(code);
+                    host_online(code);
                 }
                 other => warn!("ignoring server message: {other:?}"),
             }

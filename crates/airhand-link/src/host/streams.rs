@@ -252,7 +252,7 @@ fn late_input(events: Vec<InputEvent>, released: bool) -> Option<Vec<InputEvent>
 }
 
 /// 控制端的一条消息交给会话时是什么请求（直连的回答不在这里）。没什么可做的是 `None`
-pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
+pub(crate) fn request(m: ControllerMsg, lan: bool) -> Option<Request> {
     Some(match m {
         ControllerMsg::Input { mut events, .. } => {
             // 对方版本新增的按钮、系统操作……：不执行
@@ -262,7 +262,11 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             }
             Request::Input(events)
         }
-        ControllerMsg::Settings(s) => Request::Settings(s.sanitized()),
+        ControllerMsg::Settings(s) => Request::Settings(if lan {
+            s.sanitized_lan()
+        } else {
+            s.sanitized()
+        }),
         ControllerMsg::RequestKeyframe { after, stream } => {
             Request::Keyframe(Some((stream, after)))
         }
@@ -352,6 +356,8 @@ impl HostStreams {
         gate: &dyn Gate,
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
+        let lan = inc.lan;
+        let via = if lan { Via::Direct } else { Via::Relay };
         let conn = &inc.conn;
         let (mut inbox, registration) = inc.router.register(session_id);
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
@@ -372,7 +378,11 @@ impl HostStreams {
             os: r.intro.os.chars().take(64).collect(),
             safety: r.secured.safety.clone(),
             admission: r.admission,
-            settings: r.intro.settings.sanitized(),
+            settings: if lan {
+                r.intro.settings.sanitized_lan()
+            } else {
+                r.intro.settings.sanitized()
+            },
             audio: r.intro.audio,
             view: r
                 .intro
@@ -405,7 +415,7 @@ impl HostStreams {
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
         // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
-        let paths = Paths::new(conn.clone());
+        let paths = Paths::new_with_via(conn.clone(), via);
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
             paths: paths.clone(),
@@ -416,11 +426,11 @@ impl HostStreams {
         })));
         // 读任务：读一帧不是取消安全的，单独放在一个任务里，通过信箱交给会话。
         // 控制端的控制通道握手时已经等到了的（Noise_XX）先放进去，没等到的（Noise_IK）之后从信箱来
-        let mut control = Merge::new(SessionLane::Control, r.opener, inbox.control);
+        let mut control = Merge::new_with_via(SessionLane::Control, r.opener, inbox.control, via);
         if let Some(s) = control_in {
-            control.add(s, Via::Relay)?;
+            control.add(s, via)?;
         }
-        let bulk = Merge::new(SessionLane::Bulk, secured.bulk.opener, inbox.bulk);
+        let bulk = Merge::new_with_via(SessionLane::Bulk, secured.bulk.opener, inbox.bulk, via);
         let capacity = 4 * 1024 * 1024 / SessionLane::Control.max_frame_size();
         let (control_tx, control_rx) = mpsc::channel(capacity);
         let (bulk_tx, bulk_rx) = mpsc::channel(2);
@@ -458,6 +468,7 @@ impl HostStreams {
         });
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
             session_id,
+            lan,
             control,
             bulk,
             files: Some(files.clone()),
@@ -545,6 +556,7 @@ const ECHO_QUEUE: usize = 8;
 /// 读任务要的东西
 struct Readers {
     session_id: u64,
+    lan: bool,
     control: Merge,
     bulk: Merge,
     /// 剪贴板文件处理端。
@@ -570,6 +582,7 @@ struct Readers {
 async fn read_all(r: Readers) -> Result<()> {
     let Readers {
         session_id,
+        lan,
         mut control,
         mut bulk,
         files,
@@ -651,7 +664,7 @@ async fn read_all(r: Readers) -> Result<()> {
             express.heard();
             let r = match files_msg(&m) {
                 Some(r) => r,
-                None => request(m),
+                None => request(m, lan),
             };
             let Some(r) = r else { continue };
             if bulk_tx.send(r).await.is_err() {
@@ -698,7 +711,7 @@ async fn read_all(r: Readers) -> Result<()> {
             };
             let r = match files_msg(&m) {
                 Some(r) => r,
-                None => request(m),
+                None => request(m, lan),
             };
             let Some(r) = r else { continue };
             if control_tx.send(r).await.is_err() {
@@ -718,6 +731,10 @@ async fn read_all(r: Readers) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(m: ControllerMsg) -> Option<Request> {
+        super::request(m, false)
+    }
 
     #[tokio::test]
     async fn bulk_backpressure_cannot_delay_control_or_keep_a_closed_session_alive() {
@@ -1010,6 +1027,7 @@ mod tests {
         let express = Express::new(|_| {});
         let reader = tokio::spawn(read_all(Readers {
             session_id: 1,
+            lan: false,
             control,
             bulk,
             files: None,
@@ -1101,6 +1119,7 @@ mod tests {
             let (_mic_tx, mic_rx) = mpsc::channel(1);
             let reader = tokio::spawn(read_all(Readers {
                 session_id: 1,
+                lan: false,
                 control,
                 bulk,
                 files: None,

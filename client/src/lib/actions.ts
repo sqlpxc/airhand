@@ -1,6 +1,7 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
+import { isLanTarget, normalizeTarget } from "./lan";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -19,11 +20,26 @@ export interface OpenOptions {
   pairing?: string | null;
 }
 
+function targetForConnection(input: string): string | null {
+  const code = normalizeTarget(input);
+  if (!code) return null;
+  if (isLanTarget(code)) return api.kind === "desktop" ? code : null;
+  return store.get().app?.lanMode ? null : code;
+}
+
+function startDraft(code: string, terminal: boolean) {
+  const lanTarget = isLanTarget(code);
+  const target = lanTarget ? { lanAddr: code } : { digits: code.split("") };
+  store.patchDraft({ ...target, lanTarget, busy: true, error: null, terminal });
+}
+
 /**
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+export async function openSession(input: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+  const code = targetForConnection(input);
+  if (!code) return;
   const st = store.get();
   const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
   if (dup) {
@@ -36,10 +52,10 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  startDraft(code, false);
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const saved = st.devices.find((d) => d.code === code);
+  const saved = devices.findDevice(st.devices, code);
   const s = new RemoteSession(code, settings, saved, opts.pairing);
   pending = s;
   try {
@@ -67,13 +83,15 @@ export async function openSession(code: string, settings: QualitySettings, opts:
  * 在控制码为 `code` 的电脑上开一个远程终端（不传画面，见 terminal.ts），在主页上显示进度和错误，连上后打开一个终端标签。
  * 同一台电脑可以开好几个终端（每个标签一个）
  */
-export async function openTerminal(code: string, opts: OpenOptions = {}): Promise<void> {
+export async function openTerminal(input: string, opts: OpenOptions = {}): Promise<void> {
+  const code = targetForConnection(input);
+  if (!code) return;
   const st = store.get();
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  startDraft(code, true);
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
-  const saved = st.devices.find((d) => d.code === code);
+  const saved = devices.findDevice(st.devices, code);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
   let s: TerminalSession;
   try {
@@ -178,7 +196,7 @@ export function rememberSession(s: RemoteSession) {
     name: s.hostName,
     os: s.hostOs,
     resume: s.resumeToken,
-    quality: s.settings,
+    quality: s.preferredSettings,
     hostKey: s.hostKey,
     mouse: s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
@@ -201,7 +219,7 @@ function rememberTerminal(s: TerminalSession) {
 
 /** 画质改了：下次用同样的画质连（只更新已经记下的） */
 function rememberQuality(s: RemoteSession) {
-  setDevices(devices.patchDevice(store.get().devices, s.code, { quality: s.settings }));
+  setDevices(devices.patchDevice(store.get().devices, s.code, { quality: s.preferredSettings }));
 }
 
 /** 输入偏好按设备记住（只更新已经记下的） */
@@ -225,7 +243,8 @@ export function focusActive() {
 
 /** 主页上的连接：清空输入（画质的选择留着） */
 export function resetDraft() {
-  store.patchDraft({ ...emptyDraft(), preset: store.get().draft.preset });
+  const { preset, lanTarget } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, lanTarget });
 }
 
 // ── 关闭窗口 ──

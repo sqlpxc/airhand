@@ -137,6 +137,9 @@ export type RemoteNotice =
   | { kind: "windowsToGo" };
 
 export interface AppInfo {
+  lanMode?: boolean;
+  lanPort?: number;
+  defaultLanPort?: number;
   version: string;
   /** 中转服务器地址 */
   server: string;
@@ -179,6 +182,10 @@ export interface HostController {
  * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
  */
 export interface HostState {
+  lanMode?: boolean;
+  lanPort?: number | null;
+  lanAddrs?: string[];
+  lanError?: string | null;
   /** 本机有被控端（调试构建只当控制端时没有） */
   available: boolean;
   /** Windows 安装版：系统服务里的被控端没在运行 / 正在启动 / 在屏幕前的另一个用户那里运行（这时下面的状态没有意义） */
@@ -243,6 +250,17 @@ export interface ServerSettings {
    * 会话自己重试。返回换好之后的设置
    */
   set(server: string, fingerprint: string): Promise<ServerConfig>;
+}
+
+export interface LanConfig {
+  enabled: boolean;
+  port: number;
+  defaultPort: number;
+}
+
+export interface LanSettings {
+  get(): Promise<LanConfig>;
+  set(enabled: boolean, port: number): Promise<LanConfig>;
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -329,11 +347,19 @@ export interface SessionInfo {
   code: string;
   hostName: string;
   hostOs: string;
+  lan?: boolean;
   resume: ResumeToken;
   /** 对方的端到端加密公钥：记进我的设备，下次连时带上（ConnectOptions.hostKey） */
   hostKey: string;
   /** 安全码：对方托盘里显示的是同一个 */
   safety: string;
+}
+
+export interface LanPeer {
+  addr: string;
+  hostName: string;
+  hostOs: string;
+  hostKeyHash: string;
 }
 
 /**
@@ -358,6 +384,8 @@ export interface ConnectOptions {
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
 }
+
+export type LanConnectOptions = Omit<ConnectOptions, "resume">;
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
 export interface TermSize {
@@ -598,6 +626,8 @@ export interface Backend {
   serverStatus(): Promise<ServerState>;
   /** 返回取消订阅的函数 */
   onServerStatus(cb: (s: ServerState) => void): () => void;
+  /** 本地控制台 WebSocket 是否已连接，独立于中转状态。 */
+  onConsoleStatus(cb: (connected: boolean) => void): () => void;
   /** 会话的画面：canvas 交给 Worker 绘制（之后主线程不能再画它），`out` 收它的消息 */
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView;
   /**
@@ -611,6 +641,14 @@ export interface Backend {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo>;
+  connectLan?(
+    addr: string,
+    opts: LanConnectOptions,
+    view: MediaView | null,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo>;
+  discoverLan?(): Promise<LanPeer[]>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
@@ -666,6 +704,7 @@ export interface Backend {
   readonly updates?: Updates;
   /** 改中转服务器的设置（只有桌面版） */
   readonly serverSettings?: ServerSettings;
+  readonly lanSettings?: LanSettings;
   /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
   readonly host?: LocalHost;
 }

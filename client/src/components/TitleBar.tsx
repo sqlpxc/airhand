@@ -265,6 +265,21 @@ function ServerIndicator() {
   const status = useStore(serverStatus);
   const server = useStore((s) => s.server);
   const app = useStore((s) => s.app);
+  const consoleConnected = useStore((s) => s.consoleConnected);
+  const lanError = useStore((s) => s.host?.lanError);
+  if (app?.lanMode) {
+    return (
+      <button
+        className={`pill-btn server lan ${lanError ? "warn" : consoleConnected ? "connected" : "connecting trying"}`}
+        title={lanError || t("lan.mode")}
+        onMouseDown={keepFocus}
+        onClick={() => store.openSettings("server")}
+      >
+        <span className="dot" />
+        <span className="pill-text">{t("lan.short")}</span>
+      </button>
+    );
+  }
   const label = t(`server.${server.state}`);
   return (
     <button

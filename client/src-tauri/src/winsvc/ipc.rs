@@ -67,6 +67,8 @@ pub struct AgentStatus {
     /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
+    #[serde(default)]
+    pub lan: Option<crate::config::LanChoice>,
 }
 
 /// 托盘 → 被控端
@@ -118,6 +120,11 @@ pub enum ToAgent {
     SetServer {
         server: String,
         fingerprint: String,
+    },
+    /// 局域网模式和 UDP 监听端口由服务保存，再随状态发给托盘。
+    SetLan {
+        enabled: bool,
+        port: u16,
     },
 }
 
@@ -236,6 +243,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
     let mut hub_rx = hub.subscribe();
     let mut auto_rx = agent.autostart.subscribe();
     let mut link_rx = crate::config::watch_link();
+    let mut lan_rx = crate::config::watch_lan();
     let mut last: Option<AgentStatus> = None;
     loop {
         let status = AgentStatus {
@@ -244,6 +252,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             server: Some(crate::config::ServerChoice::of(
                 &link_rx.borrow_and_update(),
             )),
+            lan: Some(*lan_rx.borrow_and_update()),
         };
         if last.as_ref() != Some(&status) {
             send_line(&mut w, &status).await?;
@@ -253,6 +262,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
             r = link_rx.changed() => r?,
+            r = lan_rx.changed() => r?,
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
@@ -341,6 +351,17 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!("can't change the relay server: {e:#}"),
                 Err(e) => warn!("can't change the relay server: {e}"),
+            }
+        }
+        ToAgent::SetLan { enabled, port } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::set_lan(crate::config::LanChoice { enabled, port })
+            })
+            .await;
+            match r {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!("can't change the LAN settings: {e:#}"),
+                Err(e) => warn!("can't change the LAN settings: {e}"),
             }
         }
         ToAgent::SetAutostart { on } => {
@@ -541,6 +562,9 @@ async fn talk(
                 if let Some(server) = &st.server {
                     crate::config::apply_server(server);
                 }
+                if let Some(lan) = st.lan {
+                    crate::config::apply_lan(lan);
+                }
                 hub.send_modify(|s| {
                     s.host = st.host;
                     s.service = Some(ServiceStatus {
@@ -563,6 +587,31 @@ async fn talk(
 mod tests {
     use super::*;
     use crate::status;
+
+    #[test]
+    fn lan_settings_and_legacy_status_use_compatible_ipc_messages() {
+        let legacy = serde_json::json!({
+            "host": { "server": { "state": "connecting" }, "code": null, "controllers": [] },
+            "autostart": true,
+        });
+        let status: AgentStatus = serde_json::from_value(legacy).unwrap();
+        assert_eq!(status.lan, None);
+        assert_eq!(status.host, HostStatus::default());
+
+        let set = ToAgent::SetLan {
+            enabled: true,
+            port: 5444,
+        };
+        let json = serde_json::json!({ "type": "setLan", "enabled": true, "port": 5444 });
+        assert_eq!(serde_json::to_value(set).unwrap(), json);
+        assert!(matches!(
+            serde_json::from_value(json).unwrap(),
+            ToAgent::SetLan {
+                enabled: true,
+                port: 5444
+            }
+        ));
+    }
 
     /// 被控端一侧和托盘一侧的消息往返。管道的所有者是运行测试的用户：托盘本来会拒绝它（不是 SYSTEM），这里不检查
     #[tokio::test]

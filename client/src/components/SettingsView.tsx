@@ -7,9 +7,10 @@
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type LanConfig, type LanSettings, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
+import { validLanPort } from "../lib/lan";
 import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
@@ -395,13 +396,13 @@ function HostPage({ host }: { host: HostState }) {
 
       {running && (
         <Group title={t("settings.security")}>
-          <Row title={t("host.code")} desc={t("security.codeHint")}>
+          {!host.lanMode && <Row title={t("host.code")} desc={t("security.codeHint")}>
             {host.code && <span className="row-value mono">{`${host.code.slice(0, 3)} ${host.code.slice(3)}`}</span>}
             <button className="ghost-btn small" disabled={!host.code} onClick={() => store.setConfirm({ kind: "newCode" })}>
               <IconRefresh size={14} />
               {t("common.change")}
             </button>
-          </Row>
+          </Row>}
           <Row title={t("host.pairing")} desc={t("security.pairingHint")}>
             {host.pairing && !host.pairingLocked && (
               <span className="row-value mono">{`${host.pairing.slice(0, 3)} ${host.pairing.slice(3)}`}</span>
@@ -438,6 +439,7 @@ function ServerPage() {
   const problem = useStore((s) => s.serverProblem);
   const switching = useStore((s) => s.switchingServer);
   const app = useStore((s) => s.app);
+  const lan = app?.lanMode === true;
   const [editing, setEditing] = useState(false);
   // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
   const state = switching && server.state === "disconnected" ? "connecting" : server.state;
@@ -445,16 +447,17 @@ function ServerPage() {
   return (
     <>
       <h1 className="page-title">{t("settings.server")}</h1>
+      {api.lanSettings && <LanModeGroup settings={api.lanSettings} />}
       <Group
         title={t("server.title")}
         foot={
-          <>
+          !lan && <>
             {t("server.hint")}
             {api.kind === "web" && <span className="block">{t("server.webHint")}</span>}
           </>
         }
       >
-        <Row
+        {lan ? <Row title={t("lan.relayIdle")} /> : <Row
           title={t(`server.${state}`)}
           desc={
             problem && status !== "connected" ? (
@@ -469,7 +472,7 @@ function ServerPage() {
             <span className="dot" />
             {t(`server.short.${status}`)}
           </span>
-        </Row>
+        </Row>}
         {app &&
           (editing && api.serverSettings ? (
             <div className="row stack">
@@ -477,8 +480,9 @@ function ServerPage() {
                 onCancel={() => setEditing(false)}
                 onSaved={(cfg, changed) => {
                   setEditing(false);
-                  if (changed) store.serverSwitched();
-                  store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
+                  const current = store.get().app ?? app;
+                  if (changed && !current.lanMode) store.serverSwitched();
+                  store.setApp({ ...current, server: cfg.server, pinned: cfg.fingerprint !== "" });
                 }}
               />
             </div>
@@ -505,6 +509,121 @@ function ServerPage() {
           ))}
       </Group>
     </>
+  );
+}
+
+function LanModeGroup({ settings }: { settings: LanSettings }) {
+  const t = useT();
+  const app = useStore((s) => s.app);
+  const host = useStore((s) => s.host);
+  const [loaded, setLoaded] = useState<LanConfig | null>(null);
+  const [portDraft, setPortDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<Problem | null>(null);
+  const portId = useId();
+
+  useEffect(() => {
+    let active = true;
+    void settings.get().then(
+      (cfg) => { if (active) setLoaded(cfg); },
+      (e) => { if (active) setError(toProblem(e)); },
+    );
+    return () => { active = false; };
+  }, [settings]);
+
+  const cfg = app?.lanMode !== undefined && app.lanPort !== undefined && app.defaultLanPort !== undefined
+    ? { enabled: app.lanMode, port: app.lanPort, defaultPort: app.defaultLanPort }
+    : loaded;
+  const port = portDraft ?? (cfg ? String(cfg.port) : "");
+  const validPort = validLanPort(port);
+  const canSavePort = cfg?.enabled && validPort !== null && validPort !== cfg.port && !saving;
+
+  const save = async (enabled: boolean, port: number) => {
+    if (saving || !cfg || (enabled === cfg.enabled && port === cfg.port)) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await settings.set(enabled, port);
+      store.serverSwitched();
+      const current = store.get().app;
+      if (current) store.setApp({ ...current, lanMode: next.enabled, lanPort: next.port, defaultLanPort: next.defaultPort });
+      setLoaded(next);
+      setPortDraft(null);
+    } catch (e) {
+      setError(toProblem(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Group title={t("lan.modeTitle")} foot={t("lan.hint")}>
+      {cfg ? (
+        <>
+          <div className="row stack">
+            <div className="segmented wrap" role="group" aria-label={t("lan.modeTitle")}>
+              <button className={!cfg.enabled ? "active" : ""} aria-pressed={!cfg.enabled} disabled={saving} onClick={() => void save(false, cfg.port)}>
+                {t("lan.automatic")}
+              </button>
+              <button className={cfg.enabled ? "active" : ""} aria-pressed={cfg.enabled} disabled={saving} onClick={() => void save(true, cfg.port)}>
+                {t("lan.mode")}
+              </button>
+            </div>
+          </div>
+          {cfg.enabled && (
+            <div className="row stack">
+              <form className="form" onSubmit={(e) => {
+                e.preventDefault();
+                if (canSavePort && validPort !== null) void save(true, validPort);
+              }}>
+                <div className="field">
+                  <label className="field-label" htmlFor={portId}>{t("lan.port")}</label>
+                  <input
+                    id={portId}
+                    className={`text-input mono lan-port-input ${validPort === null ? "invalid" : ""}`}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    aria-invalid={validPort === null}
+                    aria-describedby={`${portId}-hint`}
+                    value={port}
+                    disabled={saving}
+                    onChange={(e) => setPortDraft(e.target.value)}
+                  />
+                  <span id={`${portId}-hint`} className={validPort === null ? "field-error" : "field-hint"}>
+                    {validPort === null ? t("lan.invalidPort") : t("lan.portHint", { port: cfg.defaultPort })}
+                  </span>
+                </div>
+                <div className="form-actions">
+                  <button type="button" className="ghost-btn" disabled={saving || validPort === cfg.defaultPort} onClick={() => setPortDraft(String(cfg.defaultPort))}>
+                    {t("server.useDefault")}
+                  </button>
+                  <button type="submit" className="primary-btn" disabled={!canSavePort}>{t("server.save")}</button>
+                </div>
+              </form>
+              {host?.available && (host.lanMode && host.lanError ? (
+                <div className="alert bad" role="alert">
+                  <IconWarn size={16} />
+                  <span className="alert-text">{t("lan.listenerFailed")} · {host.lanError}</span>
+                </div>
+              ) : (
+                <div className="field">
+                  <span className="field-label">{t("lan.addresses")}</span>
+                  {host.lanMode && host.lanPort ? (
+                    <>
+                      <div className="field-hint">{t("lan.ready")} · {t("lan.udpPort", { port: host.lanPort })}</div>
+                      {host.lanAddrs?.length ? (
+                        <ul className="lan-addresses mono">{host.lanAddrs.map((addr) => <li key={addr}>{addr}</li>)}</ul>
+                      ) : <div className="field-hint">{t("lan.noAddresses")}</div>}
+                    </>
+                  ) : <div className="field-hint">{t("lan.starting")}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      ) : !error && <div className="loading"><span className="spinner tiny" /></div>}
+      {error && <div className="alert bad" role="alert"><IconWarn size={16} /><span className="alert-text">{problemText(error)}</span></div>}
+    </Group>
   );
 }
 

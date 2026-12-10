@@ -312,7 +312,8 @@ fn show_console_window(app: &AppHandle) {
                 if theme.dark().is_none()
                     && let Ok(t) = w.theme()
                 {
-                    let _ = w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
+                    let _ =
+                        w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
                 }
                 let _ = w.set_focus();
             }
@@ -547,7 +548,8 @@ fn do_action(app: &AppHandle, action: Action) {
                 }
             });
         }
-        Action::SetPauseAwdl { on } => {
+        Action::SetPauseAwdl { on } =>
+        {
             #[cfg(target_os = "macos")]
             if awdl::enabled() != on {
                 awdl::toggle(app);
@@ -646,6 +648,16 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 }
             }
         }
+        "copy_lan" => {
+            let state = app.state::<AppState>();
+            let address = state.hub.borrow().host.lan_address().map(str::to_owned);
+            if let Some(address) = address {
+                match clipboard::set_text(&address) {
+                    Ok(()) => info!("LAN address copied"),
+                    Err(e) => warn!("copying failed: {e}"),
+                }
+            }
+        }
         "kick_all" => do_action(app, Action::KickAll),
         "update_install" => {
             if let Some(u) = app.state::<AppState>().updater.get() {
@@ -673,6 +685,9 @@ struct AppInfo {
     version: &'static str,
     server: String,
     pinned: bool,
+    lan_mode: bool,
+    lan_port: u16,
+    default_lan_port: u16,
     hostname: String,
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
@@ -680,14 +695,70 @@ struct AppInfo {
 }
 
 fn app_info() -> AppInfo {
+    let lan = config::lan_config();
     AppInfo {
         version: config::VERSION,
         server: config::link().server.clone(),
         pinned: config::pinned(),
+        lan_mode: lan.enabled,
+        lan_port: lan.port,
+        default_lan_port: lan.default_port,
         hostname: sysinfo::host_identity().0,
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
     }
+}
+
+#[tauri::command]
+fn lan_config() -> config::LanConfig {
+    config::lan_config()
+}
+
+/// 保存局域网模式和监听端口，返回已发布的配置。
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_lan_config(
+    state: tauri::State<'_, AppState>,
+    enabled: bool,
+    port: u16,
+) -> Result<config::LanConfig, Problem> {
+    if port == 0 {
+        return Err(Problem::failed("the LAN port must be between 1 and 65535"));
+    }
+    let choice = config::LanChoice { enabled, port };
+    #[cfg(windows)]
+    if state.service_mode {
+        let mut lans = config::watch_lan();
+        {
+            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) if connected => {
+                    link.send(winsvc::ipc::ToAgent::SetLan { enabled, port });
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
+            }
+        }
+        let applied = lans.wait_for(|lan| *lan == choice);
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), applied).await,
+            Ok(Ok(_))
+        ) {
+            return Err(Problem::failed(
+                "the Airhand service didn't apply the new LAN settings (see its log)",
+            ));
+        }
+        return Ok(lan_config());
+    }
+    tauri::async_runtime::spawn_blocking(move || config::set_lan(choice))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    Ok(lan_config())
 }
 
 /// 我的设备（配置文件里本账户的）
@@ -1057,6 +1128,8 @@ pub fn run() {
             devices_save,
             server_config,
             set_server_config,
+            lan_config,
+            set_lan_config,
             update_status,
             update_check,
             update_install,

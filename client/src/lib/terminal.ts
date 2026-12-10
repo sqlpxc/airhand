@@ -16,12 +16,14 @@ import {
   toProblem,
   type Command,
   type Platform,
+  type LanConnectOptions,
   type Problem,
   type ResumeToken,
   type SavedDevice,
   type SessionEvent,
   type TermError,
 } from "./api";
+import { parseLanAddr } from "./lan";
 import { ConnectionAttempt } from "./connection-attempt";
 import { chunks, cut } from "./term-text";
 import { t } from "./i18n";
@@ -116,7 +118,9 @@ const THEME = {
 export class TerminalSession {
   readonly kind = "terminal" as const;
   readonly id = `t${nextId++}`;
-  readonly code: string;
+  code: string;
+  private readonly directAddr: boolean;
+  lan: boolean;
   state: SessionState = "connecting";
   closedReason: Problem | null = null;
   sid: number | null = null;
@@ -170,10 +174,13 @@ export class TerminalSession {
   private openTimer: number | undefined;
 
   constructor(code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
-    this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
+    const address = parseLanAddr(code);
+    this.directAddr = address !== null;
+    this.lan = this.directAddr;
+    this.code = address ?? code;
+    this.codeNum = this.directAddr ? 0 : Number(code.replace(/\D/g, ""));
     if (saved) {
-      this.resume = saved.resume;
+      this.resume = this.directAddr ? null : saved.resume;
       this.hostName = saved.name;
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
@@ -229,21 +236,20 @@ export class TerminalSession {
     this.attemptAt = performance.now();
     let info;
     try {
-      info = await api.connect(
-        this.code,
-        {
-          resume: this.resume,
-          hostKey: this.hostKey,
-          pairing: this.pairing,
-          // 终端会话用不上画质和声音，Rust 那边按默认的
-          settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
-          audio: false,
-          terminal: true,
-        },
-        null,
-        onEvent,
-        false,
-      );
+      const opts: LanConnectOptions = {
+        hostKey: this.hostKey,
+        pairing: this.pairing,
+        // 终端会话不传画面和声音。
+        settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
+        audio: false,
+        terminal: true,
+      };
+      if (this.directAddr) {
+        if (!api.connectLan) throw new Error("LAN connections are unavailable");
+        info = await api.connectLan(this.code, opts, null, onEvent, false);
+      } else {
+        info = await api.connect(this.code, { ...opts, resume: this.resume }, null, onEvent, false);
+      }
     } catch (e) {
       if (!this.attempt.accepts(gen) || this.disposed) return;
       throw e;
@@ -254,7 +260,11 @@ export class TerminalSession {
       this.command({ cmd: "disconnect", sid: info.sid });
       return;
     }
-    this.resume = info.resume;
+    this.lan = this.directAddr || Boolean(info.lan);
+    if (this.directAddr) {
+      this.code = info.code;
+      this.resume = null;
+    } else if (!this.lan) this.resume = info.resume;
     this.hostKey = info.hostKey;
     this.safety = info.safety;
     this.pairing = null;
@@ -288,7 +298,7 @@ export class TerminalSession {
       await this.connect();
     } catch (e) {
       const p = toProblem(e);
-      if (p.kind !== "hostOffline" || this.disposed) throw e;
+      if (this.directAddr || p.kind !== "hostOffline" || this.disposed) throw e;
       this.scheduleRetry(p);
     }
   }
@@ -305,7 +315,7 @@ export class TerminalSession {
     clearTimeout(this.ackTimer);
     const kind = reason?.kind;
     let delay: number;
-    if (kind === "hostOffline") {
+    if (!this.directAddr && kind === "hostOffline") {
       this.state = "waiting";
       this.retries = 0;
       delay = this.onlineAt >= this.attemptAt ? 0 : WAIT_CHECK_MS;
@@ -313,7 +323,7 @@ export class TerminalSession {
       this.state = "closed";
       this.emit();
       return;
-    } else if (kind && NO_SERVER.has(kind)) {
+    } else if (!this.directAddr && kind && NO_SERVER.has(kind)) {
       this.state = "reconnecting";
       delay = NO_SERVER_RETRY_MS;
     } else {
@@ -339,13 +349,14 @@ export class TerminalSession {
 
   /** 服务器通知：控制码为 `code` 的被控端重新上线了 */
   hostOnline(code: number) {
-    if (code !== this.codeNum || this.disposed) return;
+    if (this.directAddr || code !== this.codeNum || this.disposed) return;
     this.onlineAt = performance.now();
     if (this.state === "waiting") this.retryNow();
   }
 
   /** 与服务器（重新）连上了 */
   serverConnected() {
+    if (this.directAddr) return;
     const kind = this.closedReason?.kind;
     if (this.state === "waiting" || (this.state === "reconnecting" && kind && NO_SERVER.has(kind))) this.retryNow();
   }

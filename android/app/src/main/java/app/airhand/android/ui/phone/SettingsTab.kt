@@ -80,11 +80,13 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
+import app.airhand.android.core.DEFAULT_LAN_PORT
 import app.airhand.android.core.Native
 import app.airhand.android.core.Preset
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.core.parseLanPort
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -176,7 +178,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
             CategoryRow(
                 Icons.Outlined.Dns,
                 stringResource(R.string.cat_network_device),
-                "${s.server} · ${Messages.server(ctx, server)}",
+                if (s.lanMode) stringResource(R.string.lan_mode_only) else "${s.server} · ${Messages.server(ctx, server)}",
             ) { category = SettingsCategory.NETWORK_DEVICE }
             // 有崩溃日志时写在这里：首页提示"意外退出过"时点"查看"转到这一页
             CategoryRow(
@@ -268,6 +270,10 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
                     SectionTitle(stringResource(R.string.settings_server))
+                    val mode = stringResource(if (s.lanMode) R.string.lan_mode_only else R.string.lan_mode_auto)
+                    val hint = stringResource(if (s.lanMode) R.string.lan_mode_only_hint else R.string.lan_mode_auto_hint)
+                    Item(Icons.Outlined.Dns, stringResource(R.string.lan_connection_mode), "$mode\n$hint") { dialog = "lanMode" }
+                    Item(Icons.Outlined.Dns, stringResource(R.string.lan_port), s.lanPort.toString()) { dialog = "lanPort" }
                     Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
                     val learned = s.learnedFp
                     Item(
@@ -280,7 +286,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                         },
                     ) { dialog = "fingerprint" }
                     Text(
-                        Messages.server(ctx, server),
+                        if (s.lanMode) stringResource(R.string.lan_mode_only) else Messages.server(ctx, server),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
@@ -289,7 +295,7 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
                     val saved = host.code ?: app.hostCodes.load()?.code?.toString()
-                    Item(
+                    if (!s.lanMode) Item(
                         Icons.Outlined.Refresh,
                         stringResource(R.string.share_new_code),
                         if (saved != null) stringResource(R.string.settings_current_code, Code.format(saved)) else stringResource(R.string.settings_no_code),
@@ -341,6 +347,39 @@ fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
 
     when (dialog) {
+        "lanMode" -> ChoiceDialog(
+            title = stringResource(R.string.lan_connection_mode),
+            options = listOf(false, true),
+            selected = s.lanMode,
+            label = { only ->
+                Column {
+                    Text(stringResource(if (only) R.string.lan_mode_only else R.string.lan_mode_auto))
+                    Text(
+                        stringResource(if (only) R.string.lan_mode_only_hint else R.string.lan_mode_auto_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { only ->
+                dialog = null
+                app.updateSettings { it.copy(lanMode = only) }
+            },
+        )
+        "lanPort" -> EditTextDialog(
+            title = stringResource(R.string.lan_port),
+            initial = s.lanPort.toString(),
+            placeholder = DEFAULT_LAN_PORT.toString(),
+            supporting = stringResource(R.string.lan_port_hint),
+            keyboardType = KeyboardType.Number,
+            validate = { v -> if (parseLanPort(v) == null) ctx.getString(R.string.lan_port_invalid) else null },
+            onDismiss = { dialog = null },
+            onSave = { value ->
+                parseLanPort(value)?.let { port -> app.updateSettings { it.copy(lanPort = port) } }
+                dialog = null
+            },
+        )
         "server" -> EditTextDialog(
             title = stringResource(R.string.server_address),
             initial = s.server,

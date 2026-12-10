@@ -116,7 +116,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.TerminalSession
-import app.airhand.android.core.Code
+import app.airhand.android.core.formatTarget
 import app.airhand.android.data.Settings
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -202,7 +202,7 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     val name by s.hostName.collectAsState()
     val rtt by s.rttMs.collectAsState()
     val web by s.webView.collectAsState()
-    val who = name.ifBlank { Code.format(s.code) }
+    val who = name.ifBlank { formatTarget(s.code) }
     val live = phase == RemoteSession.Phase.Live
 
     var menu by remember { mutableStateOf(false) }

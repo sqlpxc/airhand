@@ -23,7 +23,10 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.clampBitrateKbps
+import app.airhand.android.core.isLanTarget
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.data.SavedDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,11 +69,9 @@ data class CursorState(
 class RemoteSession(
     private val app: AirhandApp,
     val code: String,
-    resume: String?,
+    private val saved: SavedDevice?,
     /** 只看画面（电视）：不发送任何输入 */
     val viewOnly: Boolean,
-    /** 之前记下的对方公钥（我的设备）：只认它，对不上是 hostKeyChanged。null：第一次连 */
-    hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
 ) {
@@ -90,7 +91,8 @@ class RemoteSession(
     private val _phase = MutableStateFlow<Phase>(Phase.Connecting)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
-    private val saved = app.devices.get(code)
+    private val isDirectLan = isLanTarget(code)
+    val lan = MutableStateFlow(isDirectLan)
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
     val hello = MutableStateFlow<HostHello?>(null)
@@ -156,11 +158,12 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
-        ),
+    private val initialQuality = Preset.of(app.settings.value.preset).quality(
+        VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
     )
+    private val qualityLock = Any()
+    private var preferredBitrateKbps = saved?.bitrateKbps ?: initialQuality.kbps
+    val quality = MutableStateFlow(initialQuality.copy(kbps = clampBitrateKbps(preferredBitrateKbps, isDirectLan)))
 
     private val _clipboard = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -171,11 +174,11 @@ class RemoteSession(
     val os: OsKind get() = hello.value?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs.value)
 
     @Volatile
-    private var resume: String? = resume
+    private var resume: String? = saved?.takeIf { it.code == code }?.resume
 
     /** 对方的端到端加密公钥：连上时确认过的（之后重连只认它） */
     @Volatile
-    private var hostKey: String? = hostKey
+    private var hostKey: String? = saved?.hostKey
 
     /** 配对码：连上之后就不要了 */
     @Volatile
@@ -265,22 +268,29 @@ class RemoteSession(
     private fun run() {
         client.acquire()
         try {
-            var attempts = 0
+            val firstDeadline = SystemClock.elapsedRealtime() + FIRST_SERVER_WAIT_MS
+            val lanOnly = app.settings.value.lanMode
             while (!closed) {
-                val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                val h = client.awaitHandle { closed }
                 if (closed) break
-                if (serverProblem != null) {
-                    _phase.value = Phase.Failed(serverProblem)
+                if (h == 0L) {
+                    val problem = client.permanentServerProblem() ?: Problem("notConnected")
+                    _phase.value = if (connectedOnce) Phase.Ended(problem) else Phase.Failed(problem)
                     break
                 }
-                val h = client.handle()
-                val settings = currentSettings()
-                sentSettings = settings
+                // Rust 按实际路径校验握手画质，自动直连也能从保存的 LAN 码率开始。
+                val settings = synchronized(qualityLock) {
+                    currentSettings().copy(kbps = clampBitrateKbps(preferredBitrateKbps, lan = true))
+                }
                 // 开始时的画质和要不要声音在端到端握手里就告诉对方：它一开始就按这个建编码器
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                val cmd = if (isDirectLan) {
+                    Commands.connectLan(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                } else {
+                    Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted)
+                }
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -289,8 +299,7 @@ class RemoteSession(
                 }
                 val ok = r.optJSONObject("ok")
                 if (ok != null) {
-                    attempts = 0
-                    onConnected(h, ok)
+                    onConnected(h, ok, settings)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
                     resetPrivacy()
@@ -309,7 +318,6 @@ class RemoteSession(
                     continue
                 }
                 val p = Problem.parse(r.optJSONObject("err"))
-                attempts++
                 when (p.kind) {
                     // 带着凭证（我的设备里保存的、或者断线重连）而对方不在线：等它。凭证作废了的话服务器回答的是
                     // kicked（见下面），所以不用再拿控制码试一次——那样会算一次猜错，占掉这个 IP 的额度
@@ -328,14 +336,23 @@ class RemoteSession(
                         break
                     }
                     "notConnected", "serverTimeout", "serverLost" -> {
-                        if (!connectedOnce && attempts >= 3) {
-                            _phase.value = Phase.Failed(p)
+                        val relayAllowed = !lanOnly && !isDirectLan
+                        val permanent = if (relayAllowed) client.permanentServerProblem() else null
+                        val left = firstDeadline - SystemClock.elapsedRealtime()
+                        if (permanent != null || (!connectedOnce && (!relayAllowed || left <= 0L))) {
+                            val reason = permanent ?: p
+                            _phase.value = if (connectedOnce) Phase.Ended(reason) else Phase.Failed(reason)
                             break
                         }
                         if (connectedOnce) _phase.value = Phase.Reconnecting(p)
-                        sleep(RETRY_MS * 2)
+                        sleep(if (connectedOnce) RETRY_MS else minOf(RETRY_MS, left))
                     }
                     else -> {
+                        if (connectedOnce && isDirectLan && p.kind == "failed") {
+                            _phase.value = Phase.Reconnecting(p)
+                            sleep(RETRY_MS)
+                            continue
+                        }
                         _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
                         break
                     }
@@ -351,30 +368,12 @@ class RemoteSession(
         }
     }
 
-    /** 等到连上服务器。返回 null 表示连上了；第一次连接时等不到就返回原因 */
-    private fun waitServer(limitMs: Long): Problem? {
-        val start = SystemClock.elapsedRealtime()
-        while (!closed) {
-            when (val s = client.server.value) {
-                is ServerState.Connected -> if (client.handle() != 0L) return null
-                is ServerState.Disconnected -> {
-                    // 版本不一致、证书不对、设置写错了：等下去也不会好
-                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
-                    if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
-                }
-                else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")
-            }
-            Thread.sleep(100)
-        }
-        return null
-    }
-
     /** 服务器给出的对方名称和系统，开始会话时记进"我的设备" */
     private var grantName = ""
     private var grantOs = ""
 
     /** 连上了被控端（还没开始：对方可能要先问它的用户，见 [onHello]） */
-    private fun onConnected(h: Long, ok: JSONObject) {
+    private fun onConnected(h: Long, ok: JSONObject, handshakeSettings: Quality) {
         handle = h
         sid = ok.getInt("sid")
         // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
@@ -382,7 +381,13 @@ class RemoteSession(
         // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
         resetPrivacy()
         resetGamepads()
-        resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
+        val isLan = ok.optBoolean("lan", isDirectLan)
+        synchronized(qualityLock) {
+            lan.value = isLan
+            quality.value = quality.value.copy(kbps = clampBitrateKbps(preferredBitrateKbps, isLan))
+            sentSettings = handshakeSettings.copy(kbps = clampBitrateKbps(handshakeSettings.kbps, isLan))
+        }
+        resume = Resume.updated(resume, ok.optJSONArray("resume"))
         // 端到端握手确认过的对方公钥：之后重连只认它；配对码用过了
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
@@ -399,7 +404,7 @@ class RemoteSession(
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey)
+        app.devices.connected(code, grantName, grantOs, resume ?: "", hostKey, saved)
         connectedOnce = true
         _phase.value = Phase.Live
     }
@@ -501,7 +506,7 @@ class RemoteSession(
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
                 val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                applyCodec(best)
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -689,8 +694,19 @@ class RemoteSession(
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
+    internal fun applyCodec(codec: Codec) {
+        synchronized(qualityLock) {
+            quality.value = quality.value.copy(codec = codec)
+        }
+        refreshSettings()
+    }
+
     fun setQuality(q: Quality) {
-        quality.value = q
+        synchronized(qualityLock) {
+            preferredBitrateKbps = clampBitrateKbps(q.kbps, lan = true)
+            quality.value = q.copy(kbps = clampBitrateKbps(preferredBitrateKbps, lan.value))
+            app.devices.setBitrate(code, preferredBitrateKbps)
+        }
         sendSettings()
     }
 
@@ -728,7 +744,7 @@ class RemoteSession(
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
         val host = hello.value?.codecs ?: return
         val next = pickCodec(host)
-        if (quality.value.codec != next) setQuality(quality.value.copy(codec = next))
+        if (quality.value.codec != next) applyCodec(next)
     }
 
     fun selectDisplay(index: Int) {

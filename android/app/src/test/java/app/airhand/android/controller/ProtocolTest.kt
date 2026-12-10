@@ -262,4 +262,20 @@ class ProtocolTest {
         assertEquals(JSONObject.NULL, Resume.toJson("12"))
         assertNull(Resume.fromJson(JSONArray().put(1)))
     }
+    @Test
+    fun lanConnectionCommandsAndEmptyResume() {
+        val quality = Quality(60, 500_000, 0, true, Codec.H264)
+        val resume = "ab".repeat(16)
+        val hostKey = "cd".repeat(32)
+        val want = Commands.connect("123456", resume, quality, hostKey, "987654", true, true, true)
+        want.remove("code")
+        want.put("cmd", "connectLan").put("addr", "[::1]:4434")
+        assertSame(want, Commands.connectLan("[::1]:4434", resume, quality, hostKey, "987654", true, true, true))
+        assertSame(JSONObject().put("cmd", "discoverLan"), Commands.discoverLan())
+        assertEquals(resume, Resume.updated(resume, Resume.toJson("00".repeat(16)) as JSONArray))
+        assertEquals(resume, Resume.updated(resume, null))
+        assertNull(Resume.updated(null, Resume.toJson("00".repeat(16)) as JSONArray))
+        assertEquals(resume, Resume.updated(null, Resume.toJson(resume) as JSONArray))
+    }
+
 }

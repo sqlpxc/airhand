@@ -56,4 +56,16 @@ class SettingsTest {
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+    @Test
+    fun lanDefaultsPortValidationAndPersistence() {
+        val old = Settings.parse(JSONObject())
+        assertFalse(old.lanMode)
+        assertEquals(4434, old.lanPort)
+        for (invalid in listOf(0, -1, 65536, 1.5, "abc", 4_294_971_730L)) {
+            assertEquals(4434, Settings.parse(JSONObject().put("lanPort", invalid)).lanPort)
+        }
+        val custom = Settings(lanMode = true, lanPort = 65535)
+        assertEquals(custom, Settings.parse(custom.toJson()))
+    }
+
 }

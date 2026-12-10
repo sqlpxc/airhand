@@ -48,16 +48,28 @@ pub async fn establish(
     session_id: u64,
     initiator: Initiator,
 ) -> Result<Established> {
+    establish_with_via(router, conn, session_id, initiator, Via::Relay).await
+}
+
+/// 在指定来源的主连接上完成端到端握手并打开会话通道。
+pub async fn establish_with_via(
+    router: &Arc<Router>,
+    conn: &Connection,
+    session_id: u64,
+    initiator: Initiator,
+    via: Via,
+) -> Result<Established> {
     let (mut inbox, registration) = router.register(session_id);
     let mut control_in = first_stream(&mut inbox.control, STEP_TIMEOUT).await?;
     let mut control = open_lane(conn, session_id, SessionLane::Control).await?;
     let done = initiator.finish(&mut control_in, &mut control).await?;
     let bulk = open_lane(conn, session_id, SessionLane::Bulk).await?;
     let mut secured = done.secured;
-    let paths = Paths::new(conn.clone());
+    let paths = Paths::new_with_via(conn.clone(), via);
     let datagrams = DatagramSender::new(session_id, paths.clone(), secured.datagrams.sealer);
-    let mut control_merge = Merge::new(SessionLane::Control, done.opener, inbox.control);
-    control_merge.add(control_in, Via::Relay)?;
+    let mut control_merge =
+        Merge::new_with_via(SessionLane::Control, done.opener, inbox.control, via);
+    control_merge.add(control_in, via)?;
     // 画面的每一路（见 airhand_proto::session 的"多屏"）：各自的帧流和密钥
     let video = std::mem::take(&mut secured.video)
         .into_iter()
@@ -69,7 +81,7 @@ pub async fn establish(
         .collect();
     let receiver = HostReceiver::new(
         control_merge,
-        Merge::new(SessionLane::Bulk, secured.bulk.opener, inbox.bulk),
+        Merge::new_with_via(SessionLane::Bulk, secured.bulk.opener, inbox.bulk, via),
         video,
         (inbox.audio, secured.audio.opener),
         (inbox.datagrams, secured.datagrams.opener),

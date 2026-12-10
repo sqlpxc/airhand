@@ -43,6 +43,8 @@ import {
   type FileEntry,
   type FileError,
 } from "./api";
+import { parseLanAddr } from "./lan";
+import { clampBitrate, maxBitrateKbps } from "./quality";
 import { download as downloadFiles, LocalFiles } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
@@ -121,7 +123,9 @@ export class RemoteSession implements GamepadTarget {
   /** 桌面会话（和终端会话一起放在标签里，见 store.ts 的 Session） */
   readonly kind = "desktop" as const;
   readonly id = `s${nextId++}`;
-  readonly code: string;
+  code: string;
+  private readonly directAddr: boolean;
+  lan: boolean;
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
   readonly screen: HTMLDivElement;
 
@@ -155,6 +159,7 @@ export class RemoteSession implements GamepadTarget {
   /** 被控端为什么采集不到声音（英文技术信息）；正常、或者没开声音时为 null */
   audioError: string | null = null;
   settings: QualitySettings;
+  private preferredBitrateKbps: number;
   scaleMode: ScaleMode = "fit";
   /** 本地放大收到的画面；不改变被控端的编码分辨率 */
   zoom = 1;
@@ -308,11 +313,15 @@ export class RemoteSession implements GamepadTarget {
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
   ) {
-    this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
-    this.settings = settings;
+    const address = parseLanAddr(code);
+    this.directAddr = address !== null;
+    this.lan = this.directAddr;
+    this.code = address ?? code;
+    this.codeNum = this.directAddr ? 0 : Number(code.replace(/\D/g, ""));
+    this.preferredBitrateKbps = clampBitrate(settings.bitrateKbps, maxBitrateKbps(this.directAddr || api.kind === "desktop"));
+    this.settings = this.limitBitrate(settings);
     if (saved) {
-      this.resume = saved.resume;
+      this.resume = this.directAddr ? null : saved.resume;
       this.hostName = saved.name;
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
@@ -444,27 +453,26 @@ export class RemoteSession implements GamepadTarget {
     let info;
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
-    const sent = this.effectiveSettings();
+    const sent = this.effectiveSettings(true);
     const audio = this.audioEnabled && this.foreground;
     const view = this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
     this.sentView = null;
     try {
-      info = await api.connect(
-        this.code,
-        {
-          resume: this.resume,
-          hostKey: this.hostKey,
-          pairing: this.pairing,
-          settings: sent,
-          audio,
-          view,
-          privacy: this.privacyWanted,
-        },
-        this.view,
-        onEvent,
-        this.clipboardSync,
-      );
+      const opts = {
+        hostKey: this.hostKey,
+        pairing: this.pairing,
+        settings: sent,
+        audio,
+        view,
+        privacy: this.privacyWanted,
+      };
+      if (this.directAddr) {
+        if (!api.connectLan) throw new Error("LAN connections are unavailable");
+        info = await api.connectLan(this.code, opts, this.view, onEvent, this.clipboardSync);
+      } else {
+        info = await api.connect(this.code, { ...opts, resume: this.resume }, this.view, onEvent, this.clipboardSync);
+      }
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
       // not overwrite that decision, or restart a deliberately declined call.
@@ -477,7 +485,12 @@ export class RemoteSession implements GamepadTarget {
       this.command({ cmd: "disconnect", sid: info.sid });
       return;
     }
-    this.resume = info.resume;
+    this.lan = this.directAddr || Boolean(info.lan);
+    if (this.directAddr) {
+      this.code = info.code;
+      this.resume = null;
+    } else if (!this.lan) this.resume = info.resume;
+    this.settings = this.limitBitrate(this.preferredSettings);
     // 第一次连上（或者用户信任了新的身份）：记下对方的公钥，之后只认它；配对码用过了
     this.hostKey = info.hostKey;
     this.safety = info.safety;
@@ -491,7 +504,7 @@ export class RemoteSession implements GamepadTarget {
     this.retries = 0;
     this.closedReason = null;
     // 连接过程中设置变了（例如 Hello 先到，换了编码格式，那时还没有 sid 发不出去）：重发
-    if (!sameQuality(this.effectiveSettings(), sent)) this.pushSettings();
+    if (!sameQuality(this.effectiveSettings(), this.limitBitrate(sent))) this.pushSettings();
     // 看哪几个显示器：对方按握手里的开始（空的是主显示器）。Hello 先到了的话，现在想看的可能已经不一样了
     if (view.length) this.sentView = view;
     this.updateView(true);
@@ -531,7 +544,7 @@ export class RemoteSession implements GamepadTarget {
       await this.connect();
     } catch (e) {
       const p = toProblem(e);
-      if (p.kind !== "hostOffline" || this.disposed) throw e;
+      if (this.directAddr || p.kind !== "hostOffline" || this.disposed) throw e;
       this.scheduleRetry(p);
     }
   }
@@ -557,7 +570,7 @@ export class RemoteSession implements GamepadTarget {
     clearTimeout(this.retryTimer);
     const kind = reason?.kind;
     let delay: number;
-    if (kind === "hostOffline") {
+    if (!this.directAddr && kind === "hostOffline") {
       this.state = "waiting";
       this.retries = 0;
       // 上线通知和 connect 的回答不走同一条通道，可能先到：这次连接开始之后收到过通知就马上再试
@@ -566,7 +579,7 @@ export class RemoteSession implements GamepadTarget {
       this.state = "closed";
       this.emit();
       return;
-    } else if (kind && NO_SERVER.has(kind)) {
+    } else if (!this.directAddr && kind && NO_SERVER.has(kind)) {
       this.state = "reconnecting";
       delay = NO_SERVER_RETRY_MS;
     } else {
@@ -592,13 +605,14 @@ export class RemoteSession implements GamepadTarget {
 
   /** 服务器通知：控制码为 `code` 的被控端重新上线了 */
   hostOnline(code: number) {
-    if (code !== this.codeNum || this.disposed) return;
+    if (this.directAddr || code !== this.codeNum || this.disposed) return;
     this.onlineAt = performance.now();
     if (this.state === "waiting") this.retryNow();
   }
 
   /** 与服务器（重新）连上了：服务器不记得断线前谁在等谁，在等的会话马上再试一次 */
   serverConnected() {
+    if (this.directAddr) return;
     const kind = this.closedReason?.kind;
     if (this.state === "waiting" || (this.state === "reconnecting" && kind && NO_SERVER.has(kind))) this.retryNow();
   }
@@ -1431,7 +1445,9 @@ export class RemoteSession implements GamepadTarget {
   }
 
   updateSettings(s: QualitySettings) {
-    this.settings = s;
+    const next = this.limitBitrate(s);
+    if (next.bitrateKbps !== this.settings.bitrateKbps) this.preferredBitrateKbps = next.bitrateKbps;
+    this.settings = next;
     this.pushSettings();
     this.emit();
     this.onSettingsChange?.(this);
@@ -1447,12 +1463,22 @@ export class RemoteSession implements GamepadTarget {
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
   }
 
+  get preferredSettings(): QualitySettings {
+    return { ...this.settings, bitrateKbps: this.preferredBitrateKbps };
+  }
+
+  private limitBitrate(settings: QualitySettings, lan = this.lan): QualitySettings {
+    return { ...settings, bitrateKbps: clampBitrate(settings.bitrateKbps, maxBitrateKbps(lan)) };
+  }
+
   /**
    * 实际发给被控端的画质：不可见时降帧率（有弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
    * 对方和这里的短边上限取较严的
    */
-  private effectiveSettings(): QualitySettings {
-    const s = { ...this.settings };
+  private effectiveSettings(connecting = false): QualitySettings {
+    const s = connecting
+      ? this.limitBitrate(this.preferredSettings, this.directAddr || api.kind === "desktop")
+      : this.limitBitrate(this.settings);
     // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;

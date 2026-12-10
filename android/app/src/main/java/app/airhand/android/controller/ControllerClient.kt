@@ -3,7 +3,9 @@ package app.airhand.android.controller
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import app.airhand.android.core.LanPeer
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -82,6 +84,8 @@ class ControllerClient(private val settings: SettingsStore) {
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
+            .put("lanMode", s.lanMode)
+            .put("lanDiscovery", true)
             .put("trust", s.trustJson())
             .put("name", settings.deviceName())
             .put("os", osName())
@@ -123,6 +127,35 @@ class ControllerClient(private val settings: SettingsStore) {
 
     /** 当前的句柄，没有连接（例如设置不对）时为 0。会话的命令见 [Commands] */
     fun handle(): Long = handle
+
+    /** 在 IO 线程调用，扫描只占用本地控制器。 */
+    fun discoverLan(): List<LanPeer> {
+        acquire()
+        return try {
+            val h = handle()
+            if (h == 0L) emptyList() else {
+                val reply = JSONObject(Native.ctlCall(h, Commands.discoverLan().toString()))
+                LanPeer.parseList(reply.optJSONObject("ok")?.optJSONArray("peers"))
+            }
+        } finally {
+            release()
+        }
+    }
+
+    fun awaitHandle(isClosed: () -> Boolean): Long {
+        val deadline = SystemClock.elapsedRealtime() + 3_000
+        while (!isClosed()) {
+            handle().takeIf { it != 0L }?.let { return it }
+            if (permanentServerProblem() != null || SystemClock.elapsedRealtime() >= deadline) break
+            Thread.sleep(100)
+        }
+        return 0L
+    }
+
+    fun permanentServerProblem(): Problem? =
+        (server.value as? ServerState.Disconnected)?.reason?.takeIf {
+            it.kind == "incompatible" || it.kind == "certMismatch" || it.kind == "failed"
+        }
 
     companion object {
         private const val TAG = "airhand"

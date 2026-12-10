@@ -8,6 +8,7 @@
 //!   [`merge`]：几条路上的帧按计数排好；[`transport`]：两端共用的通道写任务和消息读取；
 //! * [`udp`]：收发缓冲区调大了的 UDP socket（中转服务器也用）；
 //! * [`direct`]：中转之外两端之间的直连（打洞、TLS 只认对方的证书指纹、画面走哪条路）；
+//! * [`lan`]：局域网 QUIC 引导、直连地址解析和枚举；
 //! * [`controller`]：控制端服务与会话。与界面无关：界面的命令是 [`controller::Command`]，
 //!   画面和事件交给 [`controller::SessionUi`]；
 //! * [`console`]（feature `console`）：控制台和控制端服务之间的 WebSocket 协议，桌面版和网页版共用；
@@ -41,6 +42,8 @@ pub mod files;
 pub mod flow;
 #[cfg(feature = "client")]
 pub mod host;
+#[cfg(feature = "client")]
+pub mod lan;
 #[cfg(feature = "client")]
 pub mod lanes;
 #[cfg(feature = "client")]

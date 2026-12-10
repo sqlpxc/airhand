@@ -9,6 +9,8 @@ import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
+import { parseLanAddr } from "../src/lib/lan.ts";
+import { clampBitrate, maxBitrateKbps } from "../src/lib/quality.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -42,7 +44,7 @@ function fakePopout(w: number, h: number) {
 
 // Load the actual session class with browser/backend dependencies replaced by
 // small fakes. This tests delivery ordering without a WebView or network.
-function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>) {
+function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>, kind = "web") {
   const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
@@ -52,6 +54,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+    parseLanAddr, clampBitrate, maxBitrateKbps,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -65,9 +68,15 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     },
     toProblem: (e: any) => e,
     api: {
+      kind,
       connect: (c: any, o: any, _view: any, onEvent: any) => {
         sink = onEvent;
         return connect ? connect(c, o.resume, o) : new Promise(res => { resolve = res; });
+      },
+      connectLan: (addr: string, options: any, _view: any, onEvent: any) => {
+        sink = onEvent;
+        calls.push(["connectLan", addr, plain(options)]);
+        return connect ? connect(addr, undefined, options) : new Promise(res => { resolve = res; });
       },
       command: async (c: any) => {
         calls.push(
@@ -85,7 +94,8 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   vm.runInNewContext(js, sandbox);
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
-    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {}, visible: true,
+    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting",
+    directAddr: false, lan: false, preferredBitrateKbps: 4000, settings: { bitrateKbps: 4000 }, visible: true,
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
     // 第 0 路的 canvas（构造函数里建的）；之后要的假的 canvas 由 newCanvas 建（记着它在哪个窗口里）
@@ -100,6 +110,97 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   });
   return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
+
+test("LAN sessions retry the canonical address directly and keep the pinned key", async () => {
+  const h = sessionHarness(async () => ({
+    sid: 8, code: "[fd00::1]:4434", hostKey: "ab".repeat(32), hostName: "host", hostOs: "Linux", resume: [0],
+  }));
+  const s = h.session;
+  Object.assign(s, {
+    code: "[FD00::1]:4434", directAddr: true, lan: true, resume: [1], preferredBitrateKbps: 500_000,
+    input: { reset() {}, releaseAll() {} },
+    settings: { fps: 60, bitrateKbps: 500_000, maxShort: 0, adaptive: true, codec: "h264" },
+  });
+  await s.open();
+  assert.equal(s.code, "[fd00::1]:4434");
+  assert.equal(s.resumeToken, null);
+  const connects = () => h.calls.filter((call) => call[0] === "connectLan");
+  assert.equal(connects()[0][2].settings.bitrateKbps, 500_000);
+  assert.equal("resume" in connects()[0][2], false);
+
+  s.scheduleRetry({ kind: "consoleLost" });
+  s.serverConnected();
+  s.hostOnline(123456);
+  assert.equal(connects().length, 1);
+  h.timers.at(-1)!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(connects().length, 2);
+  assert.equal(connects()[1][1], "[fd00::1]:4434");
+  assert.equal(connects()[1][2].hostKey, "ab".repeat(32));
+  assert.equal("resume" in connects()[1][2], false);
+
+  s.scheduleRetry({ kind: "kicked" });
+  assert.equal(s.state, "closed");
+  assert.equal(h.timers.length, 1);
+});
+
+test("relay sessions cap imported bitrate settings for handshake and live changes", async () => {
+  const rates: number[] = [];
+  const h = sessionHarness(async (_code, _resume, options) => {
+    rates.push(options.settings.bitrateKbps);
+    return { sid: 8, code: "123456", hostName: "host", hostOs: "Linux", resume: [] };
+  });
+  h.session.settings = { fps: 60, bitrateKbps: 500_000, maxShort: 0, adaptive: true, codec: "h264" };
+  h.session.preferredBitrateKbps = 500_000;
+  await h.session.open();
+  h.session.updateSettings({ ...h.session.settings, bitrateKbps: 300_000 });
+  assert.deepEqual(rates, [100_000]);
+  const latest = h.calls.findLast((call) => call[0] === "settings");
+  assert.equal(latest[2].bitrateKbps, 100_000);
+});
+
+test("a desktop control code reconnects from automatic LAN to relay with its saved token", async () => {
+  const attempts: any[] = [];
+  const token = [1, 2, 3];
+  const nextToken = [4, 5, 6];
+  const hostKey = "ab".repeat(32);
+  const h = sessionHarness(async (code, resume, opts) => {
+    attempts.push({ code, resume, rate: opts.settings.bitrateKbps, hostKey: opts.hostKey });
+    const lan = attempts.length === 1 || attempts.length === 3;
+    return { sid: attempts.length, lan, code: "482 913", hostKey, hostName: "host", hostOs: "Linux", resume: lan ? Array(16).fill(0) : nextToken };
+  }, "desktop");
+  const s = h.session;
+  Object.assign(s, {
+    code: "482913", codeNum: 482913, hostKey, resume: token, preferredBitrateKbps: 350_000,
+    settings: { fps: 60, bitrateKbps: 100_000, maxShort: 0, adaptive: true, codec: "h264" },
+  });
+
+  await s.open();
+  assert.equal(s.code, "482913");
+  assert.equal(s.lan, true);
+  assert.equal(s.resumeToken, token);
+  assert.equal(s.settings.bitrateKbps, 350_000);
+  s.updateSettings({ ...s.settings, bitrateKbps: 600_000 });
+  assert.equal(s.settings.bitrateKbps, 500_000);
+
+  for (const kind of ["notConnected", "hostOffline"]) {
+    s.scheduleRetry({ kind });
+    if (kind === "hostOffline") s.hostOnline(482913);
+    else s.serverConnected();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(s.code, "482913");
+    assert.equal(s.resumeToken, nextToken);
+    assert.equal(s.lan, kind === "hostOffline");
+    assert.equal(s.settings.bitrateKbps, s.lan ? 500_000 : 100_000);
+  }
+
+  assert.deepEqual(attempts, [
+    { code: "482913", resume: token, rate: 350_000, hostKey },
+    { code: "482913", resume: token, rate: 500_000, hostKey },
+    { code: "482913", resume: nextToken, rate: 500_000, hostKey },
+  ]);
+  assert.equal(h.calls.some((call) => call[0] === "connectLan"), false);
+});
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
   const { session } = sessionHarness();
@@ -414,7 +515,7 @@ test("开始时的画质和要不要声音在连接选项里（对方在握手�
   let enabled = 0;
   const settings = { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true, codec: "h265" };
   Object.assign(s, {
-    settings, audioEnabled: true, foreground: true, audioOn: false,
+    settings, preferredBitrateKbps: settings.bitrateKbps, audioEnabled: true, foreground: true, audioOn: false,
     audio: { enable() { enabled++; }, disable() {} },
   });
   // 用真正的 syncAudio：连上之后声音已经开着，不用再发 audio 命令
@@ -433,7 +534,7 @@ test("开始时的画质和要不要声音在连接选项里（对方在握手�
     opts2 = o;
     return granted;
   });
-  Object.assign(h2.session, { settings, audioEnabled: true, foreground: false });
+  Object.assign(h2.session, { settings, preferredBitrateKbps: settings.bitrateKbps, audioEnabled: true, foreground: false });
   await h2.session.start();
   assert.equal(opts2.audio, false);
 });

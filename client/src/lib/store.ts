@@ -6,7 +6,7 @@ import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, 
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
-import { DEFAULT_PRESET, type PresetId } from "./presets";
+import { DEFAULT_PRESET, presetForMode, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
@@ -25,6 +25,9 @@ export type SettingsSection = "general" | "host" | "server" | "updates" | "about
 /** 主页上"连接"里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
   digits: string[];
+  lanAddr: string;
+  /** 在中转模式点开 LAN 设备时，继续在地址输入框完成配对。 */
+  lanTarget: boolean;
   preset: PresetId;
   /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
   pairing: string;
@@ -80,6 +83,7 @@ interface State {
    * 这期间不算离线。连上服务器、出了别的问题（新服务器连不上等）、或者过了一会儿就不再是
    */
   switchingServer: boolean;
+  consoleConnected: boolean;
   app: AppInfo | null;
   /** 本机的被控端（桌面版）；网页版、还没读到时为 null */
   host: HostState | null;
@@ -143,6 +147,8 @@ function saveLocal(key: string, value: string) {
 
 export const emptyDraft = (): Draft => ({
   digits: Array(6).fill(""),
+  lanAddr: "",
+  lanTarget: false,
   preset: DEFAULT_PRESET,
   pairing: "",
   terminal: false,
@@ -164,6 +170,7 @@ let state: State = {
   server: { state: "connecting" },
   serverProblem: null,
   switchingServer: false,
+  consoleConnected: false,
   app: null,
   host: null,
   update: null,
@@ -247,11 +254,26 @@ export const store = {
     }, SWITCHING_MS);
     set({ switchingServer: true, serverProblem: null });
   },
+  setConsoleConnected: (consoleConnected: boolean) => {
+    if (consoleConnected && state.app?.lanMode) {
+      set({ consoleConnected, switchingServer: false, serverProblem: null });
+    } else {
+      set({ consoleConnected });
+    }
+  },
   /** 在等的被控端重新上线了（见 RemoteSession.hostOnline） */
   hostOnline: (code: number) => {
     for (const s of state.sessions) s.hostOnline(code);
   },
-  setApp: (app: AppInfo) => set({ app }),
+  setApp: (app: AppInfo) => {
+    const lan = app.lanMode === true;
+    const changed = lan !== (state.app?.lanMode === true);
+    const draft = changed
+      ? { ...state.draft, lanTarget: false, pairing: "", error: null, preset: presetForMode(state.draft.preset, lan) }
+      : state.draft;
+    if (lan && state.consoleConnected) set({ app, draft, switchingServer: false, serverProblem: null });
+    else set({ app, draft });
+  },
   setHost: (host: HostState) => set({ host }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),

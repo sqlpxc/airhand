@@ -45,6 +45,9 @@ pub trait Acks: Send + Sync + 'static {
     /// 控制端收到了第 `stream` 路的第 `seq` 帧（累积确认）；`arrived` 见 `ControllerDatagram::Ack`
     fn ack(&self, stream: u8, seq: u32, arrived: u64);
 
+    /// 在开始采集前设置会话的在途字节上限（使用平台自己的流控时实现）。
+    fn set_max_inflight_bytes(&self, _max: usize) {}
+
     /// 画面换了一条路（中转 ⇄ 直连，见 [`crate::direct`]）：时延的基准要从头量（每一路都是）。
     /// `lost`：旧路（直连）断了，在途的帧不会确认了，不要再等它们（会话随即要关键帧）
     fn path_changed(&self, lost: bool) {
@@ -93,6 +96,12 @@ impl Flows {
 }
 
 impl Acks for Flows {
+    fn set_max_inflight_bytes(&self, max: usize) {
+        for flow in self.iter() {
+            flow.set_max_inflight_bytes(max);
+        }
+    }
+
     fn ack(&self, stream: u8, seq: u32, arrived: u64) {
         if let Some(f) = self.get(stream) {
             f.ack(seq, Some(arrived));
@@ -386,6 +395,7 @@ where
     let result = drive(
         session_id,
         &admitted,
+        inc.lan,
         &mut platform,
         &out,
         &mut io.incoming,
@@ -415,6 +425,7 @@ where
 async fn drive<P: Platform>(
     session_id: u64,
     admitted: &Admitted,
+    lan: bool,
     platform: &mut P,
     out: &Outbox,
     incoming: &mut ControllerReceiver,
@@ -428,7 +439,11 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
-    incoming.set_acks(platform.acks());
+    let acks = platform.acks();
+    if lan {
+        acks.set_max_inflight_bytes(crate::flow::LAN_MAX_INFLIGHT_BYTES);
+    }
+    incoming.set_acks(acks);
     if let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
@@ -642,6 +657,7 @@ mod tests {
             drive(
                 7,
                 &admitted(admission),
+                false,
                 &mut platform,
                 &out,
                 &mut incoming,
@@ -674,7 +690,7 @@ mod tests {
         /// 和真的读任务一样：控制通道上的消息换成请求交给会话
         async fn send(&self, m: ControllerMsg) {
             self.express.heard();
-            if let Some(r) = request(m) {
+            if let Some(r) = request(m, false) {
                 self.to_host.send(r).await.unwrap();
             }
         }

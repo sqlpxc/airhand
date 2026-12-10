@@ -51,6 +51,7 @@ pub struct Paths(Arc<Shared>);
 
 struct Shared {
     relay: Connection,
+    primary_via: Via,
     state: Mutex<State>,
     /// 往现在这条直连上写画面失败了几次（[`Paths::report_broken`]）
     broken: watch::Sender<u64>,
@@ -72,8 +73,13 @@ struct Direct {
 impl Paths {
     /// 只有中转（直连通了由直连任务接上，[`Paths::attach`]）
     pub fn new(relay: Connection) -> Self {
+        Self::new_with_via(relay, Via::Relay)
+    }
+
+    pub(crate) fn new_with_via(conn: Connection, primary_via: Via) -> Self {
         Self(Arc::new(Shared {
-            relay,
+            relay: conn,
+            primary_via,
             state: Mutex::default(),
             broken: watch::Sender::new(0),
         }))
@@ -200,15 +206,16 @@ impl DatagramSender {
     /// 只发在 `via` 这条路上（探测、回声：量的就是这条路）。直连没通时什么也不发
     pub fn send_on<T: Encode<()>>(&self, via: Via, msg: &T) {
         let paths = &self.0.paths;
-        let direct = match via {
-            Via::Relay => None,
-            Via::Direct => match paths.direct() {
-                Some(conn) => Some(conn),
-                None => return,
-            },
+        let conn = if via == paths.0.primary_via {
+            paths.relay().clone()
+        } else if via == Via::Direct {
+            let Some(conn) = paths.direct() else { return };
+            conn
+        } else {
+            return;
         };
         if let Some(d) = self.seal(msg) {
-            let _ = direct.as_ref().unwrap_or(paths.relay()).send_datagram(d);
+            let _ = conn.send_datagram(d);
         }
     }
 

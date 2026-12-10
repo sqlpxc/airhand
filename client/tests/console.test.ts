@@ -45,6 +45,49 @@ function linkHarness() {
 const settings = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
 const opts = { resume: null, hostKey: "ab".repeat(32), pairing: "482913", settings, audio: true };
 
+test("discovers LAN peers over the local console without a signaling connection", async () => {
+  const h = linkHarness();
+  await tick();
+  h.fromWorker({ t: "open" });
+  const discovery = h.link.discoverLan();
+  const [request] = h.sent();
+  assert.deepEqual(request, { id: request.id, cmd: "discoverLan" });
+  const peers = [{ addr: "192.168.1.10:4434", hostName: "nearby", hostOs: "macOS", hostKeyHash: "ab".repeat(16) }];
+  h.text({ type: "reply", id: request.id, ok: { peers } });
+  assert.deepEqual(plain(await discovery), peers);
+});
+
+test("LAN connects without a relay token and observes socket recovery without server messages", async () => {
+  const h = linkHarness();
+  const states: boolean[] = [];
+  const off = h.link.onConsoleStatus((connected: boolean) => states.push(connected));
+  await tick();
+  h.fromWorker({ t: "open" });
+  const addr = "[fd00::1]:4434";
+  const events: any[] = [];
+  const connected = h.link.connectLan(addr, { ...opts, resume: [1, 2, 3], terminal: true }, null, (event: any) => events.push(event), false);
+  const call = h.sent()[0];
+  assert.deepEqual(call, {
+    id: call.id, cmd: "connectLan", addr, ch: 1, clipboard: false,
+    hostKey: opts.hostKey, pairing: opts.pairing, settings, audio: true, terminal: true,
+  });
+  h.text({ type: "reply", id: call.id, ok: { sid: 6, code: addr } });
+  assert.equal((await connected).code, addr);
+  assert.deepEqual(plain(h.posted.at(-1)), { t: "sid", ch: 1, sid: 6 });
+
+  h.fromWorker({ t: "closed" });
+  assert.equal(events[0].reason, h.LOST);
+  h.fromWorker({ t: "open" });
+  assert.deepEqual(states, [false, true, false, true]);
+  const info = h.link.appInfo();
+  await tick();
+  const refresh = h.sent().at(-1);
+  assert.equal(refresh.cmd, "appInfo");
+  h.text({ type: "reply", id: refresh.id, ok: { lanMode: true, lanPort: 4434 } });
+  assert.equal((await info).lanMode, true);
+  off();
+});
+
 test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Worker sid；事件按 ch 交给会话，结束时解绑", async () => {
   const h = linkHarness();
   await tick();

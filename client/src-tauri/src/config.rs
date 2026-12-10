@@ -34,6 +34,7 @@ use std::time::Duration;
 use airhand_link::LinkConfig;
 use airhand_link::net::{MemoryTrust, Trust, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::Identity;
+use airhand_proto::DEFAULT_LAN_PORT;
 use airhand_proto::signal::Reclaim;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
@@ -143,6 +144,9 @@ pub struct Settings {
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）。同上
     pub server_fp: String,
+    /// 局域网直连模式和监听端口。运行中的值通过 [`lan`] 读取。
+    pub lan_mode: bool,
+    pub lan_port: u16,
     /// 开机自动启动（`autostart`，Windows 安装版）。macOS 上以系统设置为准，这一项只是记录（见 [`autostart_default_pending`]）
     pub autostart: bool,
     /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
@@ -189,6 +193,8 @@ impl Default for Settings {
         Self {
             server: DEFAULT_SERVER.to_string(),
             server_fp: DEFAULT_SERVER_FP.to_string(),
+            lan_mode: false,
+            lan_port: DEFAULT_LAN_PORT,
             autostart: true,
             language: None,
             theme: crate::theme::Theme::System,
@@ -308,6 +314,9 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
     }
+    let lan = lan_from_toml(&doc);
+    s.lan_mode = lan.enabled;
+    s.lan_port = lan.port;
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
@@ -409,6 +418,135 @@ pub fn link() -> Arc<LinkConfig> {
 /// 服务器设置换了的时候收到通知：被控端、控制台据此断开，用新的设置重新连接
 pub fn watch_link() -> watch::Receiver<Arc<LinkConfig>> {
     LINK.subscribe()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanChoice {
+    pub enabled: bool,
+    pub port: u16,
+}
+
+impl Default for LanChoice {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: DEFAULT_LAN_PORT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanConfig {
+    pub enabled: bool,
+    pub port: u16,
+    pub default_port: u16,
+}
+
+static LAN: LazyLock<watch::Sender<LanChoice>> = LazyLock::new(|| {
+    let settings = settings();
+    watch::Sender::new(LanChoice {
+        enabled: settings.lan_mode,
+        port: settings.lan_port,
+    })
+});
+
+pub fn lan() -> LanChoice {
+    *LAN.borrow()
+}
+
+pub fn watch_lan() -> watch::Receiver<LanChoice> {
+    LAN.subscribe()
+}
+
+pub fn lan_config() -> LanConfig {
+    let LanChoice { enabled, port } = lan();
+    LanConfig {
+        enabled,
+        port,
+        default_port: DEFAULT_LAN_PORT,
+    }
+}
+
+fn lan_from_toml(doc: &DocumentMut) -> LanChoice {
+    let mut choice = LanChoice::default();
+    if let Some(enabled) = doc.get("lan_mode").and_then(Item::as_bool) {
+        choice.enabled = enabled;
+    }
+    if let Some(item) = doc.get("lan_port") {
+        match item
+            .as_integer()
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|&port| port != 0)
+        {
+            Some(port) => choice.port = port,
+            None => warn!("config.toml: invalid lan_port, using {DEFAULT_LAN_PORT}"),
+        }
+    }
+    choice
+}
+
+/// 先保存局域网设置，再通知本进程的被控端和控制台。要写文件，在阻塞线程调用。
+pub fn set_lan(choice: LanChoice) -> Result<()> {
+    anyhow::ensure!(choice.port != 0, "the LAN port must be between 1 and 65535");
+    if let Some(path) = path() {
+        edit_at_committed(
+            &path,
+            |doc| {
+                put_lan(doc, choice);
+                Ok(())
+            },
+            || {
+                apply_lan(choice);
+            },
+        )?;
+    } else {
+        apply_lan(choice);
+    }
+    Ok(())
+}
+
+/// 更新本进程的设置。Windows 托盘从服务收到配置后调用，不写文件。
+pub fn apply_lan(choice: LanChoice) -> bool {
+    LAN.send_if_modified(|current| {
+        if choice.port == 0 || *current == choice {
+            return false;
+        }
+        *current = choice;
+        true
+    })
+}
+
+fn put_lan(doc: &mut DocumentMut, choice: LanChoice) {
+    if choice.enabled {
+        put_setting(doc, "lan_mode", toml_edit::value(true), lan_mode_note);
+    } else {
+        remove_setting(doc, "lan_mode");
+    }
+    if choice.port == DEFAULT_LAN_PORT {
+        remove_setting(doc, "lan_port");
+    } else {
+        put_setting(
+            doc,
+            "lan_port",
+            toml_edit::value(i64::from(choice.port)),
+            lan_port_note,
+        );
+    }
+}
+
+fn lan_mode_note() -> String {
+    tr!(
+        "# 局域网直连模式。删掉这一项就使用中转模式。\n",
+        "# Direct LAN mode. Delete this line to use relay mode.\n"
+    )
+}
+
+fn lan_port_note() -> String {
+    tr!(
+        "# 局域网监听的 UDP 端口。删掉这一项就使用 {DEFAULT_LAN_PORT}。\n",
+        "# UDP port for direct LAN connections. Delete this line to use {DEFAULT_LAN_PORT}.\n"
+    )
 }
 
 /// 中转服务器的设置：地址和固定的证书指纹（控制台里改的，见 [`set_server`]）。
@@ -678,6 +816,10 @@ fn template_windows(server: &str, fp: &str) -> String {
 # 设为 "" 表示不固定指纹：第一次连接时记住服务器的证书（下面的 [server_trust]），之后证书变了就拒绝连接。不设置时使用编译进程序的指纹：{fp}
 # server_fp = ""
 
+# 局域网直连模式和 UDP 监听端口。默认使用中转模式。
+# lan_mode = false
+# lan_port = {DEFAULT_LAN_PORT}
+
 # 开机自动启动。为所有用户安装时：开机后被控端服务自动运行（登录之前也能被控制），登录后显示托盘图标；
 # 仅为当前用户安装时：这个用户登录后自动在托盘里打开 Airhand。主窗口的设置 → 本机里也可以切换
 autostart = true
@@ -698,6 +840,10 @@ autostart = true
 # SHA-256 fingerprint of the relay server certificate (the 64 hex digits printed in the server log, `:` and spaces are allowed).
 # "" means no fixed fingerprint: the server's certificate is remembered on the first connection ([server_trust] below) and a different one is refused later. Without it the built-in fingerprint is used: {fp}
 # server_fp = ""
+
+# Direct LAN mode and its UDP listening port. Relay mode is used by default.
+# lan_mode = false
+# lan_port = {DEFAULT_LAN_PORT}
 
 # Start with Windows. Installed for all users: the host service runs after boot (the computer can be controlled before anyone signs in),
 # and the tray icon shows up after signing in. Installed just for one user: Airhand starts in the tray when that user signs in. Can also be changed in the main window's Settings → This device
@@ -736,6 +882,10 @@ fn template_user(server: &str, fp: &str) -> String {
 # 设为 "" 表示不固定指纹：第一次连接时记住服务器的证书（下面的 [server_trust]），之后证书变了就拒绝连接。不设置时使用编译进程序的指纹：{fp}
 # server_fp = ""
 
+# 局域网直连模式和 UDP 监听端口。默认使用中转模式。
+# lan_mode = false
+# lan_port = {DEFAULT_LAN_PORT}
+
 # 本机的控制码：第一次连上服务器时由服务器分配，之后一直使用同一个（重启、掉线、升级都不变）。
 # 主窗口主页上的"更换控制码"会换一个新的；删掉 code 和 secret 则下次启动时重新分配。
 # secret 是取回这个控制码的凭据
@@ -754,6 +904,10 @@ fn template_user(server: &str, fp: &str) -> String {
 # "" means no fixed fingerprint: the server's certificate is remembered on the first connection ([server_trust] below) and a different one is refused later. Without it the built-in fingerprint is used: {fp}
 # server_fp = ""
 
+# Direct LAN mode and its UDP listening port. Relay mode is used by default.
+# lan_mode = false
+# lan_port = {DEFAULT_LAN_PORT}
+
 # This computer's control code: assigned by the server the first time, then always the same (across restarts, disconnects and upgrades).
 # "Change control code" on the main window's home page gets a new one; delete code and secret to get a new one at the next start.
 # secret proves to the server that this computer owns the code
@@ -766,13 +920,13 @@ fn template_user(server: &str, fp: &str) -> String {
 fn devices_comment() -> String {
     #[cfg(windows)]
     let how = tr!(
-        "code 用你的 Windows 账户加密过，别的账户、别的电脑解不开；手动添加时直接写 6 位数字。",
-        "code is encrypted with your Windows account; other accounts and computers can't read it. To add one by hand, just write the 6 digits."
+        "code 用你的 Windows 账户加密过，别的账户、别的电脑解不开；手动添加时直接写 6 位控制码或局域网地址。",
+        "code is encrypted with your Windows account; other accounts and computers can't read it. To add one by hand, write the six-digit control code or the LAN address."
     );
     #[cfg(not(windows))]
     let how = tr!(
-        "code 是对方的控制码，有了它就能控制那台电脑。",
-        "code is the remote computer's control code: anyone who has it can control that computer."
+        "code 是对方的控制码或局域网地址。",
+        "code is the remote computer's control code or LAN address."
     );
     tr!(
         "# 我的设备：主窗口连接过的电脑，连上时自动保存（主页上的\"我的设备\"，最多 50 台）。\n# {how}\n",
@@ -808,6 +962,7 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(v) = old.get("server_fp").and_then(Item::as_str) {
         put_setting(&mut doc, "server_fp", toml_edit::value(v), server_fp_note);
     }
+    put_lan(&mut doc, lan_from_toml(&old));
     // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
         && (doc.contains_key("autostart") || cfg!(target_os = "macos"))
@@ -916,6 +1071,14 @@ fn edit(f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
 }
 
 fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Result<()> {
+    edit_at_committed(path, f, || {})
+}
+
+fn edit_at_committed(
+    path: &Path,
+    f: impl FnOnce(&mut DocumentMut) -> Result<()>,
+    committed: impl FnOnce(),
+) -> Result<()> {
     let mut last = last();
     if FROZEN.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(());
@@ -932,6 +1095,8 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     let text = doc.to_string();
     write(path, &text)?;
     *last = Some(text);
+    // 在同一把锁下发布，防止两次保存按相反的顺序通知订阅者。
+    committed();
     Ok(())
 }
 
@@ -1000,6 +1165,8 @@ pub fn keep_file() {
     let Some(path) = path() else {
         return;
     };
+    // 文件被删之前，从启动配置初始化运行中的设置。
+    let _ = lan();
     let spawned = std::thread::Builder::new()
         .name("airhand-config".into())
         .spawn(move || {
@@ -1029,7 +1196,10 @@ pub fn keep_file() {
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                         seen = None;
-                        match edit_at(&path, |_| Ok(())) {
+                        match edit_at(&path, |doc| {
+                            put_lan(doc, lan());
+                            Ok(())
+                        }) {
                             Ok(()) => info!("{} was deleted, recreated it", path.display()),
                             Err(e) => warn!("can't recreate {}: {e:#}", path.display()),
                         }
@@ -1799,6 +1969,43 @@ pub(crate) mod secret {
 mod tests {
     use super::*;
 
+    #[test]
+    fn lan_port_parsing_and_default_keys() {
+        for port in ["0", "-1", "65536", "4434.0", "\"4434\"", "true"] {
+            let settings = parse(&format!("lan_mode = true\nlan_port = {port}")).unwrap();
+            assert!(settings.lan_mode);
+            assert_eq!(settings.lan_port, DEFAULT_LAN_PORT, "{port}");
+        }
+        for port in [1, 65535] {
+            let settings = parse(&format!("lan_mode = true\nlan_port = {port}")).unwrap();
+            assert!(settings.lan_mode);
+            assert_eq!(settings.lan_port, port);
+        }
+
+        let choice = LanChoice {
+            enabled: true,
+            port: 5444,
+        };
+        let mut doc: DocumentMut = template().parse().unwrap();
+        put_lan(&mut doc, choice);
+        let text = doc.to_string();
+        assert!(text.contains(&lan_mode_note()));
+        assert!(text.contains(&lan_port_note()));
+        assert_eq!(lan_from_toml(&regenerate(Some(&text)).unwrap()), choice);
+        put_lan(
+            &mut doc,
+            LanChoice {
+                enabled: false,
+                ..choice
+            },
+        );
+        assert!(!doc.contains_key("lan_mode"));
+        assert_eq!(lan_from_toml(&doc).port, choice.port);
+        put_lan(&mut doc, LanChoice::default());
+        assert!(!doc.contains_key("lan_port"));
+        assert_eq!(parse(&doc.to_string()).unwrap(), Settings::default());
+    }
+
     /// 第一次连上服务器时记下的指纹：跟着服务器地址走，再记只改值，文件被删掉重新生成时接着用
     #[test]
     fn server_trust_roundtrip_and_survives_regeneration() {
@@ -2185,7 +2392,10 @@ mod tests {
         put_theme(&mut doc, Theme::Dark);
         let text = doc.to_string();
         assert_eq!(text.matches("theme = ").count(), 1);
-        assert_eq!(text.matches(theme_note().lines().next().unwrap()).count(), 1);
+        assert_eq!(
+            text.matches(theme_note().lines().next().unwrap()).count(),
+            1
+        );
         assert!(text.find("theme = \"dark\"").unwrap() < text.find("[code]").unwrap());
         assert_eq!(parse(&text).unwrap().theme, Theme::Dark);
 
@@ -2360,6 +2570,33 @@ mod tests {
         // 第一次运行：目录和文件都没有
         ensure_file().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), template());
+        let original_lan = lan();
+        let mut lans = watch_lan();
+        let choice = LanChoice {
+            enabled: true,
+            port: 5444,
+        };
+        set_lan(choice).unwrap();
+        assert_eq!(*lans.borrow_and_update(), choice);
+        assert_eq!(
+            lan_from_toml(&read_text().unwrap().parse().unwrap()),
+            choice
+        );
+        assert_eq!(
+            serde_json::to_value(lan_config()).unwrap(),
+            serde_json::json!({
+                "enabled": true, "port": 5444, "defaultPort": DEFAULT_LAN_PORT,
+            })
+        );
+        assert!(
+            set_lan(LanChoice {
+                enabled: true,
+                port: 0
+            })
+            .is_err()
+        );
+        assert_eq!(lan(), choice);
+        assert!(!lans.has_changed().unwrap());
         #[cfg(unix)]
         {
             assert_eq!(mode(&file), 0o600);
@@ -2386,11 +2623,12 @@ mod tests {
         wait_for("the file to be recreated", &|| file.exists());
         let text = read_text().unwrap();
         assert!(text.starts_with("# Airhand"));
+        assert_eq!(lan_from_toml(&text.parse().unwrap()), choice);
         assert_eq!(parse(&text).unwrap().code(), Some(code));
         assert_eq!(crate::devices::load(), vec![d.clone()]);
 
         // 手动给设备起了个名字，然后整个目录被删掉
-        let edited = text.replace(
+        let edited = text.replace("lan_port = 5444", "lan_port = 6444").replace(
             "name = \"PC-482913\"",
             "name = \"PC-482913\"\nalias = \"书房\"",
         );
@@ -2404,6 +2642,14 @@ mod tests {
         wait_for("the directory to be recreated", &|| file.exists());
         assert_eq!(crate::devices::load(), vec![d]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
+        assert_eq!(
+            lan_from_toml(&read_text().unwrap().parse().unwrap()),
+            choice
+        );
+        set_lan(LanChoice::default()).unwrap();
+        let doc: DocumentMut = read_text().unwrap().parse().unwrap();
+        assert!(!doc.contains_key("lan_mode") && !doc.contains_key("lan_port"));
+        apply_lan(original_lan);
         #[cfg(unix)]
         {
             assert_eq!(mode(&file), 0o600);

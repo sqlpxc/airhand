@@ -78,8 +78,10 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Code
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.formatTarget
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
+import app.airhand.android.host.HostStatus
 import app.airhand.android.host.InputService
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -186,7 +188,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 }
             }
         } else {
-            SharingCard(
+            if (!st.lanMode) SharingCard(
                 code = st.code,
                 server = st.server,
                 onCopy = {
@@ -209,7 +211,25 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 },
             )
 
+            LanSharingCard(
+                st,
+                onCopy = { address ->
+                    app.clipboard.write(formatTarget(address))
+                    scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
+                },
+                onShare = {
+                    val addresses = st.lanAddrs.joinToString("\n", transform = ::formatTarget)
+                    val pairingCode = pairing?.takeUnless { it.locked }?.code
+                    val text = if (pairingCode == null) ctx.getString(R.string.lan_share_addresses, addresses)
+                    else ctx.getString(R.string.lan_share_addresses_pairing, addresses, Code.format(pairingCode))
+                    ctx.startActivity(
+                        Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
+                    )
+                },
+            )
+
             PairingCard(
+                lanMode = st.lanMode,
                 code = pairing?.code,
                 locked = pairing?.locked == true,
                 paired = pairing?.paired?.size ?: 0,
@@ -263,7 +283,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
 
             Spacer(Modifier.height(16.dp))
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = { confirmNewCode = true }, modifier = Modifier.weight(1f).height(48.dp), enabled = st.server == ServerState.Connected) {
+                if (!st.lanMode) OutlinedButton(onClick = { confirmNewCode = true }, modifier = Modifier.weight(1f).height(48.dp), enabled = st.server == ServerState.Connected) {
                     Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.share_new_code_button), maxLines = 1)
@@ -341,7 +361,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             },
         )
     }
-    if (confirmNewCode) {
+    if (confirmNewCode && !st.lanMode) {
         ConfirmDialog(
             title = stringResource(R.string.share_new_code_title),
             text = stringResource(R.string.share_new_code_text),
@@ -390,6 +410,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
  */
 @Composable
 private fun PairingCard(
+    lanMode: Boolean,
     code: String?,
     locked: Boolean,
     paired: Int,
@@ -423,7 +444,7 @@ private fun PairingCard(
                 Text(stringResource(R.string.share_pairing_locked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else {
                 Text(
-                    stringResource(R.string.share_pairing_desc),
+                    stringResource(if (lanMode) R.string.lan_pairing_desc else R.string.share_pairing_desc),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -437,6 +458,49 @@ private fun PairingCard(
                     TextButton(onClick = onForget) {
                         Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanSharingCard(status: HostStatus, onCopy: (String) -> Unit, onShare: () -> Unit) {
+    if (!status.lanMode && !status.lanListening && status.lanError == null) return
+    Card(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = if (status.lanMode) 0.dp else 8.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (status.lanMode) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceContainer,
+        ),
+    ) {
+        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Text(stringResource(R.string.lan_your_addresses), style = MaterialTheme.typography.titleMedium)
+            val error = status.lanError
+            val detail = when {
+                error != null -> stringResource(R.string.lan_listen_error, error)
+                status.lanListening -> stringResource(R.string.lan_listening_port, status.lanPort)
+                else -> stringResource(R.string.lan_starting)
+            }
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            status.lanAddrs.forEach { address ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(formatTarget(address), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    IconButton(onClick = { onCopy(address) }) {
+                        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.lan_copy_address))
+                    }
+                }
+            }
+            if (status.lanMode && status.lanAddrs.isNotEmpty()) {
+                FilledTonalButton(onClick = onShare) {
+                    Icon(Icons.Outlined.Share, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.share))
                 }
             }
         }

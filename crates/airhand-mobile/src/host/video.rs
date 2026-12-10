@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{Codec, QualitySettings};
+use airhand_proto::session::{Codec, MAX_BITRATE_KBPS, QualitySettings};
 use bytes::Bytes;
 use serde::Serialize;
 use serde_json::json;
@@ -41,6 +41,7 @@ pub struct VideoHub {
 
 struct State {
     sessions: HashMap<u64, Out>,
+    pending_inflight_limits: HashMap<u64, usize>,
     settings: QualitySettings,
     /// 设置的版本：每次设置变化加 1
     version: u32,
@@ -57,6 +58,7 @@ struct Out {
     tx: mpsc::Sender<Bytes>,
     flow: Flow,
     settings: QualitySettings,
+    max_bitrate_kbps: u32,
     /// 还没收到过关键帧（刚加入，或者队列满了丢过帧）：非关键帧不发给它
     need_key: bool,
     /// 最近发给它的关键帧的序号（0：还没有）：它要的关键帧已经在路上了就不再编（见 [`VideoHub::request_keyframe`]）
@@ -87,6 +89,7 @@ impl VideoHub {
         Self {
             st: Mutex::new(State {
                 sessions: HashMap::new(),
+                pending_inflight_limits: HashMap::new(),
                 settings,
                 version: 1,
                 told_version: 0,
@@ -108,13 +111,29 @@ impl VideoHub {
 
     /// 会话开始看画面
     pub fn subscribe(&self, id: u64, tx: mpsc::Sender<Bytes>, settings: QualitySettings) {
+        self.subscribe_with_max(id, tx, settings, MAX_BITRATE_KBPS);
+    }
+
+    pub(crate) fn subscribe_with_max(
+        &self,
+        id: u64,
+        tx: mpsc::Sender<Bytes>,
+        settings: QualitySettings,
+        max_bitrate_kbps: u32,
+    ) {
         let mut st = self.st.lock().unwrap();
+        let mut flow = Flow::default();
+        // 会话握手在开始订阅画面前设置 LAN 在途窗口。
+        if let Some(max) = st.pending_inflight_limits.remove(&id) {
+            flow.set_max_inflight_bytes(max);
+        }
         st.sessions.insert(
             id,
             Out {
                 tx,
-                flow: Flow::default(),
-                settings: settings.sanitized(),
+                flow,
+                settings: settings.sanitized_with_max(max_bitrate_kbps),
+                max_bitrate_kbps,
                 need_key: true,
                 last_key: 0,
                 last_key_at: None,
@@ -138,6 +157,7 @@ impl VideoHub {
 
     pub fn remove(&self, id: u64) {
         let mut st = self.st.lock().unwrap();
+        st.pending_inflight_limits.remove(&id);
         let removed = st.sessions.remove(&id).is_some();
         st.merge_settings();
         let empty = st.sessions.is_empty();
@@ -145,6 +165,17 @@ impl VideoHub {
         if removed && empty {
             self.report_active(false);
         }
+        self.cv.notify_all();
+    }
+
+    pub(crate) fn set_max_inflight_bytes(&self, id: u64, max: usize) {
+        let mut st = self.st.lock().unwrap();
+        if let Some(o) = st.sessions.get_mut(&id) {
+            o.flow.set_max_inflight_bytes(max);
+        } else {
+            st.pending_inflight_limits.insert(id, max);
+        }
+        drop(st);
         self.cv.notify_all();
     }
 
@@ -189,7 +220,7 @@ impl VideoHub {
     pub fn set_settings(&self, id: u64, s: QualitySettings) {
         let mut st = self.st.lock().unwrap();
         if let Some(o) = st.sessions.get_mut(&id) {
-            o.settings = s.sanitized();
+            o.settings = s.sanitized_with_max(o.max_bitrate_kbps);
             st.merge_settings();
         }
         drop(st);
@@ -425,9 +456,10 @@ impl State {
             self.version = self.version.wrapping_add(1);
             info!(?s, "shared quality settings updated");
         }
-        // 共享的编码器按合并后的码率编：每个会话都按它估计（码率变了从它重新开始，新加入的会话也是）
+        // 每个会话按共享码率估计，目标仍受该会话的传输上限约束。
         for o in self.sessions.values_mut() {
-            o.flow.set_target(s.bitrate_kbps, s.adaptive);
+            o.flow
+                .set_target(s.bitrate_kbps.min(o.max_bitrate_kbps), s.adaptive);
         }
     }
 
@@ -460,6 +492,56 @@ mod tests {
     fn hub() -> (VideoHub, Arc<Queue<String>>) {
         let events = Arc::new(Queue::new(64));
         (VideoHub::new(events.clone()), events)
+    }
+
+    #[test]
+    fn inflight_limits_apply_before_and_after_subscribing() {
+        use airhand_link::flow::{LAN_MAX_INFLIGHT_BYTES, MAX_INFLIGHT_BYTES};
+        use airhand_proto::session::LAN_MAX_BITRATE_KBPS;
+
+        let (hub, _) = hub();
+        hub.set_max_inflight_bytes(1, LAN_MAX_INFLIGHT_BYTES);
+        let (tx, _rx) = mpsc::channel(QUEUE);
+        hub.subscribe_with_max(1, tx, QualitySettings::default(), LAN_MAX_BITRATE_KBPS);
+        let window_bytes = || {
+            let mut st = hub.st.lock().unwrap();
+            let flow = &mut st.sessions.get_mut(&1).unwrap().flow;
+            // 在默认 RTT 下把计算出的窗口推到字节上限，避免依赖计时。
+            flow.set_target(2 * LAN_MAX_BITRATE_KBPS, false);
+            flow.window_bytes()
+        };
+        assert_eq!(window_bytes(), 16 * 1024 * 1024);
+        hub.set_max_inflight_bytes(1, MAX_INFLIGHT_BYTES);
+        assert_eq!(window_bytes(), MAX_INFLIGHT_BYTES);
+        hub.remove(1);
+        hub.set_max_inflight_bytes(1, LAN_MAX_INFLIGHT_BYTES);
+        hub.remove(1);
+        let (tx, _rx) = mpsc::channel(QUEUE);
+        hub.subscribe(1, tx, QualitySettings::default());
+        assert_eq!(window_bytes(), MAX_INFLIGHT_BYTES);
+    }
+
+    #[test]
+    fn bitrate_caps_apply_to_initial_and_updated_settings() {
+        use airhand_proto::session::LAN_MAX_BITRATE_KBPS;
+
+        for max in [LAN_MAX_BITRATE_KBPS, MAX_BITRATE_KBPS] {
+            let (hub, _) = hub();
+            let (tx, _rx) = mpsc::channel(QUEUE);
+            let mut settings = QualitySettings {
+                bitrate_kbps: LAN_MAX_BITRATE_KBPS,
+                adaptive: false,
+                ..QualitySettings::default()
+            };
+            hub.subscribe_with_max(1, tx, settings, max);
+            assert_eq!(hub.tick().unwrap().kbps, max);
+            settings.bitrate_kbps = max / 2;
+            hub.set_settings(1, settings);
+            assert_eq!(hub.tick().unwrap().kbps, max / 2);
+            settings.bitrate_kbps = LAN_MAX_BITRATE_KBPS + 1;
+            hub.set_settings(1, settings);
+            assert_eq!(hub.tick().unwrap().kbps, max);
+        }
     }
 
     struct Frame {

@@ -151,7 +151,20 @@ fn headline(st: &AppStatus) -> String {
             _ => tr!("被控端服务正在启动…", "Host service is starting…"),
         };
     }
-    match (&st.host.server, st.host.code) {
+    let host = &st.host;
+    if host.lan_mode {
+        if let Some(error) = &host.lan_error {
+            return tr!("局域网监听失败  {error}", "LAN listener failed  {error}");
+        }
+        if let Some(address) = host.lan_address() {
+            return tr!("局域网模式  {address}", "LAN mode  {address}");
+        }
+        if let Some(port) = host.lan_port {
+            return tr!("局域网模式  UDP 端口 {port}", "LAN mode  UDP port {port}");
+        }
+        return tr!("正在启动局域网监听…", "Starting the LAN listener…");
+    }
+    match (&host.server, host.code) {
         (ServerState::Connected, Some(code)) => {
             let code = airhand_proto::format_code(code);
             tr!("控制码  {code}", "Control code  {code}")
@@ -170,7 +183,7 @@ fn needs_attention(st: &AppStatus) -> bool {
     if st.service.is_some_and(|s| !s.connected && !s.running) {
         return true;
     }
-    if host_known(st) && st.host.pairing_locked {
+    if host_known(st) && (st.host.pairing_locked || st.host.lan_error.is_some()) {
         return true;
     }
     #[cfg(target_os = "macos")]
@@ -207,8 +220,23 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         )?)?;
     }
     menu.append(&item(app, "open", tr!("打开 Airhand", "Open Airhand"))?)?;
-    if host_known(st) && st.host.server == ServerState::Connected && st.host.code.is_some() {
-        menu.append(&item(app, "copy_code", tr!("复制控制码", "Copy control code"))?)?;
+    if host_known(st) {
+        if st.host.lan_address().is_some() {
+            menu.append(&item(
+                app,
+                "copy_lan",
+                tr!("复制局域网地址", "Copy LAN address"),
+            )?)?;
+        } else if !st.host.lan_mode
+            && st.host.server == ServerState::Connected
+            && st.host.code.is_some()
+        {
+            menu.append(&item(
+                app,
+                "copy_code",
+                tr!("复制控制码", "Copy control code"),
+            )?)?;
+        }
     }
     if controllers > 0 {
         menu.append(&item(
@@ -265,10 +293,7 @@ fn update_item(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Re
         }
         UpdateState::Installing { release } => {
             let v = &release.version;
-            menu.append(&label(
-                app,
-                tr!("正在安装 v{v}…", "Installing v{v}…"),
-            )?)?;
+            menu.append(&label(app, tr!("正在安装 v{v}…", "Installing v{v}…"))?)?;
         }
         UpdateState::Failed {
             problem,
@@ -311,7 +336,12 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     if let Ok(menu) = build_menu(app, st) {
         let _ = tray.set_menu(Some(menu));
     }
-    let online = host_known(st) && st.host.server == ServerState::Connected;
+    let online = host_known(st)
+        && if st.host.lan_mode {
+            st.host.lan_ready()
+        } else {
+            st.host.server == ServerState::Connected
+        };
     let _ = tray.set_icon(Some(if online {
         icon_online()
     } else {

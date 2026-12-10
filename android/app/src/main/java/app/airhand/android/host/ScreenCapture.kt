@@ -324,6 +324,8 @@ class ScreenCapture(
 
     /** 一个编码器及其输出线程 */
     private inner class Encoder(info: MediaCodecInfo, val codec: Codec, val width: Int, val height: Int, fps: Int, kbps: Int) {
+        private val caps = info.getCapabilitiesForType(codec.mime)
+        private val bitrateRange = caps.videoCapabilities.bitrateRange
         private val mc: MediaCodec = MediaCodec.createByCodecName(info.name)
         private val inputSurface: Surface
         val eglSurface: EGLSurface
@@ -332,11 +334,13 @@ class ScreenCapture(
         private var draining = true
         private val drain: Thread
 
+        private fun supportedBitrate(kbps: Int): Int =
+            (kbps.toLong() * 1000L).coerceIn(bitrateRange.lower.toLong(), bitrateRange.upper.toLong()).toInt()
+
         init {
-            val caps = info.getCapabilitiesForType(codec.mime)
             fun basic() = MediaFormat.createVideoFormat(codec.mime, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, kbps * 1000)
+                setInteger(MediaFormat.KEY_BIT_RATE, supportedBitrate(kbps))
                 setInteger(MediaFormat.KEY_FRAME_RATE, fps)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 60)
             }
@@ -375,7 +379,7 @@ class ScreenCapture(
         }
 
         fun setBitrate(kbps: Int) = runCatching {
-            mc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000) })
+            mc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, supportedBitrate(kbps)) })
         }
 
         fun requestKeyframe() = runCatching {

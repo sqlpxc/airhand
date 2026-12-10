@@ -23,6 +23,7 @@
 
 mod clock;
 mod cursor;
+mod lan;
 pub mod pairing;
 pub mod queue;
 pub mod session;
@@ -54,6 +55,7 @@ use crate::wire::{read_msg, write_msg};
 pub use crate::secure::{Admission, Gate};
 pub use clock::InputClock;
 pub use cursor::CursorCache;
+pub use lan::{LAN_SESSION_ID_BASE, run_lan};
 pub use pairing::{Paired, Pairing, PairingState, PairingStore};
 pub use queue::{Encoded, Outbox, SendError};
 pub use session::{
@@ -117,6 +119,8 @@ pub struct Incoming {
     pub direct: Option<HostLink>,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    /// 这条会话由局域网监听器接受。
+    pub lan: bool,
 }
 
 /// 被控端服务：一直连着服务器，直到 future 被丢掉（丢掉时依次释放会话、QUIC 连接）。
@@ -261,6 +265,7 @@ where
                             observed,
                         }),
                         file_limit: sig.file_limit,
+                        lan: false,
                     });
                     sessions.spawn(async move {
                         run.await;

@@ -1,7 +1,7 @@
 import type { Codec, QualitySettings } from "./api";
-import { t } from "./i18n";
+import { t } from "./i18n.ts";
 
-export type PresetId = "saver" | "balanced" | "smooth" | "hd" | "native";
+export type PresetId = "saver" | "balanced" | "smooth" | "hd" | "native" | "lan";
 
 export interface Preset {
   id: PresetId;
@@ -19,18 +19,27 @@ export const PRESETS: Preset[] = [
 
 export const DEFAULT_PRESET: PresetId = "balanced";
 
+const LAN_PRESET: Preset = {
+  id: "lan",
+  settings: { fps: 60, bitrateKbps: 150_000, maxShort: 0, adaptive: true },
+};
+const LAN_PRESETS = [...PRESETS, LAN_PRESET];
+
+export const availablePresets = (lan: boolean): readonly Preset[] => lan ? LAN_PRESETS : PRESETS;
+export const presetForMode = (id: PresetId, lan: boolean): PresetId => !lan && id === "lan" ? "native" : id;
+
 export const presetName = (id: PresetId) => t(`preset.${id}`);
 export const presetDesc = (id: PresetId) => t(`preset.${id}.desc`);
 export const codecHint = (c: Codec) => t(`codec.hint.${c}`);
 
-export function presetSettings(id: PresetId, codec: Codec): QualitySettings {
-  const p = PRESETS.find((p) => p.id === id) ?? PRESETS[1];
+export function presetSettings(id: PresetId, codec: Codec, lan = false): QualitySettings {
+  const p = availablePresets(lan).find((p) => p.id === presetForMode(id, lan)) ?? PRESETS[1];
   return { ...p.settings, codec };
 }
 
 /** 判断当前设置是否与某个预设一致 */
-export function matchPreset(s: QualitySettings): PresetId | null {
-  const p = PRESETS.find(
+export function matchPreset(s: QualitySettings, lan = false): PresetId | null {
+  const p = availablePresets(lan).find(
     (p) =>
       p.settings.fps === s.fps &&
       p.settings.bitrateKbps === s.bitrateKbps &&

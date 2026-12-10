@@ -35,6 +35,16 @@ pub struct HostStatus {
     pub server: ServerState,
     /// 控制码（已连接时有效）
     pub code: Option<u32>,
+    #[serde(default)]
+    pub host_key_hash: Option<[u8; 16]>,
+    #[serde(default)]
+    pub lan_mode: bool,
+    #[serde(default)]
+    pub lan_port: Option<u16>,
+    #[serde(default)]
+    pub lan_addrs: Vec<String>,
+    #[serde(default)]
+    pub lan_error: Option<String>,
     /// 正在控制本机的控制端
     pub controllers: Vec<Controller>,
     /// 配对码（6 位数字，见 `airhand_proto::handshake` 的"配对"）。`None`：还不知道（被控端还没启动、托盘还没连上服务里的被控端）
@@ -65,6 +75,11 @@ impl Default for HostStatus {
         Self {
             server: ServerState::Connecting,
             code: None,
+            host_key_hash: None,
+            lan_mode: false,
+            lan_port: None,
+            lan_addrs: Vec::new(),
+            lan_error: None,
             controllers: Vec::new(),
             pairing: None,
             pairing_locked: false,
@@ -73,6 +88,18 @@ impl Default for HostStatus {
             prevent_sleep: None,
             remote_terminal: None,
         }
+    }
+}
+
+impl HostStatus {
+    pub(crate) fn lan_ready(&self) -> bool {
+        self.lan_mode && self.lan_port.is_some() && self.lan_error.is_none()
+    }
+
+    pub(crate) fn lan_address(&self) -> Option<&str> {
+        self.lan_ready()
+            .then(|| self.lan_addrs.first().map(String::as_str))
+            .flatten()
     }
 }
 
@@ -123,6 +150,10 @@ pub struct HostView {
     pub server: ServerState,
     /// 控制码（6 位数字，连上服务器时才有）
     pub code: Option<String>,
+    pub lan_mode: bool,
+    pub lan_port: Option<u16>,
+    pub lan_addrs: Vec<String>,
+    pub lan_error: Option<String>,
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
@@ -197,7 +228,7 @@ impl HostView {
             None => "running",
         };
         let code = match (&h.server, h.code) {
-            (ServerState::Connected, Some(c)) => Some(format!("{c:06}")),
+            (ServerState::Connected, Some(c)) if !h.lan_mode => Some(format!("{c:06}")),
             _ => None,
         };
         Self {
@@ -205,6 +236,10 @@ impl HostView {
             runtime,
             server: h.server.clone(),
             code,
+            lan_mode: h.lan_mode,
+            lan_port: h.lan_port,
+            lan_addrs: h.lan_addrs.clone(),
+            lan_error: h.lan_error.clone(),
             pairing: h.pairing.clone(),
             pairing_locked: h.pairing_locked,
             paired: h.paired,

@@ -92,7 +92,7 @@ pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig>
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(Pinned {
             provider,
-            fingerprint: host,
+            fingerprint: Some(host),
         }))
         .with_client_auth_cert(vec![cert.der.clone()], cert.key.clone_key().into())
         .context("bad direct path certificate")?;
@@ -100,6 +100,42 @@ pub(crate) fn client_config(cert: &Cert, host: [u8; 32]) -> Result<ClientConfig>
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     cfg.transport_config(Arc::new(transport()));
     Ok(cfg)
+}
+
+/// 局域网引导不交换证书指纹。TLS 验证握手签名，设备身份由紧接着的 Noise 握手认定。
+pub(crate) fn lan_server_config(cert: &Cert) -> Result<ServerConfig> {
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der.clone()], cert.key.clone_key().into())?;
+    tls.alpn_protocols = vec![airhand_proto::LAN_ALPN.to_vec()];
+    tls.max_early_data_size = 0;
+    let mut cfg = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+    cfg.transport_config(Arc::new(lan_transport()));
+    Ok(cfg)
+}
+
+pub(crate) fn lan_client_config() -> Result<ClientConfig> {
+    let provider = provider();
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pinned {
+            provider,
+            fingerprint: None,
+        }))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![airhand_proto::LAN_ALPN.to_vec()];
+    let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    cfg.transport_config(Arc::new(lan_transport()));
+    Ok(cfg)
+}
+
+fn lan_transport() -> TransportConfig {
+    let mut t = transport();
+    t.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    t.initial_rtt(Duration::from_millis(20));
+    t
 }
 
 /// 直连另一头的证书指纹（握手完成之后才有）
@@ -125,11 +161,11 @@ fn tls13_signature(
     )
 }
 
-/// 只认这个指纹的服务器证书（照样校验握手签名）
+/// 有指纹时只认指定的证书，两种模式均校验 TLS 1.3 握手签名。
 #[derive(Debug)]
 struct Pinned {
     provider: Arc<CryptoProvider>,
-    fingerprint: [u8; 32],
+    fingerprint: Option<[u8; 32]>,
 }
 
 impl ServerCertVerifier for Pinned {
@@ -141,7 +177,10 @@ impl ServerCertVerifier for Pinned {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if fingerprint(end_entity) == self.fingerprint {
+        if self
+            .fingerprint
+            .is_none_or(|expected| fingerprint(end_entity) == expected)
+        {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(

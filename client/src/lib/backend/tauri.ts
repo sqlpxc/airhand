@@ -9,6 +9,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
   HostState,
+  LanConfig,
+  LanSettings,
   LocalHost,
   PopoutFrames,
   SavedDevice,
@@ -73,6 +75,11 @@ const serverSettings: ServerSettings = {
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
 };
 
+const lanSettings: LanSettings = {
+  get: () => invoke<LanConfig>("lan_config"),
+  set: (enabled, port) => invoke<LanConfig>("set_lan_config", { enabled, port }),
+};
+
 /** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */
 const host: LocalHost = {
   state: () => invoke<HostState>("host_state"),
@@ -86,6 +93,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly popouts = popoutFrames;
   readonly updates = updates;
   readonly serverSettings = serverSettings;
+  readonly lanSettings = lanSettings;
   readonly host = host;
 
   constructor() {

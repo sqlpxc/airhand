@@ -1,5 +1,6 @@
 package app.airhand.android.host
 
+import app.airhand.android.core.DEFAULT_LAN_PORT
 import app.airhand.android.core.ServerState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +33,11 @@ data class HostStatus(
     val stoppedReason: String? = null,
     /** 声音共享不了的原因 */
     val audioProblem: String? = null,
+    val lanMode: Boolean = false,
+    val lanListening: Boolean = false,
+    val lanPort: Int = DEFAULT_LAN_PORT,
+    val lanAddrs: List<String> = emptyList(),
+    val lanError: String? = null,
 )
 
 object HostState {

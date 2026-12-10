@@ -5,7 +5,7 @@
 //!
 //! * Kotlin → Rust：编码好的画面 / 声音（[`Host::video_hub`] / [`Host::audio_hub`]），状态变化（[`Op`]，JSON）；
 //! * Rust → Kotlin：事件队列（JSON，见 [`Host::poll_event`]）：与服务器的连接状态、分配到的控制码、
-//!   正在控制的设备、需不需要画面 / 声音、控制端发来的输入和剪贴板；
+//!   局域网监听状态（`lan`）、正在控制的设备、需不需要画面 / 声音、控制端发来的输入和剪贴板；
 //! * 画面的节奏由 [`video::VideoHub`] 控制（Kotlin 的渲染线程每一轮调用 `tick` 和 `wait_window`）。
 //!
 //! 与服务器的连接和会话的各条通道和桌面版共用 [`airhand_link::host`]。控制码像桌面版一样固定
@@ -24,7 +24,9 @@ use airhand_link::ServerState;
 use airhand_link::host::{
     Admission, Encoded, Gate, HostCmd, HostEvents, Outbox, Pairing, PairingState, PairingStore,
 };
+use airhand_link::lan::{DiscoveryInfo, DiscoveryResponder, Listener, host_key_hash, local_addrs};
 use airhand_link::secure::{Identity, PairingAttempt};
+use airhand_proto::DEFAULT_LAN_PORT;
 use airhand_proto::handshake::PublicKey;
 use airhand_proto::session::{
     Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SystemAction,
@@ -33,8 +35,9 @@ use airhand_proto::signal::Reclaim;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
+use tracing::warn;
 
 use crate::ctl::LinkSettings;
 use crate::queue::Queue;
@@ -47,6 +50,8 @@ use crate::{hex, unhex};
 pub struct HostConfig {
     #[serde(flatten)]
     pub link: LinkSettings,
+    #[serde(default = "default_lan_port")]
+    pub lan_port: u16,
     /// 应用版本，告诉控制端
     pub version: String,
     /// 上次分配到的控制码和密钥（32 位十六进制），用来取回同一个控制码
@@ -73,6 +78,10 @@ pub struct HostConfig {
 
 fn default_platform() -> Platform {
     Platform::Android
+}
+
+fn default_lan_port() -> u16 {
+    DEFAULT_LAN_PORT
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -138,6 +147,7 @@ pub(crate) struct Shared {
     pairing: Pairing,
     /// 本机的端到端加密身份
     identity: Identity,
+    discovery: Option<watch::Sender<DiscoveryInfo>>,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
 }
@@ -163,6 +173,8 @@ pub(crate) struct ControllerView {
     /// 会话 id。是随机的 u64，转成字符串（Kotlin 的 JSON 解析会把超过 Long 的数字变成浮点数）
     #[serde(serialize_with = "as_string")]
     id: u64,
+    #[serde(skip)]
+    lan: bool,
     /// 控制端的公钥（64 位十六进制）：同一台设备断线重连也是它，Kotlin 按它更新同一条提醒
     key: String,
     /// 控制端在加密握手里确认过的名称
@@ -190,19 +202,27 @@ impl Shared {
     }
 
     fn report_controllers(&self) {
-        let list = self.controllers.lock().unwrap().clone();
-        self.event(json!({ "type": "controllers", "list": list }));
+        let list = self.controllers.lock().unwrap();
+        self.event(json!({ "type": "controllers", "list": &*list }));
+    }
+
+    fn set_discovery_code(&self, code: Option<u32>) {
+        if let Some(discovery) = &self.discovery {
+            discovery.send_modify(|info| info.code = code);
+        }
     }
 
     /// 控制端确认了握手：在列表里显示它（Kotlin 随之提醒本机用户有人连上来了）
     pub fn admitted(
         &self,
         session_id: u64,
+        lan: bool,
         ip: std::net::IpAddr,
         admitted: &airhand_link::host::Admitted,
     ) {
         self.controllers.lock().unwrap().push(ControllerView {
             id: session_id,
+            lan,
             key: hex(&admitted.key),
             name: admitted.name.clone(),
             ip: ip.to_string(),
@@ -231,15 +251,41 @@ impl Gate for Shared {
 
 pub struct Host {
     shared: Arc<Shared>,
-    cmd: mpsc::UnboundedSender<HostCmd>,
-    task: JoinHandle<()>,
+    relay_cmd: Option<mpsc::UnboundedSender<HostCmd>>,
+    lan_cmd: Option<mpsc::UnboundedSender<HostCmd>>,
+    tasks: Vec<JoinHandle<()>>,
 }
 
 impl Host {
     pub fn start(cfg: HostConfig) -> Result<Arc<Host>> {
+        let port = if cfg.lan_port == 0 {
+            DEFAULT_LAN_PORT
+        } else {
+            cfg.lan_port
+        };
+        Self::start_with_lan(cfg, port, DiscoveryResponder::bind)
+    }
+
+    pub(crate) fn start_with_lan(
+        cfg: HostConfig,
+        port: u16,
+        bind_discovery: impl FnOnce() -> std::io::Result<DiscoveryResponder> + Send + 'static,
+    ) -> Result<Arc<Host>> {
         let events = Arc::new(Queue::new(1024));
-        let link = Arc::new(cfg.link.link(events.clone())?);
+        let lan_only = cfg.link.lan_mode;
+        let link = (!lan_only)
+            .then(|| cfg.link.link(events.clone()))
+            .transpose()?;
         let identity = cfg.link.identity(&events);
+        let discovery = cfg.link.lan_discovery.then(|| {
+            watch::Sender::new(DiscoveryInfo {
+                host_name: cfg.link.name.clone(),
+                host_os: cfg.link.os.clone(),
+                port: 0,
+                host_key_hash: host_key_hash(identity.public()),
+                code: None,
+            })
+        });
         let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
         KotlinStore(events.clone()).changed(&pairing.state());
@@ -265,30 +311,46 @@ impl Host {
             controllers: Mutex::default(),
             pairing,
             identity,
+            discovery,
             files: Mutex::default(),
         });
-        let reclaim = cfg.reclaim.and_then(|s| {
-            Some(Reclaim {
-                code: s.code,
-                secret: unhex::<16>(&s.secret)?,
-            })
+        let mut tasks = Vec::new();
+        let relay_cmd = link.map(|link| {
+            let reclaim = cfg.reclaim.and_then(|s| {
+                Some(Reclaim {
+                    code: s.code,
+                    secret: unhex::<16>(&s.secret)?,
+                })
+            });
+            let (cmd, rx) = mpsc::unbounded_channel();
+            let sessions = shared.clone();
+            tasks.push(rt().spawn(airhand_link::host::run(
+                Arc::new(link),
+                true,
+                reclaim,
+                shared.clone(),
+                move |inc| session::run(inc, sessions.clone()),
+                rx,
+            )));
+            cmd
         });
-        let (cmd, rx) = mpsc::unbounded_channel();
-        let sh = shared.clone();
-        let task = rt().spawn(airhand_link::host::run(
-            link,
-            true,
-            reclaim,
-            shared.clone(),
-            move |inc| {
-                let sh = sh.clone();
-                async move {
-                    let _ = session::run(inc, sh).await;
-                }
-            },
-            rx,
-        ));
-        Ok(Arc::new(Host { shared, cmd, task }))
+        let lan_cmd = (lan_only || shared.discovery.is_some()).then(|| {
+            let (cmd, rx) = mpsc::unbounded_channel();
+            tasks.push(rt().spawn(listen_lan(
+                shared.clone(),
+                port,
+                lan_only,
+                bind_discovery,
+                rx,
+            )));
+            cmd
+        });
+        Ok(Arc::new(Host {
+            shared,
+            relay_cmd,
+            lan_cmd,
+            tasks,
+        }))
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
@@ -307,12 +369,8 @@ impl Host {
         let op: Op = serde_json::from_str(json)?;
         let sh = &self.shared;
         match op {
-            Op::KickAll => {
-                let _ = self.cmd.send(HostCmd::KickAll);
-            }
-            Op::NewCode => {
-                let _ = self.cmd.send(HostCmd::NewCode);
-            }
+            Op::KickAll => self.kick(HostCmd::KickAll),
+            Op::NewCode => self.kick(HostCmd::NewCode),
             Op::Displays { displays } => {
                 let mut info = sh.info.lock().unwrap();
                 if info.displays != displays {
@@ -371,13 +429,130 @@ impl Host {
         }
         Ok(())
     }
+
+    fn kick(&self, cmd: HostCmd) {
+        if let Some(relay) = &self.relay_cmd {
+            let _ = relay.send(cmd);
+        } else if cmd == HostCmd::NewCode {
+            self.shared.pairing.reset();
+        }
+        if let Some(lan) = &self.lan_cmd {
+            // LAN 的配对状态由移动端管理，run_lan 只处理 KickAll。
+            let _ = lan.send(HostCmd::KickAll);
+        }
+    }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
-        self.task.abort();
+        for task in &self.tasks {
+            task.abort();
+        }
         self.shared.events.close();
+    }
+}
+
+const LAN_RETRY: Duration = Duration::from_secs(3);
+const LAN_REFRESH: Duration = Duration::from_secs(5);
+
+async fn listen_lan(
+    shared: Arc<Shared>,
+    port: u16,
+    strict: bool,
+    bind_discovery: impl FnOnce() -> std::io::Result<DiscoveryResponder>,
+    mut cmds: mpsc::UnboundedReceiver<HostCmd>,
+) {
+    let mut last_error = None;
+    let (listener, bound_port) = loop {
+        let bound = Listener::bind(port)
+            .or_else(|error| {
+                if strict {
+                    Err(error)
+                } else {
+                    Listener::bind(0)
+                }
+            })
+            .and_then(|listener| {
+                let bound_port = listener.local_addr()?.port();
+                Ok((listener, bound_port))
+            });
+        match bound {
+            Ok(bound) => break bound,
+            Err(error) => {
+                let error = format!("{error:#}");
+                if last_error.as_ref() != Some(&error) {
+                    shared.event(json!({
+                        "type": "lan", "listening": false, "port": port, "addrs": [], "error": error,
+                    }));
+                    last_error = Some(error);
+                }
+                let retry = tokio::time::sleep(LAN_RETRY);
+                tokio::pin!(retry);
+                loop {
+                    tokio::select! {
+                        () = &mut retry => break,
+                        cmd = cmds.recv() => if cmd.is_none() { return; },
+                    }
+                }
+            }
+        }
+    };
+
+    let discovery = shared
+        .discovery
+        .as_ref()
+        .and_then(|state| match bind_discovery() {
+            Ok(responder) => {
+                state.send_modify(|info| info.port = bound_port);
+                Some((responder, state.subscribe()))
+            }
+            Err(error) => {
+                warn!(%error, "can't bind LAN discovery responder");
+                None
+            }
+        });
+    let (name, os) = {
+        let info = shared.info.lock().unwrap();
+        (info.hostname.clone(), info.os.clone())
+    };
+    let sessions = shared.clone();
+    let host = airhand_link::host::run_lan(
+        listener,
+        &name,
+        &os,
+        move |inc| session::run(inc, sessions.clone()),
+        cmds,
+    );
+    let advertise = async {
+        if let Some((responder, state)) = discovery
+            && let Err(error) = responder.run(state).await
+        {
+            warn!(%error, "LAN discovery responder stopped");
+        }
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        () = host => {}
+        () = refresh_lan_addresses(&shared, bound_port) => {}
+        () = advertise => {}
+    }
+}
+
+async fn refresh_lan_addresses(shared: &Shared, port: u16) {
+    let mut last_addrs = None;
+    loop {
+        let addrs = local_addrs(port).unwrap_or_else(|error| {
+            warn!(%error, "can't enumerate LAN addresses");
+            Vec::new()
+        });
+        if last_addrs.as_ref() != Some(&addrs) {
+            shared.event(json!({
+                "type": "lan", "listening": true, "port": port, "addrs": addrs, "error": null,
+            }));
+            last_addrs = Some(addrs);
+        }
+        tokio::time::sleep(LAN_REFRESH).await;
     }
 }
 
@@ -388,10 +563,12 @@ impl HostEvents for Shared {
     }
 
     async fn registered(&self, code: Reclaim, _changed: bool) {
+        self.set_discovery_code(Some(code.code));
         self.event(json!({ "type": "registered", "code": code.code, "secret": hex(&code.secret) }));
     }
 
     async fn released(&self) {
+        self.set_discovery_code(None);
         self.event(json!({ "type": "released" }));
     }
 
@@ -404,7 +581,9 @@ impl HostEvents for Shared {
     }
 
     fn offline(&self) {
-        self.controllers.lock().unwrap().clear();
+        self.set_discovery_code(None);
+        // 中转的随机 u64 ID 也可能大于 LAN_SESSION_ID_BASE。
+        self.controllers.lock().unwrap().retain(|c| c.lan);
         self.report_controllers();
     }
 
@@ -419,11 +598,13 @@ impl HostEvents for Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airhand_link::host::LAN_SESSION_ID_BASE;
 
     #[test]
     fn controller_ids_are_strings() {
         let v = ControllerView {
             id: u64::MAX,
+            lan: true,
             key: "ab".repeat(32),
             name: "PC".into(),
             ip: "1.2.3.4".into(),
@@ -447,6 +628,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.link.name, "Pixel 8");
+        assert!(!cfg.link.lan_mode && !cfg.link.lan_discovery);
+        assert_eq!(cfg.lan_port, DEFAULT_LAN_PORT);
         assert_eq!(cfg.codecs, [Codec::H264, Codec::H265]);
         assert_eq!(cfg.reclaim.unwrap().code, 123456);
         assert!(cfg.touch);
@@ -475,6 +658,62 @@ mod tests {
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }
+    }
+
+    #[test]
+    fn relay_offline_keeps_lan_controllers_and_clears_discovery_code() {
+        let offline_relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let cfg = serde_json::from_value(json!({
+            "server": offline_relay.local_addr().unwrap().to_string(), "lanDiscovery": true, "lanPort": 0,
+            "name": "Phone", "version": "test", "displays": [], "codecs": ["h264"], "input": false,
+        }))
+        .unwrap();
+        let host = Host::start_with_lan(cfg, 0, || {
+            DiscoveryResponder::bind_addr("127.0.0.1:0".parse().unwrap())
+        })
+        .unwrap();
+        while let Some(event) = host.poll_event(Duration::from_secs(5)) {
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            if event["type"] == "lan" {
+                assert_eq!(event["listening"], true);
+                break;
+            }
+        }
+        let shared = &*host.shared;
+        let discovery = shared.discovery.as_ref().unwrap().subscribe();
+        let initial = discovery.borrow().clone();
+        assert_ne!(initial.port, 0);
+        assert_eq!(initial.code, None);
+        let registration = Reclaim {
+            code: 123456,
+            secret: [0; 16],
+        };
+        rt().block_on(shared.registered(registration, true));
+        assert_eq!(discovery.borrow().code, Some(123456));
+        rt().block_on(shared.released());
+        assert_eq!(discovery.borrow().code, None);
+        rt().block_on(shared.registered(registration, false));
+
+        let lan_id = LAN_SESSION_ID_BASE + 1;
+        for (id, lan) in [(42, false), (u64::MAX, false), (lan_id, true)] {
+            shared.controllers.lock().unwrap().push(ControllerView {
+                id,
+                lan,
+                key: String::new(),
+                name: String::new(),
+                ip: String::new(),
+                safety: String::new(),
+                just_paired: false,
+            });
+        }
+        shared.offline();
+        let current = discovery.borrow();
+        assert_eq!(current.code, None);
+        assert_eq!(current.port, initial.port);
+        assert_eq!(current.host_key_hash, initial.host_key_hash);
+        let controllers = shared.controllers.lock().unwrap();
+        assert_eq!(controllers.len(), 1);
+        assert_eq!(controllers[0].id, lan_id);
     }
 
     /// 配对状态交给 Kotlin：开始时一次（没有配对码就生成一个），之后每次变化一次；更换控制码时配对也重来

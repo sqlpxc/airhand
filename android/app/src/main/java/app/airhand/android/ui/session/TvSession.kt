@@ -70,11 +70,13 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.Gamepads
 import app.airhand.android.controller.RemoteSession
-import app.airhand.android.core.Code
-import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.Codec
+import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.LAN_ULTRA_KBPS
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.formatBitrate
+import app.airhand.android.core.formatTarget
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.phone.presetName
@@ -248,7 +250,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
         AlertDialog(
             onDismissRequest = { confirmExit = false },
             title = { Text(stringResource(R.string.disconnect_title)) },
-            text = { Text(stringResource(R.string.disconnect_text, name.ifBlank { Code.format(session.code) })) },
+            text = { Text(stringResource(R.string.disconnect_text, name.ifBlank { formatTarget(session.code) })) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmExit = false
@@ -305,6 +307,7 @@ private fun TvMenu(
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
     val q by session.quality.collectAsState()
+    val isLan by session.lan.collectAsState()
     val hello by session.hello.collectAsState()
     val app = AirhandApp.instance
     val settings by app.settings.flow.collectAsState()
@@ -322,7 +325,7 @@ private fun TvMenu(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 28.dp),
     ) {
-        Text(name.ifBlank { Code.format(session.code) }, color = Color.White, style = MaterialTheme.typography.headlineSmall)
+        Text(name.ifBlank { formatTarget(session.code) }, color = Color.White, style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(20.dp))
         TvMenuItem(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
@@ -336,10 +339,18 @@ private fun TvMenu(
         if (displays.size > 1) {
             TvMenuItem(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), stringResource(R.string.display_n, current + 1)) { onDisplay() }
         }
-        val preset = Preset.match(q) ?: Preset.DEFAULT
-        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {
-            val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
-            session.setQuality(next.quality(q.codec))
+        val preset = Preset.match(q)
+        val ultra = Preset.NATIVE.quality(q.codec).copy(kbps = LAN_ULTRA_KBPS)
+        val isUltra = isLan && q.fps == ultra.fps && q.kbps == ultra.kbps && q.maxShort == ultra.maxShort
+        val label = if (isUltra) stringResource(R.string.lan_ultra_quality)
+            else preset?.let { presetName(it) } ?: formatBitrate(q.kbps)
+        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), label) {
+            val next = when {
+                isUltra -> Preset.entries.first().quality(q.codec)
+                isLan && preset == Preset.entries.last() -> ultra
+                else -> Preset.entries[(Preset.entries.indexOf(preset ?: Preset.DEFAULT) + 1) % Preset.entries.size].quality(q.codec)
+            }
+            session.setQuality(next)
         }
         // 编码格式：自动 → 双方都支持的各种格式，按一下换一个；选择会记下来
         if (hello != null) {

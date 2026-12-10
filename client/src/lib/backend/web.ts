@@ -3,8 +3,8 @@
 // 会话和桌面版一样走 WebSocket（console.ts），连的是同一个端口的 `/ws`。网页版自己的：
 // * 剪贴板在浏览器里同步（navigator.clipboard），规则与桌面版相同：只同步连接之后的变化，并抑制回声；
 // * 没有被控端、托盘和窗口；"我的设备"不保存。
-import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, SessionInfo } from "../api";
-import { ConsoleLink, type MediaView } from "../console";
+import type { AppInfo, Backend, Command, ConnectOptions, LanConnectOptions, LanPeer, Problem, SessionEvent, SessionInfo } from "../api";
+import { ConsoleLink, type ConsoleTarget, type MediaView } from "../console";
 import { getLang } from "../i18n";
 import { THEME_KEY, type ThemePref } from "../theme";
 
@@ -59,9 +59,13 @@ class WebConsole extends ConsoleLink implements Backend {
     return { ...(await super.appInfo()), lang: getLang() };
   }
 
-  override async connect(
-    code: string,
-    opts: ConnectOptions,
+  override async discoverLan(): Promise<LanPeer[]> {
+    return [];
+  }
+
+  protected override async connectTarget(
+    target: ConsoleTarget,
+    opts: ConnectOptions | LanConnectOptions,
     view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
@@ -74,7 +78,7 @@ class WebConsole extends ConsoleLink implements Backend {
       onEvent(ev);
     };
     try {
-      const info = await super.connect(code, opts, view, events, clipboard);
+      const info = await super.connectTarget(target, opts, view, events, clipboard);
       clip.sid = info.sid;
       return info;
     } catch (e) {

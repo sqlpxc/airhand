@@ -15,6 +15,8 @@ import type {
   ConnectOptions,
   FileEntry,
   FileError,
+  LanConnectOptions,
+  LanPeer,
   Problem,
   ServerState,
   SessionEvent,
@@ -104,6 +106,8 @@ const PING_MS = 2000;
 const CALL_TIMEOUT_MS = 30_000;
 const MAX_PENDING = 128;
 
+export type ConsoleTarget = { code: string } | { addr: string };
+
 export class ConsoleLink {
   private readonly url: () => Promise<string>;
   private readonly worker: Worker;
@@ -118,6 +122,7 @@ export class ConsoleLink {
   private views = new Map<number, ViewOutput>();
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
+  private consoleListeners = new Set<(connected: boolean) => void>();
   private onlineListeners = new Set<(code: number) => void>();
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
@@ -154,7 +159,7 @@ export class ConsoleLink {
   }
 
   private onClose() {
-    this.connected = false;
+    this.setConsoleConnected(false);
     this.rtt = null;
     for (const r of this.reads.values()) {
       clearTimeout(r.timer);
@@ -214,6 +219,12 @@ export class ConsoleLink {
     for (const l of this.statusListeners) l(s);
   }
 
+  private setConsoleConnected(connected: boolean) {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    for (const listener of this.consoleListeners) listener(connected);
+  }
+
   private async ping() {
     if (!this.connected) return;
     const t0 = performance.now();
@@ -231,7 +242,7 @@ export class ConsoleLink {
   private onWorker(m: FromWorker) {
     switch (m.t) {
       case "open": {
-        this.connected = true;
+        this.setConsoleConnected(true);
         this.retries = 0;
         const waiters = this.openWaiters;
         this.openWaiters = [];
@@ -379,6 +390,12 @@ export class ConsoleLink {
     return () => void this.statusListeners.delete(cb);
   }
 
+  onConsoleStatus(cb: (connected: boolean) => void): () => void {
+    this.consoleListeners.add(cb);
+    cb(this.connected);
+    return () => void this.consoleListeners.delete(cb);
+  }
+
   onHostOnline(cb: (code: number) => void): () => void {
     this.onlineListeners.add(cb);
     return () => void this.onlineListeners.delete(cb);
@@ -410,9 +427,35 @@ export class ConsoleLink {
     };
   }
 
-  async connect(
+  connect(
     code: string,
     opts: ConnectOptions,
+    view: MediaView | null,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo> {
+    return this.connectTarget({ code }, opts, view, onEvent, clipboard);
+  }
+
+  async discoverLan(): Promise<LanPeer[]> {
+    const { peers } = await this.call<{ peers: LanPeer[] }>("discoverLan");
+    return peers;
+  }
+
+  connectLan(
+    addr: string,
+    opts: LanConnectOptions,
+    view: MediaView | null,
+    onEvent: (ev: SessionEvent) => void,
+    clipboard: boolean,
+  ): Promise<SessionInfo> {
+    const { resume: _resume, ...options } = opts as ConnectOptions;
+    return this.connectTarget({ addr }, options, view, onEvent, clipboard);
+  }
+
+  protected async connectTarget(
+    target: ConsoleTarget,
+    opts: ConnectOptions | LanConnectOptions,
     view: MediaView | null,
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
@@ -423,8 +466,8 @@ export class ConsoleLink {
     // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
     if (view) this.post({ t: "bind", ch, id: view.id });
     try {
-      // connect 命令是控制码、ch、剪贴板开关加上 ConnectOptions 的字段（和 Android 一样）
-      const info = await this.call<SessionInfo>("connect", { ...opts, code, ch, clipboard });
+      const cmd = "addr" in target ? "connectLan" : "connect";
+      const info = await this.call<SessionInfo>(cmd, { ...opts, ...target, ch, clipboard });
       chan.sid = info.sid;
       if (this.chans.get(ch) === chan) this.post({ t: "sid", ch, sid: info.sid });
       return info;

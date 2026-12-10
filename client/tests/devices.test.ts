@@ -5,6 +5,8 @@ import type { SavedDevice } from "../src/lib/api.ts";
 import {
   MAX_DEVICES,
   deviceTitle,
+  findDevice,
+  fmtCode,
   forgetDevice,
   matchDevice,
   patchDevice,
@@ -103,6 +105,31 @@ test("搜索名字或控制码", () => {
   assert.ok(matchDevice(d, "  "));
   assert.ok(!matchDevice(d, "999"));
   assert.ok(!matchDevice(d, "mac"));
+});
+
+test("LAN devices preserve addresses, search by subnet or port, and remember without a relay token", () => {
+  let list = remember([], seen(" 192.168.1.10 ", "Workstation"), 1);
+  list = remember(list, seen("[FD00:0::1]:5555", "NAS"), 2);
+  const addr = "192.168.1.10:4434";
+  list = renameDevice(list, addr, "Studio");
+  list = remember(list, { ...seen(addr, "New name"), quality: { ...q, bitrateKbps: 500_000 }, hostKey: "ab".repeat(32) }, 3);
+  assert.equal(list.length, 2);
+  const [d, v6] = list;
+  assert.equal(d.code, addr);
+  assert.equal(d.alias, "Studio");
+  assert.equal(d.quality?.bitrateKbps, 500_000);
+  assert.equal(d.hostKey, "ab".repeat(32));
+  assert.equal(d.resume, null);
+  assert.equal(fmtCode(addr), addr);
+  assert.equal(fmtCode("[::]:1"), "[::]:1");
+  assert.equal(fmtCode("123456"), "123 456");
+  assert.equal(findDevice(list, "192.168.1.10"), d);
+  assert.equal(findDevice(list, "[fd00:0:0::1]:5555"), v6);
+  assert.ok(matchDevice(d, "192.168"));
+  assert.ok(matchDevice(d, "4434"));
+  assert.ok(matchDevice(v6, "FD00::"));
+  assert.ok(matchDevice(v6, "]:5555"));
+  assert.ok(!matchDevice(v6, "4434"));
 });
 
 test("多久以前", () => {

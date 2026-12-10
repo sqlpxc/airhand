@@ -90,13 +90,30 @@ pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0')
 }
 
+/// 保留旧控制码的格式，局域网地址补全端口并统一写法。
+fn normalize_code(code: &str) -> Option<String> {
+    if valid_code(code) {
+        Some(code.to_owned())
+    } else {
+        airhand_link::lan::parse_lan_addr(code)
+            .ok()
+            .map(|addr| addr.to_string())
+    }
+}
+
 fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
 /// 整理控制台发来的列表：去掉无效的、重复的，按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
-    list.retain(|d| valid_code(&d.code));
+    list.retain_mut(|d| {
+        let Some(code) = normalize_code(&d.code) else {
+            return false;
+        };
+        d.code = code;
+        true
+    });
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     let mut seen = std::collections::HashSet::new();
     list.retain(|d| seen.insert(d.code.clone()));
@@ -190,6 +207,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         fps: u8::try_from(int("fps")?)
             .ok()
             .filter(|f| (1..=120).contains(f))?,
+        // 按会话模式校验码率；配置文件须保留局域网的高码率设置。
         bitrate_kbps: u32::try_from(int("bitrate_kbps")?).ok()?,
         max_short: u16::try_from(int("max_short")?).ok()?,
         adaptive: t.get("adaptive").and_then(Item::as_bool)?,
@@ -199,15 +217,13 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     })
 }
 
-/// 解开 `code`：6 位数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
+/// 解开 `code`：允许明文的六位控制码或局域网地址；Windows 上其余的按 DPAPI 解密。
 /// 解不开（别的账户保存的、坏了的）返回 `None`
 fn open(mut d: Device) -> Option<Device> {
-    if !valid_code(&d.code) {
-        d.code = crate::config::secret::open_device_code(&d.code).ok()?;
-        if !valid_code(&d.code) {
-            return None;
-        }
-    }
+    d.code = normalize_code(&d.code).or_else(|| {
+        let code = crate::config::secret::open_device_code(&d.code).ok()?;
+        normalize_code(&code)
+    })?;
     Some(d)
 }
 
@@ -246,8 +262,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if code.is_empty() || code.len() > MAX_CODE || code.contains(['\n', '\r']) {
         return None;
     }
+    let canonical = normalize_code(code);
     let mut t = Table::new();
-    t["code"] = toml_edit::value(code);
+    t["code"] = toml_edit::value(canonical.as_deref().unwrap_or(code));
     t["name"] = toml_edit::value(clip(&d.name));
     if let Some(a) = d.alias.as_deref().map(clip).filter(|a| !a.is_empty()) {
         t["alias"] = toml_edit::value(a);
@@ -468,6 +485,43 @@ name = "no code"
         assert_eq!(out[0].code, "100059");
         assert_eq!(out[0].last_used, 1_000);
         assert!(out.iter().all(|d| valid_code(&d.code)));
+    }
+
+    #[test]
+    fn lan_devices_roundtrip_with_high_bitrate() {
+        let quality = QualitySettings {
+            bitrate_kbps: airhand_proto::session::LAN_MAX_BITRATE_KBPS,
+            ..QualitySettings::default()
+        };
+        let newest = Device {
+            quality: Some(quality),
+            host_key: Some("ab".repeat(32)),
+            ..device("[fd00:0:0::1]", 2000)
+        };
+        let devices = vec![
+            device("[fd00::1]:4434", 1000),
+            newest.clone(),
+            device(" 192.168.1.10 ", 1000),
+            device("482913", 0),
+            device("192.168.1.10:0", 0),
+        ];
+        let expected = normalize(devices.clone());
+        assert_eq!(
+            expected.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+            ["[fd00::1]:4434", "192.168.1.10:4434", "482913",]
+        );
+        let plain = from_table(&to_table(&newest).unwrap()).unwrap();
+        assert_eq!(open(plain), Some(expected[0].clone()));
+
+        let mut saved = for_file(devices).unwrap();
+        #[cfg(windows)]
+        assert_ne!(saved[0].code, expected[0].code);
+        let reloaded: Vec<_> = saved
+            .drain(..)
+            .map(|d| open(from_table(&to_table(&d).unwrap()).unwrap()).unwrap())
+            .collect();
+        assert_eq!(reloaded, expected);
+        assert_eq!(reloaded[0].quality.unwrap().bitrate_kbps, 500_000);
     }
 
     /// 加密过的 code 写进文件、再读回来能解开（Windows：DPAPI；其它平台：原样）。时间只保存到秒

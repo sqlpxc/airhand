@@ -60,9 +60,16 @@ function Main() {
 
   useEffect(() => {
     const unLang = api.onLangChanged(setLang);
-    void api.appInfo().then((info) => {
-      store.setApp(info);
-      setLang(info.lang);
+    let socketRevision = 0;
+    const unConsole = api.onConsoleStatus((connected) => {
+      const revision = ++socketRevision;
+      store.setConsoleConnected(connected);
+      if (!connected) return;
+      void api.appInfo().then((info) => {
+        if (revision !== socketRevision) return;
+        store.setApp(info);
+        setLang(info.lang);
+      }).catch((e) => console.warn("can't read the console info", e));
     });
     void api.serverStatus().then(store.setServer);
     // 本机的被控端（桌面版）：主页上的控制码、谁在控制本机，设置里本机的选项
@@ -105,6 +112,8 @@ function Main() {
     document.addEventListener("fullscreenchange", onFullscreenChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
+      ++socketRevision;
+      unConsole();
       unStatus();
       unOnline();
       unLang();

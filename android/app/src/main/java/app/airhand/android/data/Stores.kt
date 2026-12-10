@@ -6,7 +6,12 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.DEFAULT_LAN_PORT
+import app.airhand.android.core.MAX_LAN_BITRATE_KBPS
+import app.airhand.android.core.MIN_BITRATE_KBPS
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.parseLanAddr
+import app.airhand.android.core.parseLanPort
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,6 +139,8 @@ data class Settings(
      * （和桌面控制台按回车接着最近一次的连法一样）
      */
     val preferTerminal: Boolean = false,
+    val lanMode: Boolean = false,
+    val lanPort: Int = DEFAULT_LAN_PORT,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -171,6 +178,8 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("lanMode", lanMode)
+        .put("lanPort", lanPort)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -192,6 +201,8 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
+                lanMode = o.optBoolean("lanMode", d.lanMode),
+                lanPort = parseLanPort(o.optString("lanPort")) ?: d.lanPort,
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
@@ -286,7 +297,7 @@ class SettingsStore(context: Context) {
 
 /** 连接过的设备 */
 data class SavedDevice(
-    /** 6 位控制码 */
+    /** 6 位控制码或规范化的局域网地址 */
     val code: String,
     /** 用户起的名字，null 表示用对方的设备名 */
     val alias: String? = null,
@@ -299,6 +310,7 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    val bitrateKbps: Int? = null,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -311,10 +323,11 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("bitrateKbps", bitrateKbps ?: JSONObject.NULL)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
-            code = o.getString("code"),
+            code = o.getString("code").let { parseLanAddr(it) ?: it },
             alias = o.optStringOrNull("alias"),
             hostName = o.optString("hostName"),
             hostOs = o.optString("hostOs"),
@@ -322,6 +335,7 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            bitrateKbps = o.optInt("bitrateKbps").takeIf { it in MIN_BITRATE_KBPS..MAX_LAN_BITRATE_KBPS },
         )
     }
 }
@@ -350,16 +364,27 @@ class DeviceStore(context: Context) {
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
+    fun connected(
+        code: String, hostName: String, hostOs: String, resume: String, hostKey: String?,
+        known: SavedDevice? = null,
+    ) {
         val old = get(code)
-        val d = (old ?: SavedDevice(code)).copy(
-            hostName = hostName.ifBlank { old?.hostName ?: "" },
-            hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = resume,
+        val base = old ?: known?.copy(code = code, resume = null) ?: SavedDevice(code)
+        val d = base.copy(
+            hostName = hostName.ifBlank { base.hostName },
+            hostOs = hostOs.ifBlank { base.hostOs },
+            resume = resume.takeIf { it.isNotBlank() && it != "00".repeat(16) } ?: old?.resume,
             lastUsed = System.currentTimeMillis(),
-            hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
+            hostKey = hostKey?.takeIf { it.isNotBlank() } ?: base.hostKey,
         )
         set(_flow.value.filter { it.code != code } + d)
+    }
+
+    @Synchronized
+    fun setBitrate(code: String, kbps: Int) {
+        val bounded = kbps.coerceIn(MIN_BITRATE_KBPS, MAX_LAN_BITRATE_KBPS)
+        val old = get(code) ?: return
+        if (old.bitrateKbps != bounded) set(_flow.value.map { if (it.code == code) it.copy(bitrateKbps = bounded) else it })
     }
 
     @Synchronized

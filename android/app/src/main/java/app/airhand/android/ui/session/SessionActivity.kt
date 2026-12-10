@@ -60,7 +60,7 @@ import app.airhand.android.R
 import app.airhand.android.controller.Gamepads
 import app.airhand.android.controller.PadState
 import app.airhand.android.controller.RemoteSession
-import app.airhand.android.core.Code
+import app.airhand.android.core.formatTarget
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.OsKind
 import app.airhand.android.ui.Messages
@@ -350,7 +350,7 @@ fun SessionStatus(session: RemoteSession, big: Boolean, onExit: () -> Unit): Boo
     val phase by session.phase.collectAsState()
     val video by session.videoSize.collectAsState()
     val name by session.hostName.collectAsState()
-    val who = name.ifBlank { Code.format(session.code) }
+    val who = name.ifBlank { formatTarget(session.code) }
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onExit() }
 
     data class St(val busy: Boolean, val title: String, val detail: String?, val icon: Boolean, val ended: Boolean, val scrim: Boolean)

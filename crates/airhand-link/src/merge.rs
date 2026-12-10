@@ -168,13 +168,13 @@ impl Core {
     }
 
     /// 收到一帧（密封单元）
-    fn push(&mut self, direct: bool, data: Vec<u8>, arrived: u64) -> Result<()> {
+    fn push(&mut self, source: Source, data: Vec<u8>, arrived: u64) -> Result<()> {
         let c = counter_of(&data).context("a session frame is too short")?;
         if c < self.next || self.held.contains_key(&c) {
             // 另一条路先送到了
             return Ok(());
         }
-        if !direct && c != self.next {
+        if matches!(source, Source::Primary(_)) && c != self.next {
             bail!("a session frame was dropped or reordered");
         }
         // 直连上来早了：先放着，放不下就算了（中转上还有一份）
@@ -187,7 +187,7 @@ impl Core {
             Held {
                 data,
                 arrived,
-                direct,
+                direct: source.direct(),
             },
         );
         Ok(())
@@ -450,9 +450,9 @@ enum Cores {
 /// 一个读任务从哪条流读
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
-    /// 中转上的那条
-    Relay,
-    /// 直连上的那条
+    /// 承载完整消息序列的主连接。
+    Primary(Via),
+    /// 打洞建立的附加路径。
     Direct,
     /// 一条帧流（`direct`：在直连上）
     Frame { direct: bool, reader: u64 },
@@ -460,7 +460,10 @@ enum Source {
 
 impl Source {
     fn direct(self) -> bool {
-        matches!(self, Source::Direct | Source::Frame { direct: true, .. })
+        matches!(
+            self,
+            Source::Primary(Via::Direct) | Source::Direct | Source::Frame { direct: true, .. }
+        )
     }
 }
 
@@ -471,9 +474,9 @@ struct Event {
     gap: Duration,
 }
 
-/// 中转上的那条流
+/// 主连接上的有序流。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Relay {
+enum Primary {
     /// 对方还没开过来
     Waiting,
     Open,
@@ -488,7 +491,8 @@ pub struct Merge {
     rx: mpsc::Receiver<Event>,
     streams: LaneStreams,
     streams_open: bool,
-    relay: Relay,
+    primary_via: Via,
+    primary: Primary,
     /// 还开着的帧流
     frames: usize,
     /// 读到一半的帧流（读任务的编号）和它们最后一次读到数据的时刻：读任务写，合并时看（见模块说明的"停住"）
@@ -535,6 +539,15 @@ impl Ticks {
 impl Merge {
     /// `streams`：对方在这条通道上开的流（[`crate::lanes::Inbox`] 里这条通道的信箱）
     pub fn new(lane: SessionLane, opener: Opener, streams: LaneStreams) -> Self {
+        Self::new_with_via(lane, opener, streams, Via::Relay)
+    }
+
+    pub(crate) fn new_with_via(
+        lane: SessionLane,
+        opener: Opener,
+        streams: LaneStreams,
+        primary_via: Via,
+    ) -> Self {
         let capacity = (4 * 1024 * 1024 / lane.max_frame_size()).clamp(2, 16);
         let (tx, rx) = mpsc::channel(capacity);
         let core = match lane {
@@ -548,7 +561,8 @@ impl Merge {
             rx,
             streams,
             streams_open: true,
-            relay: Relay::Waiting,
+            primary_via,
+            primary: Primary::Waiting,
             frames: 0,
             partial: Arc::default(),
             ticks: Arc::default(),
@@ -589,17 +603,17 @@ impl Merge {
             );
             return Ok(());
         }
-        if direct {
+        if s.via != self.primary_via {
             self.read(s.recv, Source::Direct);
             return Ok(());
         }
         anyhow::ensure!(
-            self.relay == Relay::Waiting,
-            "the relay opened {:?} twice",
+            self.primary == Primary::Waiting,
+            "the primary path opened {:?} twice",
             self.lane
         );
-        self.relay = Relay::Open;
-        self.read(s.recv, Source::Relay);
+        self.primary = Primary::Open;
+        self.read(s.recv, Source::Primary(s.via));
         Ok(())
     }
 
@@ -665,12 +679,12 @@ impl Merge {
         }
         match packet {
             Ok(Some((data, arrived))) => match &mut self.core {
-                Cores::Complete(c) => c.push(source.direct(), data, arrived)?,
+                Cores::Complete(c) => c.push(source, data, arrived)?,
                 Cores::Video(v) => v.receive(source.direct(), data, arrived, gap)?,
             },
-            end if source == Source::Relay => {
+            end if matches!(source, Source::Primary(_)) => {
                 end?;
-                self.relay = Relay::Ended;
+                self.primary = Primary::Ended;
             }
             // 被放弃的帧流和断开的直连不会结束会话。
             Err(e) => debug!(lane = ?self.lane, ?source, "a session stream ended: {e:#}"),
@@ -679,8 +693,8 @@ impl Merge {
         Ok(())
     }
 
-    /// 下一帧（已经解密）。中转上的流结束了就是这条通道结束了（`None`）；
-    /// 中转上的流出错、解不开都是错误，直连上的流断了不算。可以放在 `select!` 里（取消不丢帧）。
+    /// 下一帧（已经解密）。主连接上的流结束了就是这条通道结束了（`None`）；
+    /// 主连接上的流出错、解不开都是错误，附加路径上的流断了不算。可以放在 `select!` 里（取消不丢帧）。
     /// 画面用 [`Merge::next_video`]（这里只交出解得了的帧）
     pub async fn next(&mut self) -> Result<Option<Frame>> {
         loop {
@@ -707,15 +721,15 @@ impl Merge {
             if let Some(out) = out {
                 return Ok(Some(out));
             }
-            let relay_done = match self.relay {
-                Relay::Ended => true,
+            let primary_done = match self.primary {
+                Primary::Ended => true,
                 // 会话结束了，对方再也开不过来了
-                Relay::Waiting => !self.streams_open,
-                Relay::Open => false,
+                Primary::Waiting => !self.streams_open,
+                Primary::Open => false,
             };
             let (ended, deadline) = match &self.core {
-                // 中转上的是完整的一份：它结束了，手里剩下的也补不齐了
-                Cores::Complete(_) => (relay_done, None),
+                // 主连接上的是完整的一份：它结束了，手里剩下的也补不齐了
+                Cores::Complete(_) => (primary_done, None),
                 Cores::Video(v) => (!self.streams_open && self.frames == 0, v.deadline()),
             };
             if ended {
@@ -813,21 +827,27 @@ mod tests {
             }
         };
         // 直连快：0、1 从直连来，中转上的同样两帧是重复的
-        m.push(true, frames[0].clone(), 0).unwrap();
-        m.push(true, frames[1].clone(), 0).unwrap();
+        m.push(Source::Direct, frames[0].clone(), 0).unwrap();
+        m.push(Source::Direct, frames[1].clone(), 0).unwrap();
         pop(&mut m, &mut got);
-        m.push(false, frames[0].clone(), 0).unwrap();
-        m.push(false, frames[1].clone(), 0).unwrap();
+        m.push(Source::Primary(Via::Relay), frames[0].clone(), 0)
+            .unwrap();
+        m.push(Source::Primary(Via::Relay), frames[1].clone(), 0)
+            .unwrap();
         // 直连上少了 2（发送端来不及）：3、4 先放着，等中转上的 2
-        m.push(true, frames[3].clone(), 0).unwrap();
-        m.push(true, frames[4].clone(), 0).unwrap();
+        m.push(Source::Direct, frames[3].clone(), 0).unwrap();
+        m.push(Source::Direct, frames[4].clone(), 0).unwrap();
         pop(&mut m, &mut got);
         assert_eq!(got, [(0, true), (1, true)]);
-        m.push(false, frames[2].clone(), 0).unwrap();
+        m.push(Source::Primary(Via::Relay), frames[2].clone(), 0)
+            .unwrap();
         pop(&mut m, &mut got);
-        m.push(false, frames[3].clone(), 0).unwrap();
-        m.push(false, frames[4].clone(), 0).unwrap();
-        m.push(false, frames[5].clone(), 0).unwrap();
+        m.push(Source::Primary(Via::Relay), frames[3].clone(), 0)
+            .unwrap();
+        m.push(Source::Primary(Via::Relay), frames[4].clone(), 0)
+            .unwrap();
+        m.push(Source::Primary(Via::Relay), frames[5].clone(), 0)
+            .unwrap();
         pop(&mut m, &mut got);
         assert_eq!(
             got,
@@ -849,15 +869,20 @@ mod tests {
         let (mut s, o) = test_lane(true);
         let frames: Vec<Vec<u8>> = (0..3u8).map(|i| sealed(&mut s, &[i])).collect();
         let mut m = Core::new(o);
-        m.push(false, frames[0].clone(), 0).unwrap();
+        m.push(Source::Primary(Via::Relay), frames[0].clone(), 0)
+            .unwrap();
         assert_eq!(m.pop().unwrap().unwrap().data, [0]);
-        m.push(false, frames[0].clone(), 0).unwrap();
+        m.push(Source::Primary(Via::Relay), frames[0].clone(), 0)
+            .unwrap();
         assert!(m.pop().unwrap().is_none());
-        assert!(m.push(false, frames[2].clone(), 0).is_err());
+        assert!(
+            m.push(Source::Primary(Via::Relay), frames[2].clone(), 0)
+                .is_err()
+        );
         // 篡改过的：解不开
         let mut bad = frames[1].clone();
         bad[0] ^= 1;
-        m.push(false, bad, 0).unwrap();
+        m.push(Source::Primary(Via::Relay), bad, 0).unwrap();
         assert!(m.pop().is_err());
     }
 
@@ -869,11 +894,11 @@ mod tests {
         let frames: Vec<Vec<u8>> = (0..4).map(|_| sealed(&mut s, &big)).collect();
         let mut m = Core::new(o);
         for f in &frames[1..] {
-            m.push(true, f.clone(), 0).unwrap();
+            m.push(Source::Direct, f.clone(), 0).unwrap();
         }
         assert_eq!(m.held.len(), 1);
         for f in &frames {
-            m.push(false, f.clone(), 0).unwrap();
+            m.push(Source::Primary(Via::Relay), f.clone(), 0).unwrap();
             assert!(m.pop().unwrap().is_some());
         }
         assert!(m.held.is_empty() && m.held_bytes == 0);

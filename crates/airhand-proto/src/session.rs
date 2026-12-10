@@ -949,11 +949,25 @@ impl Default for QualitySettings {
     }
 }
 
+pub const MIN_BITRATE_KBPS: u32 = 100;
+pub const MAX_BITRATE_KBPS: u32 = 100_000;
+pub const LAN_MAX_BITRATE_KBPS: u32 = 500_000;
+
 impl QualitySettings {
     /// 范围校验；不认识的编码格式按 H.264、传输方式按自动处理
-    pub fn sanitized(mut self) -> Self {
+    pub fn sanitized(self) -> Self {
+        self.sanitized_with_max(MAX_BITRATE_KBPS)
+    }
+
+    pub fn sanitized_lan(self) -> Self {
+        self.sanitized_with_max(LAN_MAX_BITRATE_KBPS)
+    }
+
+    pub fn sanitized_with_max(mut self, max_bitrate_kbps: u32) -> Self {
         self.fps = self.fps.clamp(1, 120);
-        self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
+        self.bitrate_kbps = self
+            .bitrate_kbps
+            .clamp(MIN_BITRATE_KBPS, max_bitrate_kbps.max(MIN_BITRATE_KBPS));
         self.codec = self.codec.or_h264();
         self
     }

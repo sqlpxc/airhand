@@ -118,6 +118,12 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
     let mut status = state.hub.subscribe();
     let mut links = config::watch_link();
+    let mut lans = config::watch_lan();
+    let lan_enabled = lans.borrow_and_update().enabled;
+    let discovery = Some(airhand_link::lan::LanDiscovery {
+        self_host_key_hash: state.hub.borrow().host.host_key_hash,
+        ..Default::default()
+    });
     let setup = Setup {
         link: links.borrow_and_update().clone(),
         identity,
@@ -130,16 +136,24 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))
         .map(|m| m.map(from_tungstenite));
+    let serve = async {
+        if lan_enabled {
+            console::serve_lan_with_options(socket, setup, discovery).await
+        } else {
+            console::serve_with_options(socket, setup, discovery).await
+        }
+    };
     info!("console connected");
     tokio::select! {
-        r = console::serve(socket, setup) => match r {
+        r = serve => match r {
             Ok(()) => info!("console disconnected"),
             Err(e) => info!("console disconnected: {e:#}"),
         },
         // 关掉了控制台：控制端服务和它的会话马上停下
         _ = status.wait_for(|s| !s.console) => {}
         // 换了服务器设置：断开，控制台重新连上来时用新的
-        Ok(()) = links.changed() => info!("the relay server settings changed, reconnecting the console"),
+        Ok(()) = links.changed(), if !lan_enabled => info!("the relay server settings changed, reconnecting the console"),
+        Ok(()) = lans.changed() => info!("the LAN settings changed, reconnecting the console"),
     }
 }
 

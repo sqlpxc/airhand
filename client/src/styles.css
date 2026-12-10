@@ -453,6 +453,13 @@ html.os-web .title-actions {
 .pill-btn.server.connected .dot {
   background: var(--good-dot);
 }
+.pill-btn.server.lan.connected {
+  color: var(--good);
+  background: var(--good-soft);
+}
+.pill-btn.server.lan.warn .dot {
+  background: var(--warn-dot);
+}
 .pill-btn.server.connecting {
   color: var(--warn);
 }
@@ -1426,6 +1433,37 @@ dialog::backdrop {
   display: flex;
   gap: 2px;
 }
+.lan-addresses {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lan-address {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 6px;
+  border-radius: var(--r);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+.lan-address svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+.lan-addresses li:first-child .lan-address {
+  font-size: 16px;
+  font-weight: 650;
+}
+.lan-address:hover {
+  background: var(--hover);
+}
 .big-code {
   position: relative;
   align-self: flex-start;
@@ -1664,6 +1702,16 @@ button.big-code:hover {
 .segmented.presets button {
   padding: 0 4px;
 }
+.lan-target-input {
+  min-height: 52px;
+}
+.lan-port-input {
+  max-width: 140px;
+}
+.connect-field-actions {
+  display: flex;
+  gap: 10px;
+}
 
 /* 我的设备 */
 .devices {
@@ -1801,6 +1849,32 @@ button.big-code:hover {
   cursor: default;
   border-color: var(--text);
 }
+.nearby-lan {
+  gap: 8px;
+}
+.nearby-status {
+  padding: 0 2px;
+  font-size: 13px;
+  color: var(--text-3);
+}
+.nearby-device {
+  padding: 0 8px 0 0;
+  cursor: default;
+}
+.nearby-connect {
+  flex: 1;
+  min-width: 0;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 8px 0 8px 12px;
+  text-align: left;
+  border-radius: var(--r-lg);
+}
+.nearby-connect:disabled {
+  opacity: 0.55;
+}
 .device-meta {
   flex: 1;
   min-width: 0;
@@ -1809,6 +1883,9 @@ button.big-code:hover {
   gap: 3px;
 }
 .device-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-weight: 600;
   font-size: 13.5px;
   overflow: hidden;
@@ -1832,6 +1909,14 @@ button.big-code:hover {
 }
 .device-code {
   flex-shrink: 0;
+}
+.device-sub.lan {
+  flex-wrap: wrap;
+  white-space: normal;
+}
+.device-sub.lan .device-code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 /* 悬停时出现终端 / 重命名 / 移除 */
 .device-actions {

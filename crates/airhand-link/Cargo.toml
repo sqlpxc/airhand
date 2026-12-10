@@ -28,6 +28,7 @@ client = [
     "dep:sha2",
     "dep:snow",
     "dep:spake2",
+    "socket2/all",
     "tokio/rt",
     "tokio/macros",
     "tokio/sync",

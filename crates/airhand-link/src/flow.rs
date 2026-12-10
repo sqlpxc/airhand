@@ -65,6 +65,7 @@ use crate::refs::{LtrReport, Plan, Refs};
 pub const MAX_WINDOW: u32 = 32;
 /// 在途字节的上限，与码率、RTT 无关
 pub const MAX_INFLIGHT_BYTES: usize = 4 * 1024 * 1024;
+pub const LAN_MAX_INFLIGHT_BYTES: usize = 16 * 1024 * 1024;
 /// 控制心跳正常也不能永久占着未确认的视频；超过期限由会话关闭并重连。
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(20);
 /// 基础 RTT、最小单向时延取这么长时间里的最小样本
@@ -148,6 +149,7 @@ struct Sample {
 
 #[derive(Debug)]
 pub struct FlowState {
+    max_inflight_bytes: usize,
     sent: u32,
     acked: u32,
     pending: VecDeque<Sent>,
@@ -179,6 +181,7 @@ pub struct FlowState {
 impl Default for FlowState {
     fn default() -> Self {
         Self {
+            max_inflight_bytes: MAX_INFLIGHT_BYTES,
             sent: 0,
             acked: 0,
             pending: VecDeque::new(),
@@ -201,6 +204,10 @@ impl Default for FlowState {
 }
 
 impl FlowState {
+    pub fn set_max_inflight_bytes(&mut self, max: usize) {
+        self.max_inflight_bytes = max.max(MIN_WINDOW_BYTES);
+    }
+
     pub fn on_sent(&mut self, seq: u32, bytes: usize) {
         self.on_sent_at(seq, bytes, Instant::now());
     }
@@ -399,7 +406,7 @@ impl FlowState {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
         // kbps × ms / 8 = 字节
         let bytes = self.rate.estimate * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
-        (bytes as usize).clamp(MIN_WINDOW_BYTES, MAX_INFLIGHT_BYTES)
+        (bytes as usize).clamp(MIN_WINDOW_BYTES, self.max_inflight_bytes)
     }
 
     /// 在途字节挡住了要发的帧（编码器得等、这个会话跳过一帧）：码率控制把它算作拥塞的迹象（见模块说明）
@@ -631,6 +638,11 @@ pub struct Flow {
 }
 
 impl Flow {
+    pub fn set_max_inflight_bytes(&self, max: usize) {
+        self.state.lock().unwrap().set_max_inflight_bytes(max);
+        self.cv.notify_all();
+    }
+
     /// Assign and record the next session-wide frame before exposing it to the receiver.
     pub fn sent(&self, bytes: usize) -> u32 {
         let mut state = self.state.lock().unwrap();
@@ -989,6 +1001,20 @@ mod tests {
             f2.on_sent(seq, 1);
         }
         assert!(!f2.can_send(1));
+    }
+
+    #[test]
+    fn lan_window_uses_the_high_bitrate_and_caps_inflight_bytes() {
+        let mut flow = FlowState::default();
+        flow.set_target(airhand_proto::session::LAN_MAX_BITRATE_KBPS, false);
+        assert_eq!(flow.window_bytes(), MAX_INFLIGHT_BYTES);
+        flow.set_max_inflight_bytes(LAN_MAX_INFLIGHT_BYTES);
+        assert_eq!(flow.window_bytes(), 9_375_000);
+        flow.min_rtt.push(250.0, Instant::now());
+        assert_eq!(flow.window_bytes(), LAN_MAX_INFLIGHT_BYTES);
+        flow.on_sent(1, 8 * 1024 * 1024);
+        assert!(flow.can_send(8 * 1024 * 1024));
+        assert!(!flow.can_send(8 * 1024 * 1024 + 1));
     }
 
     #[test]

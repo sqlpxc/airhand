@@ -10,10 +10,13 @@
 use std::sync::Arc;
 
 use airhand_link::host::{
-    Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
+    Acks, Admitted, Encoded, HostEvents, Outbox, Platform, Request, SendError, Senders, Start,
+    serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::session::{
+    HostHello, HostMsg, InputEvent, LAN_MAX_BITRATE_KBPS, MAX_BITRATE_KBPS, Notice,
+};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -23,29 +26,31 @@ use tracing::warn;
 use super::{Shared, audio, video};
 use airhand_link::host::Incoming;
 
-pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
+pub async fn run(inc: Incoming, shared: Arc<Shared>) {
     let id = inc.session_id;
     let ip = inc.peer.ip;
+    let lan = inc.lan;
     let sh = shared.clone();
-    serve(
+    let _ = serve(
         inc,
         &*shared,
         video::QUEUE,
         audio::QUEUE,
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
-            let mut phone = Phone::new(sh, id, senders);
+            let mut phone = Phone::new(sh, id, lan, senders);
             phone.publish = Some((ip, admitted.clone()));
             phone
         },
     )
-    .await
+    .await;
 }
 
 /// 手机上的一个会话
 pub(crate) struct Phone {
     shared: Arc<Shared>,
     id: u64,
+    lan: bool,
     out: Outbox,
     video: mpsc::Sender<Bytes>,
     audio: mpsc::Sender<Bytes>,
@@ -56,7 +61,7 @@ pub(crate) struct Phone {
 }
 
 impl Phone {
-    pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, id: u64, lan: bool, senders: Senders) -> Self {
         // 剪贴板里的文件（控制端也支持时）：手机分享给 Airhand 的文件公告给这个会话的控制端（见 crate::files）
         if let Some(f) = &senders.files {
             shared.files.lock().unwrap().insert(id, f.clone());
@@ -64,6 +69,7 @@ impl Phone {
         Self {
             shared,
             id,
+            lan,
             out: senders.out,
             // 手机只有一块屏幕：只有第 0 路画面
             video: senders
@@ -84,6 +90,9 @@ impl Drop for Phone {
         self.shared.files.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
+        if self.lan && self.publish.is_none() {
+            self.shared.ended(self.id);
+        }
         self.shared
             .event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
     }
@@ -97,6 +106,10 @@ struct VideoAcks {
 
 /// 手机只有一块屏幕，只发第 0 路画面：别的路的不管
 impl Acks for VideoAcks {
+    fn set_max_inflight_bytes(&self, max: usize) {
+        self.shared.video.set_max_inflight_bytes(self.id, max);
+    }
+
     fn ack(&self, stream: u8, seq: u32, arrived: u64) {
         if stream == 0 {
             self.shared.video.ack(self.id, seq, Some(arrived));
@@ -134,7 +147,7 @@ impl Platform for Phone {
     /// 控制端确认了握手：这时才在列表里显示它（Kotlin 随之提醒本机用户）。会话这时已经开始了（看得到画面）
     fn confirmed(&mut self) {
         if let Some((ip, admitted)) = self.publish.take() {
-            self.shared.admitted(self.id, ip, &admitted);
+            self.shared.admitted(self.id, self.lan, ip, &admitted);
         }
     }
 
@@ -175,8 +188,17 @@ impl Platform for Phone {
                 })))?;
             }
         }
-        sh.video
-            .subscribe(self.id, self.video.clone(), start.settings);
+        let max_bitrate_kbps = if self.lan {
+            LAN_MAX_BITRATE_KBPS
+        } else {
+            MAX_BITRATE_KBPS
+        };
+        sh.video.subscribe_with_max(
+            self.id,
+            self.video.clone(),
+            start.settings,
+            max_bitrate_kbps,
+        );
         if start.audio {
             sh.audio
                 .subscribe(self.id, self.audio.clone(), self.out.clone());
@@ -277,6 +299,7 @@ mod tests {
             let mut phone = Phone::new(
                 sh.clone(),
                 7,
+                false,
                 Senders {
                     out,
                     video: vec![video_tx],
@@ -344,6 +367,7 @@ mod tests {
         let mut phone = Phone::new(
             host.shared.clone(),
             9,
+            false,
             Senders {
                 out,
                 video: vec![video_tx],

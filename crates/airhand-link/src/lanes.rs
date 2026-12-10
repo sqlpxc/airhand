@@ -196,6 +196,7 @@ async fn header(mut recv: RecvStream) -> Option<(SessionHeader, RecvStream)> {
 /// 一条中转连接上的会话：按会话 ID 把对方的流、数据报交给会话（见模块说明）
 pub struct Router {
     state: Mutex<RouterState>,
+    via: Via,
 }
 
 #[derive(Default)]
@@ -224,8 +225,14 @@ impl Drop for Registration {
 impl Router {
     /// 开始分发 `conn` 上对方的流和数据报。返回的任务丢掉时停止
     pub fn start(conn: &Connection) -> (Arc<Self>, OwnedTask<()>) {
+        Self::start_with_via(conn, Via::Relay)
+    }
+
+    /// 开始分发这条连接上的流和数据报，并标记它们的来源。
+    pub fn start_with_via(conn: &Connection, via: Via) -> (Arc<Self>, OwnedTask<()>) {
         let router = Arc::new(Self {
             state: Mutex::default(),
+            via,
         });
         let task = OwnedTask(tokio::spawn(router.clone().run(conn.clone())));
         (router, task)
@@ -239,7 +246,7 @@ impl Router {
         let early = std::mem::take(&mut st.early);
         for (at, h, recv) in early {
             if h.session_id == session_id {
-                inbox.feed.stream(h.lane, recv, Via::Relay);
+                inbox.feed.stream(h.lane, recv, self.via);
             } else {
                 st.early.push_back((at, h, recv));
             }
@@ -255,7 +262,7 @@ impl Router {
     fn stream(&self, h: SessionHeader, recv: RecvStream) {
         let mut st = self.state.lock().unwrap();
         if let Some(feed) = st.sessions.get(&h.session_id) {
-            return feed.stream(h.lane, recv, Via::Relay);
+            return feed.stream(h.lane, recv, self.via);
         }
         let now = Instant::now();
         while st
@@ -277,7 +284,7 @@ impl Router {
         };
         // try_send 不等待；在同一把锁内分发，无需逐包克隆整个 Feed。
         if let Some(feed) = self.state.lock().unwrap().sessions.get(&session_id) {
-            feed.datagram(d, Via::Relay);
+            feed.datagram(d, self.via);
         }
     }
 

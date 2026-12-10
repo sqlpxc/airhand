@@ -33,6 +33,7 @@ pub mod datagram;
 pub mod files;
 pub mod framing;
 pub mod handshake;
+pub mod lan;
 pub mod media;
 pub mod session;
 pub mod signal;
@@ -53,6 +54,13 @@ pub const SESSION_VERSION: u16 = 1;
 pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
+/// 局域网引导协议的 ALPN、消息版本和默认 UDP 端口。
+pub const LAN_ALPN: &[u8] = b"airhand-lan/1";
+pub const LAN_VERSION: u16 = 1;
+pub const DEFAULT_LAN_PORT: u16 = 4434;
+pub const DEFAULT_LAN_DISCOVERY_PORT: u16 = 4435;
+/// 局域网配对的 SPAKE2 域，与服务器分配的六位控制码分开。
+pub const LAN_PAIRING_CODE: u32 = 0;
 
 /// 控制码范围：6 位数字，首位不为 0。
 pub const CODE_MIN: u32 = 100_000;

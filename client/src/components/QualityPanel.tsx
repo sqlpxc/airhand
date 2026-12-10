@@ -3,7 +3,8 @@ import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
-import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { CODEC_LABEL, availablePresets, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { bitrateToSlider, clampBitrate, maxBitrateKbps, sliderToBitrate } from "../lib/quality";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
 import { IconInfo } from "./Icons";
@@ -19,14 +20,6 @@ const RES: { v: number; label?: string }[] = [
   { v: 0 },
 ];
 
-// 码率滑块使用对数刻度：0.5 ~ 100 Mbps（与协议里 QualitySettings 的上限 100_000 kbps 一致）
-const MIN_KBPS = 500;
-const MAX_KBPS = 100000;
-const toSlider = (kbps: number) => (Math.log(kbps / MIN_KBPS) / Math.log(MAX_KBPS / MIN_KBPS)) * 100;
-const fromSlider = (v: number) => {
-  const k = MIN_KBPS * Math.pow(MAX_KBPS / MIN_KBPS, v / 100);
-  return k >= 10000 ? Math.round(k / 1000) * 1000 : Math.round(k / 100) * 100;
-};
 export const fmtKbps = (k: number) =>
   k >= 1000 ? `${(k / 1000).toFixed(k >= 10000 ? 0 : 1)} Mbps` : `${Math.round(k)} kbps`;
 
@@ -57,7 +50,9 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const timer = useRef<number | undefined>(undefined);
   const adaptiveId = useId();
   const cur = s.settings;
-  const preset = matchPreset(cur);
+  const maxKbps = maxBitrateKbps(s.lan);
+  const kbps = clampBitrate(draftKbps, maxKbps);
+  const preset = matchPreset(cur, s.lan);
 
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
 
@@ -79,12 +74,15 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
       <div className="qp-body">
         <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
-          {PRESETS.map((p) => (
+          {availablePresets(s.lan).map((p) => (
             <button
               key={p.id}
               className={preset === p.id ? "active" : ""}
               title={presetDesc(p.id)}
-              onClick={() => s.updateSettings(presetSettings(p.id, cur.codec))}
+              onClick={() => {
+                clearTimeout(timer.current);
+                s.updateSettings(presetSettings(p.id, cur.codec, s.lan));
+              }}
             >
               {presetName(p.id)}
             </button>
@@ -113,23 +111,24 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
             ))}
           </div>
 
-          <Label text={t("quality.bitrate")} hint={`0.5 ~ 100 Mbps · ${t("quality.idleHint")}`} />
+          <Label text={t("quality.bitrate")} hint={`0.5 ~ ${maxKbps / 1000} Mbps · ${t("quality.idleHint")}`} />
           <div className="qp-bitrate">
             <input
               type="range"
               min={0}
               max={100}
               step={0.5}
-              value={toSlider(draftKbps)}
+              value={bitrateToSlider(kbps, maxKbps)}
               aria-label={t("quality.bitrate")}
+              aria-valuetext={fmtKbps(kbps)}
               onChange={(e) => {
-                const k = fromSlider(Number(e.target.value));
+                const k = sliderToBitrate(Number(e.target.value), maxKbps);
                 setDraftKbps(k);
                 clearTimeout(timer.current);
                 timer.current = window.setTimeout(() => apply({ bitrateKbps: k }), 250);
               }}
             />
-            <span className="qp-value">{fmtKbps(draftKbps)}</span>
+            <span className="qp-value">{fmtKbps(kbps)}</span>
           </div>
 
           <Label text={t("quality.adaptive")} hint={t("quality.adaptiveHint")} htmlFor={adaptiveId} />

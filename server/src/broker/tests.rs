@@ -67,6 +67,7 @@ fn incoming(
         kick,
         direct: None,
         file_limit: host.file_limit,
+        lan: false,
     };
     (inc, kick_tx)
 }

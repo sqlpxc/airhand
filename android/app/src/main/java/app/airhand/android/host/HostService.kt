@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -25,6 +26,10 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.acquireDiscoveryLock
+import app.airhand.android.core.optStringOrNull
+import app.airhand.android.core.parseLanAddr
+import app.airhand.android.core.releaseDiscoveryLock
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
@@ -70,7 +75,8 @@ class HostService : Service() {
     }
 
     private fun start(intent: Intent) {
-        startForegroundCompat(notification(null, 0))
+        val settings = app.settings.value
+        startForegroundCompat(notification(HostStatus(lanMode = settings.lanMode, lanPort = settings.lanPort)))
         if (projection != null) return
         val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
         @Suppress("DEPRECATION")
@@ -104,12 +110,21 @@ class HostService : Service() {
         Log.i(TAG, "screen sharing started")
     }
 
+    private var discoveryLock: WifiManager.MulticastLock? = null
+
     private fun startNative() {
         val s = app.settings.value
-        val saved = app.hostCodes.load()
+        val saved = if (s.lanMode) null else app.hostCodes.load()
+        HostState.update {
+            it.copy(lanMode = s.lanMode, lanPort = s.lanPort, code = saved?.code?.toString())
+        }
+        updateNotification()
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
+            .put("lanMode", s.lanMode)
+            .put("lanPort", s.lanPort)
+            .put("lanDiscovery", true)
             .put("trust", s.trustJson())
             .put("name", app.settings.deviceName())
             .put("os", ControllerClient.osName())
@@ -128,11 +143,15 @@ class HostService : Service() {
             Native.hostStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "can't start the host: ${e.message}")
-            HostState.update { it.copy(server = ServerState.Disconnected(Problem("failed", e.message))) }
+            HostState.update {
+                if (s.lanMode) it.copy(lanError = e.message)
+                else it.copy(server = ServerState.Disconnected(Problem("failed", e.message)))
+            }
+            updateNotification()
             return
         }
         handle = h
-        saved?.let { c -> HostState.update { it.copy(code = c.code.toString()) } }
+        discoveryLock = acquireDiscoveryLock(this, "airhand:host-discovery")
         thread(name = "airhand-host-events", isDaemon = true) { pump(h) }
     }
 
@@ -143,7 +162,14 @@ class HostService : Service() {
         audio?.release()
         audio = null
         releaseWakeLock()
-        HostState.update { it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting) }
+        discoveryLock?.releaseDiscoveryLock()
+        discoveryLock = null
+        HostState.update {
+            it.copy(
+                viewers = emptyList(), streaming = false, server = ServerState.Connecting,
+                lanListening = false, lanAddrs = emptyList(), lanError = null,
+            )
+        }
     }
 
     /** 服务器设置变了：用新设置重新连接（屏幕录制授权保留） */
@@ -166,6 +192,20 @@ class HostService : Service() {
 
     private fun onEvent(e: JSONObject) {
         when (e.optString("type")) {
+            "lan" -> {
+                val addresses = e.optJSONArray("addrs")
+                val addrs = List(addresses?.length() ?: 0) { addresses?.optString(it).orEmpty() }
+                    .mapNotNull { parseLanAddr(it) }.distinct()
+                HostState.update {
+                    it.copy(
+                        lanListening = e.optBoolean("listening"),
+                        lanPort = e.optInt("port", it.lanPort),
+                        lanAddrs = addrs,
+                        lanError = e.optStringOrNull("error"),
+                    )
+                }
+                updateNotification()
+            }
             "server" -> {
                 val s = ServerState.parse(e.getJSONObject("state"))
                 HostState.update { it.copy(server = s) }
@@ -330,10 +370,11 @@ class HostService : Service() {
         val st = HostState.value
         if (!st.running) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIFICATION_ID, notification(st.code, st.viewers.size))
+        nm.notify(NOTIFICATION_ID, notification(st))
     }
 
-    private fun notification(code: String?, viewers: Int): Notification {
+    private fun notification(st: HostStatus): Notification {
+        val viewers = st.viewers.size
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -356,7 +397,15 @@ class HostService : Service() {
             viewers > 0 -> resources.getQuantityString(R.plurals.notification_viewers, viewers, viewers)
             else -> getString(R.string.notification_sharing)
         }
-        val text = code?.let { getString(R.string.notification_code, Code.format(it)) } ?: getString(R.string.notification_connecting)
+        val text = if (st.lanMode) {
+            when {
+                st.lanError != null -> getString(R.string.lan_listen_error, st.lanError)
+                st.lanAddrs.isNotEmpty() -> st.lanAddrs.first()
+                st.lanListening -> getString(R.string.lan_listening_port, st.lanPort)
+                else -> getString(R.string.lan_starting)
+            }
+        } else st.code?.let { getString(R.string.notification_code, Code.format(it)) }
+            ?: getString(R.string.notification_connecting)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL) else
             @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setSmallIcon(R.drawable.ic_stat_airhand)

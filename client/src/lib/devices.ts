@@ -1,12 +1,18 @@
 // "我的设备"的列表操作（纯函数）。保存在 config.toml 的 [[device]] 里（见 Rust 端 devices.rs），
 // 每次变化都把整个列表交给 api.saveDevices（见 actions.ts）。
 import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api";
+import { isLanTarget, normalizeTarget } from "./lan.ts";
 
 /** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
 export const MAX_DEVICES = 50;
 
 /** 控制码显示成 "123 456" */
-export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
+export const fmtCode = (code: string) => (/^[1-9]\d{5}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
+
+export function findDevice(list: SavedDevice[], target: string): SavedDevice | undefined {
+  const key = normalizeTarget(target);
+  return key === null ? undefined : list.find((d) => normalizeTarget(d.code) === key);
+}
 
 /** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
 export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() || fmtCode(d.code);
@@ -29,13 +35,14 @@ export function remember(
   },
   now: number,
 ): SavedDevice[] {
-  const old = list.find((d) => d.code === seen.code);
+  const code = normalizeTarget(seen.code) ?? seen.code;
+  const old = findDevice(list, code);
   const d: SavedDevice = {
-    code: seen.code,
+    code,
     alias: old?.alias ?? null,
     name: seen.name.trim() || old?.name || "",
     os: seen.os.trim() || old?.os || "",
-    resume: seen.resume ?? old?.resume ?? null,
+    resume: isLanTarget(code) ? null : seen.resume ?? old?.resume ?? null,
     lastUsed: now,
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
@@ -43,7 +50,7 @@ export function remember(
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
   };
-  return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
+  return sortDevices([d, ...list.filter((x) => (normalizeTarget(x.code) ?? x.code) !== code)]).slice(0, MAX_DEVICES);
 }
 
 /** 更新设备名或会话偏好（列表里没有就什么也不变） */
@@ -70,7 +77,7 @@ export const forgetDevice = (list: SavedDevice[], code: string) => list.filter((
 export const restoreDevice = (list: SavedDevice[], d: SavedDevice) =>
   sortDevices([d, ...list.filter((x) => x.code !== d.code)]).slice(0, MAX_DEVICES);
 
-/** 搜索：名字（不分大小写）或控制码（可以带空格） */
+/** 搜索：名字、局域网地址或控制码（控制码可以带空格）。 */
 export function matchDevice(d: SavedDevice, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -78,6 +85,7 @@ export function matchDevice(d: SavedDevice, query: string): boolean {
   return (
     deviceTitle(d).toLowerCase().includes(q) ||
     d.name.toLowerCase().includes(q) ||
+    (isLanTarget(d.code) && d.code.toLowerCase().includes(q)) ||
     (/^\d+$/.test(digits) && d.code.includes(digits))
   );
 }

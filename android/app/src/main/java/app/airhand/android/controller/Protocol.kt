@@ -123,6 +123,20 @@ object Commands {
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
         .apply { if (terminal) put("terminal", true) }
 
+    fun connectLan(
+        addr: String,
+        resume: String?,
+        settings: Quality,
+        hostKey: String? = null,
+        pairing: String? = null,
+        audio: Boolean = false,
+        privacy: Boolean = false,
+        terminal: Boolean = false,
+    ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connectLan").put("addr", addr)
+        .apply { if (terminal) put("terminal", true) }
+
+    fun discoverLan(): JSONObject = JSONObject().put("cmd", "discoverLan")
+
     /** 连接选项（`ConnectOptions`） */
     fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
         JSONObject()
@@ -170,6 +184,9 @@ object Resume {
         for (i in 0 until 16) a.put(hex.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: return JSONObject.NULL)
         return a
     }
+
+    fun updated(current: String?, a: JSONArray?): String? =
+        fromJson(a)?.takeUnless { it == "00".repeat(16) } ?: current
 
     fun fromJson(a: JSONArray?): String? {
         if (a == null || a.length() != 16) return null

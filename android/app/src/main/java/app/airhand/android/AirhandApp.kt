@@ -20,6 +20,7 @@ import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
 import app.airhand.android.data.PairingStore
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
@@ -88,11 +89,11 @@ class AirhandApp : Application() {
      * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
-    fun startSession(code: String, viewOnly: Boolean, pairing: String? = null): RemoteSession {
+    fun startSession(code: String, viewOnly: Boolean, pairing: String? = null, known: SavedDevice? = null): RemoteSession {
         android.util.Log.i("airhand", "connecting to $code${if (viewOnly) " (view only)" else ""}")
         _session.value?.close()
-        val saved = devices.get(code)
-        val s = RemoteSession(this, code, saved?.resume, viewOnly, saved?.hostKey, pairing)
+        val saved = devices.get(code) ?: known
+        val s = RemoteSession(this, code, saved, viewOnly, pairing)
         _session.value = s
         s.start()
         return s
@@ -107,10 +108,10 @@ class AirhandApp : Application() {
      * 在一台电脑上开远程终端（不传画面）。之前的终端会话先关掉（界面上先问过用户）。
      * 主线程上调用（显示终端的页面要在主线程上建）
      */
-    fun startTerminal(code: String, pairing: String? = null): TerminalSession {
+    fun startTerminal(code: String, pairing: String? = null, known: SavedDevice? = null): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
         _terminal.value?.close()
-        val s = TerminalSession(this, code, pairing)
+        val s = TerminalSession(this, code, pairing, devices.get(code) ?: known)
         _terminal.value = s
         s.start()
         return s
@@ -135,7 +136,9 @@ class AirhandApp : Application() {
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
-        if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
+        if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName ||
+            old.lanMode != now.lanMode || old.lanPort != now.lanPort || trustReset
+        ) {
             endSession()
             endTerminal()
             controller.restart()

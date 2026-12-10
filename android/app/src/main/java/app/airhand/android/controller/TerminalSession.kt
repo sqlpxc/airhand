@@ -12,7 +12,9 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.isLanTarget
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings
 import app.airhand.android.ui.terminal.TerminalWebView
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,7 @@ class TerminalSession(
     val code: String,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
+    private val saved: SavedDevice? = null,
 ) : TerminalWebView.Listener {
     /** 终端现在怎么样（会话连着的时候）：正在开 / 接回、开着、里面的程序退出了、开不了 */
     enum class TermState { OPENING, OPEN, EXITED, FAILED }
@@ -66,7 +69,8 @@ class TerminalSession(
     private val _phase = MutableStateFlow<RemoteSession.Phase>(RemoteSession.Phase.Connecting)
     val phase: StateFlow<RemoteSession.Phase> = _phase.asStateFlow()
 
-    private val saved = app.devices.get(code)
+    private val isDirectLan = isLanTarget(code)
+    val lan = MutableStateFlow(isDirectLan)
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
 
@@ -98,7 +102,7 @@ class TerminalSession(
     private val web: TerminalWebView get() = _web.value
 
     @Volatile
-    private var resume: String? = saved?.resume
+    private var resume: String? = saved?.takeIf { it.code == code }?.resume
 
     @Volatile
     private var hostKey: String? = saved?.hostKey
@@ -166,17 +170,22 @@ class TerminalSession(
     private fun run() {
         client.acquire()
         try {
-            var attempts = 0
+            val firstDeadline = SystemClock.elapsedRealtime() + FIRST_SERVER_WAIT_MS
+            val lanOnly = app.settings.value.lanMode
             while (!closed) {
-                val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
+                val h = client.awaitHandle { closed }
                 if (closed) break
-                if (serverProblem != null) {
-                    _phase.value = RemoteSession.Phase.Failed(serverProblem)
+                if (h == 0L) {
+                    val problem = client.permanentServerProblem() ?: Problem("notConnected")
+                    _phase.value = if (connectedOnce) RemoteSession.Phase.Ended(problem) else RemoteSession.Phase.Failed(problem)
                     break
                 }
-                val h = client.handle()
                 // 终端会话用不上画质和声音（对方不采集画面）
-                val cmd = Commands.connect(code, resume, SETTINGS, hostKey, pairing, terminal = true)
+                val cmd = if (isDirectLan) {
+                    Commands.connectLan(code, resume, SETTINGS, hostKey, pairing, terminal = true)
+                } else {
+                    Commands.connect(code, resume, SETTINGS, hostKey, pairing, terminal = true)
+                }
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -185,7 +194,6 @@ class TerminalSession(
                 }
                 val ok = r.optJSONObject("ok")
                 if (ok != null) {
-                    attempts = 0
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
@@ -205,7 +213,6 @@ class TerminalSession(
                     continue
                 }
                 val p = Problem.parse(r.optJSONObject("err"))
-                attempts++
                 when (p.kind) {
                     // 和远程画面一样：带着凭证而对方不在线时等它上线
                     "hostOffline" -> {
@@ -221,14 +228,23 @@ class TerminalSession(
                         break
                     }
                     "notConnected", "serverTimeout", "serverLost" -> {
-                        if (!connectedOnce && attempts >= 3) {
-                            _phase.value = RemoteSession.Phase.Failed(p)
+                        val relayAllowed = !lanOnly && !isDirectLan
+                        val permanent = if (relayAllowed) client.permanentServerProblem() else null
+                        val left = firstDeadline - SystemClock.elapsedRealtime()
+                        if (permanent != null || (!connectedOnce && (!relayAllowed || left <= 0L))) {
+                            val reason = permanent ?: p
+                            _phase.value = if (connectedOnce) RemoteSession.Phase.Ended(reason) else RemoteSession.Phase.Failed(reason)
                             break
                         }
                         if (connectedOnce) _phase.value = RemoteSession.Phase.Reconnecting(p)
-                        sleep(RETRY_MS * 2)
+                        sleep(if (connectedOnce) RETRY_MS else minOf(RETRY_MS, left))
                     }
                     else -> {
+                        if (connectedOnce && isDirectLan && p.kind == "failed") {
+                            _phase.value = RemoteSession.Phase.Reconnecting(p)
+                            sleep(RETRY_MS)
+                            continue
+                        }
                         _phase.value = if (connectedOnce) RemoteSession.Phase.Ended(p) else RemoteSession.Phase.Failed(p)
                         break
                     }
@@ -243,28 +259,12 @@ class TerminalSession(
         }
     }
 
-    /** 等到连上服务器。返回 null 表示连上了；第一次连接时等不到就返回原因（和 [RemoteSession] 一样） */
-    private fun waitServer(limitMs: Long): Problem? {
-        val start = SystemClock.elapsedRealtime()
-        while (!closed) {
-            when (val s = client.server.value) {
-                is ServerState.Connected -> if (client.handle() != 0L) return null
-                is ServerState.Disconnected -> {
-                    if (!connectedOnce && s.reason.kind in listOf("incompatible", "certMismatch", "failed")) return s.reason
-                    if (SystemClock.elapsedRealtime() - start > limitMs) return s.reason
-                }
-                else -> if (SystemClock.elapsedRealtime() - start > limitMs) return Problem("serverTimeout")
-            }
-            Thread.sleep(100)
-        }
-        return null
-    }
-
     /** 连上了（第一次和每次重连）：记进"我的设备"，开终端（断线前开着的就接回来） */
     private fun onConnected(h: Long, ok: JSONObject) {
         handle = h
         sid = ok.getInt("sid")
-        resume = Resume.fromJson(ok.optJSONArray("resume")) ?: resume
+        lan.value = ok.optBoolean("lan", isDirectLan)
+        resume = Resume.updated(resume, ok.optJSONArray("resume"))
         ok.optString("hostKey").takeIf { it.isNotBlank() }?.let { hostKey = it }
         safety.value = ok.optString("safety").takeIf { it.isNotBlank() }
         pairing = null
@@ -273,7 +273,7 @@ class TerminalSession(
         if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
         if (os.isNotBlank()) hostOs.value = os
         // 和桌面一样：画质这些远程画面的偏好不动，只记下这台电脑和重连凭证
-        app.devices.connected(code, name, os, resume ?: "", hostKey)
+        app.devices.connected(code, name, os, resume ?: "", hostKey, saved)
         connectedOnce = true
         _phase.value = RemoteSession.Phase.Live
         ui { openTerminal() }

@@ -84,7 +84,7 @@ fn route_ip(to: SocketAddr) -> Option<IpAddr> {
 }
 
 /// 可用的单播地址。IPv6 链路本地地址需要接收端自己的网卡作用域，不能直接交换。
-fn usable_ip(ip: IpAddr) -> bool {
+pub(crate) fn usable_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast()),
         IpAddr::V6(ip) => !(ip.is_unspecified() || ip.is_multicast() || ip.is_unicast_link_local()),

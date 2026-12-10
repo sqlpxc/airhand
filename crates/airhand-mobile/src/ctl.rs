@@ -4,7 +4,7 @@
 //!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`（和网页控制台一样）；
 //! * 会话数据：每个会话一个队列，[`Ctl::poll_session`] 取。画面 / 光标 / 声音是媒体包
 //!   （`airhand_proto::media`，第一个字节是类型 1 / 2 / 3），会话事件是 JSON（第一个字节是 `{`）；
-//! * 命令：JSON（[`Cmd`]：`connect` 加上和桌面版、网页版一样的 [`Command`]），[`Ctl::call`] 执行。
+//! * 命令：JSON（[`Cmd`]：`connect`、`connectLan`、`discoverLan` 和各端共用的 [`Command`]），[`Ctl::call`] 执行。
 //!   画面的确认走单独的 [`Ctl::ack`]（每帧一次，不经过 JSON）。
 //!
 //! 和网页控制台一样用 [`Frontend::Browser`]：画面在 Kotlin 那边确认；默认送进解码器后确认，
@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
+use airhand_link::lan::{LanDiscovery, host_key_hash};
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
@@ -26,7 +27,7 @@ use crate::queue::Queue;
 use crate::rt::rt;
 use crate::session_queue::SessionQueue;
 
-/// 连接服务器用的配置（Kotlin 传来的 JSON）
+/// 移动端的连接配置（Kotlin / Swift 传来的 JSON）
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkSettings {
@@ -45,6 +46,10 @@ pub struct LinkSettings {
     /// 没有时生成一个，用 [`IDENTITY_EVENT`] 交给 Kotlin 保存。做被控端和做控制端用的是同一个
     #[serde(default)]
     pub identity: Option<String>,
+    #[serde(default)]
+    pub lan_mode: bool,
+    #[serde(default)]
+    pub lan_discovery: bool,
 }
 
 /// 本机还没有身份、刚生成了一个：`{"type":"identity","key":"64 位十六进制的私钥"}`，
@@ -124,8 +129,17 @@ pub enum Cmd {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    ConnectLan {
+        addr: String,
+        #[serde(flatten)]
+        opts: ConnectOptions,
+    },
+    DiscoverLan,
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
-    RemoteFiles { sid: u32, clip: u32 },
+    RemoteFiles {
+        sid: u32,
+        clip: u32,
+    },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给被控端，它粘贴时才来取（见 crate::files）
     OfferFiles {
         sid: u32,
@@ -144,19 +158,33 @@ pub struct Ctl {
 
 impl Ctl {
     pub fn start(cfg: &LinkSettings) -> Result<Arc<Ctl>> {
+        Self::start_with_discovery(cfg, LanDiscovery::default())
+    }
+
+    fn start_with_discovery(cfg: &LinkSettings, mut discovery: LanDiscovery) -> Result<Arc<Ctl>> {
         let events = Arc::new(Queue::new(256));
-        let link = Arc::new(cfg.link(events.clone())?);
-        let ev = events.clone();
-        let report: Report = Arc::new(move |s: ServerState| {
-            ev.push(json!({ "type": "server", "state": s }).to_string());
-        });
-        let ev = events.clone();
-        let host_online: HostOnline = Arc::new(move |code: u32| {
-            ev.push(json!({ "type": "hostOnline", "code": code }).to_string());
-        });
+        let link = (!cfg.lan_mode)
+            .then(|| cfg.link(events.clone()))
+            .transpose()?;
         let identity = cfg.identity(&events);
-        let svc =
-            ControllerService::start(link, rt().handle().clone(), report, host_online, identity);
+        discovery.self_host_key_hash = Some(host_key_hash(identity.public()));
+        let handle = rt().handle().clone();
+        let mut svc = if let Some(link) = link {
+            let ev = events.clone();
+            let report: Report = Arc::new(move |s: ServerState| {
+                ev.push(json!({ "type": "server", "state": s }).to_string());
+            });
+            let ev = events.clone();
+            let host_online: HostOnline = Arc::new(move |code: u32| {
+                ev.push(json!({ "type": "hostOnline", "code": code }).to_string());
+            });
+            ControllerService::start(Arc::new(link), handle, report, host_online, identity)
+        } else {
+            ControllerService::start_lan(&cfg.name, &cfg.os, handle, identity)
+        };
+        if cfg.lan_discovery {
+            svc.set_lan_discovery(Some(discovery));
+        }
         Ok(Arc::new(Ctl {
             svc,
             events,
@@ -196,7 +224,14 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
-            Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::Connect { code, opts } => return self.connect(&code, opts, false),
+            Cmd::ConnectLan { addr, opts } => return self.connect(&addr, opts, true),
+            Cmd::DiscoverLan => {
+                return match rt().block_on(self.svc.discover_lan()) {
+                    Ok(peers) => json!({ "ok": { "peers": peers } }).to_string(),
+                    Err(p) => err(p),
+                };
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -226,12 +261,19 @@ impl Ctl {
         }
     }
 
-    fn connect(&self, code: &str, opts: ConnectOptions) -> String {
+    fn connect(&self, target: &str, opts: ConnectOptions, lan: bool) -> String {
         let queue = Arc::new(SessionQueue::default());
-        let result = rt().block_on(
-            self.svc
-                .connect(code, opts, queue.clone(), Frontend::Browser),
-        );
+        let result = rt().block_on(async {
+            if lan {
+                self.svc
+                    .connect_lan(target, opts, queue.clone(), Frontend::Browser)
+                    .await
+            } else {
+                self.svc
+                    .connect(target, opts, queue.clone(), Frontend::Browser)
+                    .await
+            }
+        });
         match result {
             Ok(info) => {
                 self.sessions.lock().unwrap().insert(info.sid, queue);
@@ -258,6 +300,12 @@ fn err(p: Problem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::{Host, HostConfig};
+    use airhand_link::controller::SessionInfo;
+    use airhand_link::lan::{DiscoveryResponder, Listener};
+    use airhand_proto::session::{LAN_MAX_BITRATE_KBPS, QualitySettings};
+    use serde_json::Value;
+    use std::time::Instant;
 
     #[test]
     fn commands_parse() {
@@ -286,6 +334,21 @@ mod tests {
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+
+        let mut direct = fixture["connectOptions"].clone();
+        direct["cmd"] = json!("connectLan");
+        direct["addr"] = json!("127.0.0.1:1234");
+        let Cmd::ConnectLan {
+            addr,
+            opts: direct_opts,
+        } = serde_json::from_value(direct).unwrap()
+        else {
+            panic!("not a connectLan");
+        };
+        assert_eq!(addr, "127.0.0.1:1234");
+        assert_eq!(direct_opts, opts);
+        let discover: Cmd = serde_json::from_value(json!({ "cmd": "discoverLan" })).unwrap();
+        assert!(matches!(discover, Cmd::DiscoverLan));
     }
 
     #[test]
@@ -297,6 +360,8 @@ mod tests {
             name: String::new(),
             os: String::new(),
             identity: None,
+            lan_mode: false,
+            lan_discovery: false,
         };
         assert!(cfg.link(Arc::new(Queue::new(4))).is_err());
     }
@@ -328,6 +393,7 @@ mod tests {
         let old: LinkSettings =
             serde_json::from_str(r#"{"server":"relay:4433","fingerprint":""}"#).unwrap();
         assert!(old.trust.is_none());
+        assert!(!old.lan_mode && !old.lan_discovery);
     }
 
     #[test]
@@ -339,6 +405,8 @@ mod tests {
             name: "test".into(),
             os: "test".into(),
             identity: Some("11".repeat(32)),
+            lan_mode: false,
+            lan_discovery: false,
         })
         .unwrap();
         let r: serde_json::Value = serde_json::from_str(&ctl.call(
@@ -357,5 +425,161 @@ mod tests {
             e,
             json!({ "type": "server", "state": { "state": "connecting" } })
         );
+    }
+
+    fn wait_host_event(host: &Host, matches: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = host
+                .poll_event(deadline.saturating_duration_since(Instant::now()))
+                .expect("timed out waiting for a host event");
+            let value = serde_json::from_str(&event).unwrap();
+            if matches(&value) {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "last host event: {value}");
+        }
+    }
+
+    fn host_config(server: &str, fingerprint: &str, lan_mode: bool, discovery: bool) -> HostConfig {
+        serde_json::from_value(json!({
+            "server": server, "fingerprint": fingerprint, "lanMode": lan_mode,
+            "lanDiscovery": discovery, "name": "Phone", "os": "Mobile",
+            "version": "test", "displays": [], "codecs": ["h264"], "input": false,
+            "pairing": {"code": "482913", "locked": false, "paired": []},
+        }))
+        .unwrap()
+    }
+
+    fn call(ctl: &Ctl, cmd: Value) -> Value {
+        serde_json::from_str(&ctl.call(&cmd.to_string())).unwrap()
+    }
+
+    fn connected(ctl: &Ctl, cmd: Value) -> SessionInfo {
+        let response = call(ctl, cmd);
+        let info: SessionInfo = serde_json::from_value(response["ok"].clone())
+            .unwrap_or_else(|error| panic!("{response}: {error}"));
+        assert!(info.lan);
+        assert!(ctl.has_session(info.sid));
+        info
+    }
+
+    #[test]
+    fn pure_lan_pairs_and_applies_500_mbps() {
+        let occupied = {
+            let _runtime = rt().enter();
+            Listener::bind(0).unwrap()
+        };
+        let port = occupied.local_addr().unwrap().port();
+        let host = Host::start_with_lan(host_config("", "invalid", true, true), port, || {
+            Err(std::io::ErrorKind::AddrInUse.into())
+        })
+        .unwrap();
+        let cfg = serde_json::from_value(json!({
+            "server": "", "fingerprint": "invalid", "lanMode": true, "identity": "11".repeat(32),
+        }))
+        .unwrap();
+        let ctl = Ctl::start(&cfg).unwrap();
+        let failed = wait_host_event(&host, |v| v["type"] == "lan");
+        assert_eq!(failed["listening"], false);
+        assert_eq!(failed["port"], port);
+        assert_eq!(failed["addrs"], json!([]));
+        assert!(failed["error"].is_string());
+        drop(occupied);
+        let lan = wait_host_event(&host, |v| v["type"] == "lan");
+        assert_eq!(lan["listening"], true);
+        assert_eq!(lan["port"], port);
+        assert!(lan["error"].is_null());
+        assert!(lan["addrs"].is_array());
+        let settings = QualitySettings {
+            bitrate_kbps: LAN_MAX_BITRATE_KBPS,
+            adaptive: false,
+            ..QualitySettings::default()
+        };
+        connected(
+            &ctl,
+            json!({
+                "cmd": "connectLan", "addr": format!("127.0.0.1:{port}"), "pairing": "482913",
+                "settings": settings,
+            }),
+        );
+        let active = wait_host_event(&host, |v| {
+            v["type"] == "controllers" && v["list"][0]["justPaired"] == true
+        });
+        let id: u64 = active["list"][0]["id"].as_str().unwrap().parse().unwrap();
+        assert!(id > airhand_link::host::LAN_SESSION_ID_BASE);
+        assert_eq!(host.video_hub().tick().unwrap().kbps, LAN_MAX_BITRATE_KBPS);
+        assert!(ctl.poll_event(Duration::ZERO).is_none());
+
+        host.call(r#"{"op":"newCode"}"#).unwrap();
+        wait_host_event(&host, |v| {
+            v["type"] == "pairing" && v["state"]["paired"] == json!([])
+        });
+        wait_host_event(&host, |v| {
+            v["type"] == "controllers" && v["list"] == json!([])
+        });
+    }
+
+    #[test]
+    fn dual_track_discovers_and_reconnects_by_key_without_relay() {
+        // 让指定 QUIC 端口被占用，并为发现应答和未启动的中转保留独立的地址。
+        let (occupied, responder) = {
+            let _runtime = rt().enter();
+            (
+                Listener::bind(0).unwrap(),
+                DiscoveryResponder::bind_addr("127.0.0.1:0".parse().unwrap()).unwrap(),
+            )
+        };
+        let requested_port = occupied.local_addr().unwrap().port();
+        let discovery_addr = responder.local_addr().unwrap();
+        let offline_relay = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let server = offline_relay.local_addr().unwrap().to_string();
+        let host = Host::start_with_lan(
+            host_config(&server, "", false, true),
+            requested_port,
+            || Ok(responder),
+        )
+        .unwrap();
+        let cfg = serde_json::from_value(json!({
+            "server": server, "lanDiscovery": true, "identity": "22".repeat(32),
+        }))
+        .unwrap();
+        let ctl = Ctl::start_with_discovery(
+            &cfg,
+            LanDiscovery {
+                targets: Some(vec![discovery_addr]),
+                ..LanDiscovery::default()
+            },
+        )
+        .unwrap();
+        let lan = wait_host_event(&host, |v| v["type"] == "lan");
+        assert_eq!(lan["listening"], true);
+        let port = lan["port"].as_u64().unwrap();
+        assert_ne!(port, u64::from(requested_port));
+        let addr = format!("127.0.0.1:{port}");
+        let peers = call(&ctl, json!({"cmd": "discoverLan"}));
+        assert_eq!(peers["ok"]["peers"].as_array().unwrap().len(), 1);
+        assert_eq!(peers["ok"]["peers"][0]["addr"], addr);
+        assert_eq!(peers["ok"]["peers"][0]["hostName"], "Phone");
+        let first = connected(
+            &ctl,
+            json!({"cmd": "connectLan", "addr": addr, "pairing": "482913"}),
+        );
+        wait_host_event(&host, |v| {
+            v["type"] == "controllers" && v["list"][0]["justPaired"] == true
+        });
+        host.call(r#"{"op":"kickAll"}"#).unwrap();
+        wait_host_event(&host, |v| {
+            v["type"] == "controllers" && v["list"] == json!([])
+        });
+
+        let second = connected(
+            &ctl,
+            json!({"cmd": "connect", "code": "123456", "hostKey": first.host_key}),
+        );
+        assert_eq!(second.host_key, first.host_key);
+        wait_host_event(&host, |v| {
+            v["type"] == "controllers" && v["list"][0]["justPaired"] == false
+        });
     }
 }

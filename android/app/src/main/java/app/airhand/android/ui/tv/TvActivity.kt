@@ -74,6 +74,8 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
+import app.airhand.android.core.formatTarget
+import app.airhand.android.core.parseLanAddr
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
@@ -115,6 +117,7 @@ private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val server by app.controller.server.collectAsState()
+    val settings by app.settings.flow.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
@@ -162,7 +165,7 @@ private fun TvHome(onSettings: () -> Unit) {
             app.startSession(target, viewOnly = true, pairing = c)
             return
         }
-        val parsed = Code.parse(c) ?: run {
+        val parsed = parseLanAddr(c) ?: Code.parse(c) ?: run {
             error = ctx.getString(R.string.problem_invalid_code)
             return
         }
@@ -232,7 +235,7 @@ private fun TvHome(onSettings: () -> Unit) {
                 Spacer(Modifier.width(16.dp))
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.width(20.dp))
-                ServerPill(server)
+                if (settings.lanMode) Text(stringResource(R.string.lan_mode_only)) else ServerPill(server)
             }
             Spacer(Modifier.height(20.dp))
             Text(
@@ -340,7 +343,7 @@ private fun TvHome(onSettings: () -> Unit) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.device_delete_title)) },
-            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) })) },
+            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { formatTarget(d.code) })) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -411,9 +414,9 @@ private fun TvDeviceCard(
         OsAvatar(d.hostOs, 52.dp)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text(d.title().ifBlank { Code.format(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(d.title().ifBlank { formatTarget(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · "),
+                listOf(formatTarget(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · "),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,

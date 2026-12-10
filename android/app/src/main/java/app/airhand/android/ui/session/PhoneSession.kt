@@ -117,15 +117,21 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
-import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.LAN_ULTRA_KBPS
+import app.airhand.android.core.MIN_BITRATE_KBPS
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
-import app.airhand.android.data.Settings
+import app.airhand.android.core.bitrateToSlider
+import app.airhand.android.core.formatBitrate
+import app.airhand.android.core.formatTarget
+import app.airhand.android.core.maxBitrateKbps
+import app.airhand.android.core.sliderToBitrate
 import app.airhand.android.data.SavedShortcut
+import app.airhand.android.data.Settings
 import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -507,7 +513,7 @@ fun PhoneSession(
     if (confirmExit) {
         ConfirmDialog(
             title = stringResource(R.string.disconnect_title),
-            text = stringResource(R.string.disconnect_text, name.ifBlank { Code.format(session.code) }),
+            text = stringResource(R.string.disconnect_text, name.ifBlank { formatTarget(session.code) }),
             confirm = stringResource(R.string.disconnect),
             destructive = true,
             onDismiss = { confirmExit = false },
@@ -709,7 +715,7 @@ private fun MainMenu(
         OsAvatar(hostOs, 40.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(name.ifBlank { formatTarget(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
@@ -720,7 +726,7 @@ private fun MainMenu(
                 stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
             )
             Text(
-                parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
+                parts.joinToString(" · ").ifEmpty { formatTarget(session.code) },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1063,6 +1069,9 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
 @Composable
 private fun Quality(session: RemoteSession) {
     val q by session.quality.collectAsState()
+    val isLan by session.lan.collectAsState()
+    var dragPosition by remember(session, isLan) { mutableStateOf<Float?>(null) }
+    val ultra = Preset.NATIVE.quality(q.codec).copy(kbps = LAN_ULTRA_KBPS)
     val hello by session.hello.collectAsState()
     val encoder by session.encoder.collectAsState()
     val current = Preset.match(q)
@@ -1082,6 +1091,35 @@ private fun Quality(session: RemoteSession) {
             }
         }
     }
+    if (isLan) {
+        Row(
+            Modifier.fillMaxWidth().clickable { session.setQuality(ultra) }.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            RadioButton(selected = q.fps == ultra.fps && q.kbps == ultra.kbps && q.maxShort == ultra.maxShort, onClick = null)
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(stringResource(R.string.lan_ultra_quality), style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.lan_ultra_desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)) {
+        val displayed = dragPosition?.let { sliderToBitrate(it, isLan) } ?: q.kbps
+        Text(stringResource(R.string.lan_bitrate_cap, formatBitrate(displayed)), style = MaterialTheme.typography.titleSmall)
+        Slider(
+            value = dragPosition ?: bitrateToSlider(q.kbps, isLan),
+            onValueChange = { dragPosition = it },
+            onValueChangeFinished = {
+                dragPosition?.let { session.setQuality(q.copy(kbps = sliderToBitrate(it, isLan))) }
+                dragPosition = null
+            },
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatBitrate(MIN_BITRATE_KBPS), style = MaterialTheme.typography.bodySmall)
+            Text(formatBitrate(maxBitrateKbps(isLan)), style = MaterialTheme.typography.bodySmall)
+        }
+    }
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
     Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))
     val hostCodecs = hello?.codecs ?: listOf(Codec.H264)
@@ -1090,7 +1128,7 @@ private fun Quality(session: RemoteSession) {
             val ok = c in hostCodecs && c in VideoDecoder.decodable
             FilterChip(
                 selected = q.codec == c,
-                onClick = { session.setQuality(q.copy(codec = c)) },
+                onClick = { session.applyCodec(c) },
                 enabled = ok,
                 label = { Text(c.label) },
             )

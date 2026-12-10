@@ -16,7 +16,10 @@ function harness(writeText: (text: string) => Promise<void>) {
     navigator: { clipboard: { writeText } },
     ConsoleLink: class {
       command(c: any) { commands.push(c); return Promise.resolve(); }
-      connect(_code: string, _opts: unknown, _view: unknown, events: (ev: any) => void) {
+      connect(code: string, opts: unknown, view: unknown, events: (ev: any) => void, clipboard: boolean) {
+        return this.connectTarget({ code }, opts, view, events, clipboard);
+      }
+      connectTarget(_target: { code: string }, _opts: unknown, _view: unknown, events: (ev: any) => void, _clipboard: boolean) {
         link.events = events;
         return link.reply;
       }
@@ -37,6 +40,11 @@ function deferred() {
   const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+
+test("the web console does not scan its server's LAN", async () => {
+  const { backend } = harness(async () => {});
+  assert.equal((await backend.discoverLan()).length, 0);
+});
 
 test("new clipboard content replaces a failed retry", async () => {
   let clipboard = "";
