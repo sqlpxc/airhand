@@ -1156,8 +1156,17 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
-                on_console_destroyed(window.app_handle());
+            if window.label() != CONSOLE {
+                return;
+            }
+            match event {
+                WindowEvent::Destroyed => on_console_destroyed(window.app_handle()),
+                // 用户回到主窗口（多半是刚从系统设置里改完回来）：查一次"登录时自动启动"。
+                // 不在后台轮询，见 `watch_permissions` 的说明
+                WindowEvent::Focused(true) => {
+                    refresh_login_item(&window.app_handle().state::<AppState>().hub);
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())
@@ -1307,8 +1316,12 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
     unreachable!("the host only runs as a service on Windows")
 }
 
-/// macOS：用户在系统设置里授予 / 收回权限、打开 / 关掉登录时自动启动时刷新托盘菜单
-/// （菜单里有未授权的提示、登录时自动启动的勾选）。
+/// macOS：用户在系统设置里授予 / 收回权限时刷新托盘菜单（菜单里有未授权的提示）。
+///
+/// 登录时自动启动的状态不在这里轮询：`SMAppService.status()` 每次都要经 XPC 让系统重新做一遍代码签名
+/// 校验，自签名（没有 Developer ID）的 App 永远通不过、结果也缓存不下来——等于每查一次就把整个二进制
+/// 读一遍（Airhand 11 MB，2 秒一次就是约 5 MB/s 的持续磁盘读）。改为用户回到主窗口时查一次，
+/// 见 `refresh_login_item`。
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
@@ -1325,21 +1338,28 @@ fn watch_permissions(hub: StatusHub) {
                 last = now;
                 hub.send_modify(|_| {});
             }
-            // 问系统要几毫秒到几十毫秒（XPC），不占用异步运行时的线程
-            let Ok(item) = tokio::task::spawn_blocking(login_item::state).await else {
-                continue;
-            };
-            let before = hub.borrow().login_item;
-            // 还没查过（启动时由 login_item_startup 查）或者没变：不动
-            if before.is_none() || item == before {
-                continue;
-            }
-            info!(state = ?item, "open at login changed in System Settings");
-            if let Some(s) = item {
-                record_login_item(s);
-            }
-            hub.send_modify(|st| st.login_item = item);
         }
+    });
+}
+
+/// macOS：重新查一次登录时自动启动的状态。只在用户回到主窗口时查（见 `on_window_event`），
+/// 启动时由 `login_item_startup` 查一次，用户点菜单里的开关后 `set_autostart` 自己会带回新状态。
+/// 问系统要几毫秒到几十毫秒（XPC），放在阻塞线程池里，不占用异步运行时的线程。
+#[cfg(target_os = "macos")]
+fn refresh_login_item(hub: &StatusHub) {
+    let hub = hub.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let item = login_item::state();
+        let before = hub.borrow().login_item;
+        // 还没查过（启动时由 login_item_startup 查）或者没变：不动
+        if before.is_none() || item == before {
+            return;
+        }
+        info!(state = ?item, "open at login changed in System Settings");
+        if let Some(s) = item {
+            record_login_item(s);
+        }
+        hub.send_modify(|st| st.login_item = item);
     });
 }
 
