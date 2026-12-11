@@ -189,9 +189,12 @@ enum L {
         "action_volumeUp": "音量 +", "action_volumeDown": "音量 −",
         // 提示
         "notice_no_displays": "对方没有可采集的显示器",
-        "notice_wayland": "对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话",
+        "notice_wayland": "对方电脑是 Wayland 桌面，但未安装可用的屏幕采集组件（wlr-screencopy 或 xdg-desktop-portal）：目前只能采集和操作 X11（XWayland）程序",
         "notice_capture_failed": "对方的屏幕采集失败，正在重试：%@", "notice_audio_failed": "对方无法采集声音：%@",
         "notice_android_no_input": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作",
+        "notice_linux_no_screen_input": "对方电脑的 Wayland 桌面尚未允许屏幕共享和远程操作：看不到画面，也不能操作。请在那台电脑弹出的授权窗口里允许",
+        "notice_linux_no_input": "对方电脑的 Wayland 桌面没有允许远程操作，不能操作键盘和鼠标",
+        "notice_linux_no_screen": "对方电脑的 Wayland 桌面尚未允许屏幕共享，看不到画面",
         "notice_mac_no_screen_input": "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作",
         "notice_mac_no_input": "对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标",
         "notice_mac_no_screen": "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音",
@@ -404,9 +407,12 @@ enum L {
         "action_quickSettings": "Quick settings", "action_screenshot": "Screenshot", "action_lockScreen": "Lock screen", "action_powerMenu": "Power menu",
         "action_volumeUp": "Volume +", "action_volumeDown": "Volume −",
         "notice_no_displays": "The remote has no display to capture",
-        "notice_wayland": "The remote computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Switch to an X11 (Xorg) session at its login screen",
+        "notice_wayland": "The remote computer runs a Wayland desktop without a screen-capture backend (wlr-screencopy or xdg-desktop-portal): only X11 (XWayland) apps can be captured and controlled",
         "notice_capture_failed": "Screen capture failed on the remote, retrying: %@", "notice_audio_failed": "The remote can't capture sound: %@",
         "notice_android_no_input": "Remote control (the accessibility service) isn't enabled on the remote phone: view only",
+        "notice_linux_no_screen_input": "The remote Wayland desktop hasn't allowed screen sharing and remote control yet: allow both in the permission prompt there",
+        "notice_linux_no_input": "The remote Wayland desktop didn't allow remote control: keyboard and mouse don't work",
+        "notice_linux_no_screen": "The remote Wayland desktop hasn't allowed screen sharing yet: no picture",
         "notice_mac_no_screen_input": "The remote Mac hasn't allowed Airhand “Screen & System Audio Recording” and “Accessibility”: no picture, no sound, no control",
         "notice_mac_no_input": "The remote Mac hasn't allowed Airhand “Accessibility”: keyboard and mouse don't work",
         "notice_mac_no_screen": "The remote Mac hasn't allowed Airhand “Screen & System Audio Recording”: no picture or sound",
@@ -506,6 +512,12 @@ enum Messages {
         case "audioFailed": return L.t("notice_audio_failed", n.detail ?? "")
         case "missingPermissions":
             if host == .android { return n.input ? L.t("notice_android_no_input") : nil }
+            if host == .linux {
+                if n.screen && n.input { return L.t("notice_linux_no_screen_input") }
+                if n.input { return L.t("notice_linux_no_input") }
+                if n.screen { return L.t("notice_linux_no_screen") }
+                return nil
+            }
             if n.screen && n.input { return L.t("notice_mac_no_screen_input") }
             if n.input { return L.t("notice_mac_no_input") }
             if n.screen { return L.t("notice_mac_no_screen") }

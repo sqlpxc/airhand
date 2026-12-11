@@ -199,7 +199,7 @@ fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
 }
 
 /// 字符 → X11 keysym（Latin-1 直接对应，其余用 Unicode keysym）。
-fn keysym(c: char) -> Option<u32> {
+pub(super) fn keysym(c: char) -> Option<u32> {
     Some(match c {
         '\r' | '\n' => 0xff0d, // Return
         '\t' => 0xff09,        // Tab

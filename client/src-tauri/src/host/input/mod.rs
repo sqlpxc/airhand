@@ -12,6 +12,10 @@ mod mackeys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod thread;
+#[cfg(target_os = "linux")]
+mod uinput;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -25,11 +29,47 @@ pub use thread::InjectorThread;
 #[cfg(windows)]
 pub(crate) use windows::INJECTED;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn uinput_available() -> bool {
+    uinput::available()
+}
+
+#[cfg(target_os = "linux")]
+enum LinuxInjector {
+    Wayland(wayland::WaylandInjector),
+    X11(x11::X11Injector),
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxInjector {
+    fn new() -> Self {
+        if crate::host::wayland::active() {
+            Self::Wayland(wayland::WaylandInjector::default())
+        } else {
+            Self::X11(x11::X11Injector::default())
+        }
+    }
+
+    fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
+        match self {
+            Self::Wayland(w) => w.handle(events, display),
+            Self::X11(x) => x.handle(events, display),
+        }
+    }
+
+    fn release_all(&mut self) {
+        match self {
+            Self::Wayland(w) => w.release_all(),
+            Self::X11(x) => x.release_all(),
+        }
+    }
+}
+
 pub struct Injector {
     #[cfg(windows)]
     inner: windows::WinInjector,
     #[cfg(target_os = "linux")]
-    inner: x11::X11Injector,
+    inner: LinuxInjector,
     #[cfg(target_os = "macos")]
     inner: macos::MacInjector,
 }
@@ -40,7 +80,7 @@ impl Injector {
             #[cfg(windows)]
             inner: windows::WinInjector::default(),
             #[cfg(target_os = "linux")]
-            inner: x11::X11Injector::default(),
+            inner: LinuxInjector::new(),
             #[cfg(target_os = "macos")]
             inner: macos::MacInjector::default(),
         }

@@ -422,7 +422,7 @@ pub enum Notice {
     /// 被控端没有可以采集的显示器
     #[n(0)]
     NoDisplays,
-    /// 被控端是 Wayland 桌面：只能采集和操作 X11（XWayland）程序
+    /// 被控端是 Wayland 桌面，但未装可用的原生采集（wlr-screencopy 或 xdg-desktop-portal）：只能采集和操作 X11（XWayland）程序
     #[n(1)]
     Wayland,
     /// 屏幕采集失败（被控端会自动重试）。`detail` 是给排查问题用的技术信息：英文，
@@ -446,9 +446,9 @@ pub enum Notice {
     /// 声音采集恢复正常（之前发过 [`Notice::AudioFailed`]）。
     #[n(5)]
     AudioRecovered,
-    /// 被控端缺少只能由那台设备的用户授予的权限：`screen` 缺了就没有画面和声音，`input` 缺了就不能操作。
-    /// macOS 是"系统设置 → 隐私与安全性"里的"屏幕与系统录音"和"辅助功能"；Android 是 Airhand 的
-    /// "远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。
+    /// 被控端缺少只能由那台设备的用户授予的权限：`screen` 缺了就没有画面（macOS 上也录不到系统声音），`input` 缺了就不能操作。
+    /// macOS 是"系统设置 → 隐私与安全性"里的"屏幕与系统录音"和"辅助功能"；Linux Wayland（GNOME / KDE 等桌面门户）是
+    /// 桌面门户弹窗里的屏幕共享和远程控制授权；Android 是 Airhand 的"远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。
     ///
     /// 会话开始时缺少权限就发一次，之后权限有变化再发；两项都为 false 表示已经全部授予，
     /// 控制端据此撤下之前的提示。

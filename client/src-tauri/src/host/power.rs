@@ -449,16 +449,68 @@ mod imp {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::sync::{LazyLock, mpsc};
+
+    use tracing::info;
+
+    enum Cmd {
+        Acquire,
+        Release,
+    }
+
+    static WORKER: LazyLock<mpsc::Sender<Cmd>> = LazyLock::new(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("airhand-power".into())
+            .spawn(move || {
+                let mut count = 0usize;
+                let mut guard = None;
+                for cmd in rx {
+                    match cmd {
+                        Cmd::Acquire => {
+                            count += 1;
+                            if count == 1 {
+                                guard = crate::host::wayland::inhibit_idle(
+                                    "Airhand: a remote session is active",
+                                );
+                                if guard.is_some() {
+                                    info!("keeping the Linux display awake while controllers are connected");
+                                }
+                            }
+                        }
+                        Cmd::Release => {
+                            count = count.saturating_sub(1);
+                            if count == 0 && guard.take().is_some() {
+                                info!("the Linux display may turn off again");
+                            }
+                        }
+                    }
+                }
+            });
+        tx
+    });
+
+    pub fn acquire() {
+        let _ = WORKER.send(Cmd::Acquire);
+    }
+
+    pub fn release() {
+        let _ = WORKER.send(Cmd::Release);
+    }
+}
+
 /// 有会话期间保持亮屏、不睡眠（见模块说明）
 pub fn keep_awake() -> Awake {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     imp::acquire();
     Awake(())
 }
 
 impl Drop for Awake {
     fn drop(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         imp::release();
         #[cfg(target_os = "macos")]
         imp::release_session();

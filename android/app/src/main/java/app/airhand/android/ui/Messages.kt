@@ -107,6 +107,9 @@ object Messages {
         "audioFailed" -> R.string.notice_audio_failed
         "missingPermissions" -> when {
             os == OsKind.ANDROID -> R.string.notice_android_no_input
+            os == OsKind.LINUX && n.screen && n.input -> R.string.notice_linux_no_screen_input
+            os == OsKind.LINUX && n.input -> R.string.notice_linux_no_input
+            os == OsKind.LINUX -> R.string.notice_linux_no_screen
             n.screen && n.input -> R.string.notice_mac_no_screen_input
             n.input -> R.string.notice_mac_no_input
             else -> R.string.notice_mac_no_screen

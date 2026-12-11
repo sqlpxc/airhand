@@ -23,7 +23,7 @@
 mod dxgi;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
 #[cfg_attr(not(windows), allow(dead_code))]
-mod overlay;
+pub(crate) mod overlay;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(target_os = "linux")]
@@ -431,7 +431,7 @@ impl SlotState {
     }
 }
 
-trait Capturer {
+pub(crate) trait Capturer {
     /// 获取下一次更新；超时（画面无变化）时返回空更新。出错时调用方会重建采集器。
     ///
     /// `draw`：有订阅者要带光标的画面（见模块说明）。要的时候除了原始画面，还要在光标移动、换形状、原始画面变了的时候
@@ -523,9 +523,24 @@ static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 /// `max_short`：macOS 让系统按这个短边上限直接交付 NV12；其余平台由编码器缩放。
 /// `draw`：要带光标的画面（见模块说明，读的时候给 [`FrameSlot::wait_change`] 和 [`FrameSlot::try_newer`] 也带上它）
 pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription {
-    let key = if cfg!(target_os = "macos") {
-        (index, max_short, draw)
-    } else {
+    #[cfg(target_os = "macos")]
+    let key = (index, max_short, draw);
+    #[cfg(target_os = "linux")]
+    let key = {
+        let _ = max_short;
+        (
+            index,
+            0,
+            if super::wayland::uses_system_cursor() {
+                draw
+            } else {
+                false
+            },
+        )
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let key = {
+        let _ = max_short;
         (index, 0, false)
     };
     let want = Want { fps, draw };
@@ -675,7 +690,10 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 }
 
 #[cfg(target_os = "linux")]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(index: u8, _fps: u8, _max_short: u16, cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+    if super::wayland::active() {
+        return super::wayland::open_capturer(index, cursor);
+    }
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
 
@@ -699,7 +717,12 @@ pub fn displays() -> Vec<DisplayInfo> {
     }
     #[cfg(target_os = "linux")]
     {
-        super::x11::displays().unwrap_or_else(|e| {
+        let res = if super::wayland::active() {
+            super::wayland::displays()
+        } else {
+            super::x11::displays()
+        };
+        res.unwrap_or_else(|e| {
             warn!("can't list displays: {e:#}");
             Vec::new()
         })
@@ -718,7 +741,7 @@ pub fn displays() -> Vec<DisplayInfo> {
 pub fn environment_notice() -> Option<Notice> {
     #[cfg(target_os = "linux")]
     {
-        super::x11::environment_notice()
+        super::wayland::environment_notice()
     }
     #[cfg(not(target_os = "linux"))]
     {

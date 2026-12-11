@@ -477,7 +477,7 @@ const en: Record<MsgKey, Msg> = {
 
   "notice.noDisplays": "The remote computer has no display to capture",
   "notice.wayland":
-    "The remote computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Switch to an X11 (Xorg) session on its login screen",
+    "The remote computer runs a Wayland desktop without a screen-capture backend (wlr-screencopy or xdg-desktop-portal): only X11 (XWayland) apps can be captured and controlled",
   "notice.captureFailed": "Screen capture failed on the remote computer, retrying: {detail}",
   "notice.audioFailed": "The remote computer can't capture sound, retrying: {detail}",
   "notice.missingPermissions": (p) =>
@@ -486,6 +486,12 @@ const en: Record<MsgKey, Msg> = {
       : p.input
         ? "The remote Mac hasn't allowed Airhand Accessibility, so its keyboard and mouse can't be controlled. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Accessibility"
         : "The remote Mac hasn't allowed Airhand Screen & System Audio Recording, so there's no picture or sound. Someone at that Mac needs to allow Airhand in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen Airhand",
+  "notice.linuxPermissions": (p) =>
+    p.screen && p.input
+      ? "The remote Wayland desktop hasn't allowed screen sharing and remote control yet, so there's no picture and it can't be controlled. Someone at that computer needs to select a display and allow remote control in the permission prompt"
+      : p.input
+        ? "The remote Wayland desktop didn't allow remote control, so its keyboard and mouse can't be controlled. Reconnect and allow remote control in the permission prompt on that computer"
+        : "The remote Wayland desktop hasn't allowed screen sharing yet, so there's no picture. Someone at that computer needs to select a display to share in the permission prompt",
   "notice.awdl":
     "The remote Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand's Settings → This device on that Mac",
   "notice.windowsToGo":

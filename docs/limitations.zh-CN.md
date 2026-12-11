@@ -46,10 +46,10 @@
 
 ## Linux
 
-- 被控端只支持 **X11** 桌面。Wayland 下只能看到 / 操作 X11（XWayland）程序，原生 Wayland 窗口是黑的，控制端会提示改用 X11（Xorg）会话登录。完整的 Wayland 支持需要 xdg-desktop-portal 屏幕共享（每次都要本机用户确认），尚未实现
+- Wayland 被控端优先使用合成器原生扩展（`wlr-screencopy` + 虚拟指针 / 虚拟键盘：Hyprland、Sway、Labwc 等无需弹窗确认即可无人值守远控）；不提供该扩展的合成器（GNOME、KDE Plasma 等）走 `xdg-desktop-portal`（`RemoteDesktop` + `ScreenCast`）和 PipeWire，第一次远控需要本机用户在系统弹窗里选择显示器并允许远程控制，支持持久化凭证（`restore_token`）的桌面环境会在 `config.toml` 里记下凭证，后续连接和重启后无需再次确认；仅提供 `ScreenCast` 而不提供 `RemoteDesktop` 门户的桌面会尝试 `/dev/uinput` 虚拟键鼠
 - 被控端硬件编码基于系统 GStreamer（`gstreamer1.0-plugins-bad`，已是安装包的既有依赖），支持 **VA-API**（`va` 插件：Intel / AMD）和 **NVENC**（`nvcodec` 插件：NVIDIA）的 H.264 / HEVC / AV1 编码（VA-API 的 AV1 需要 GStreamer 1.24+ 与支持 AV1 硬件编码的显卡驱动；NVENC 的 AV1 需要 GStreamer 1.26+）。画面先在 CPU 转为 NV12 再上传编码（尚无 GPU 零拷贝）；缺少兼容驱动或硬件编码插件时自动回退到 OpenH264 软件编码。双显卡机器默认优先使用正在驱动显示器的那一侧显卡，且当驱动显示器的 VA-API 核显已提供硬件编码能力时不再探测次选 NVENC；可在 `config.toml` 中设置 `hw_encoder = "auto" | "vaapi" | "nvenc" | "software"`（以及 `vaapi_device = "/dev/dri/renderD128"`，修改后需重启 Airhand），或用环境变量 `AIRHAND_HW_ENCODER` / `AIRHAND_VAAPI_DEVICE` 覆盖（NVENC 需要 NVIDIA 闭源驱动）。在支持动态码率重配的显卡与驱动上，NVENC 运行时调整码率不产生关键帧（只有码率持续变成 VBV 缓冲所按码率的两倍以上或一半以下时，才按新码率重设 VBV，出一个关键帧）；VA-API 在码率持续变化时会重启 GOP（产生关键帧），且最大 GOP 长度为 1024 帧，GStreamer 的 VA 编码器码率控制缓冲最少是半秒的峰值码率，单帧（关键帧、场景切换）可能比 NVENC 的大
 - 锁屏无法操作（屏保程序会独占键鼠）
-- 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）文字和位图仍能同步，但不能粘贴文件。剪贴板用的是 X11 的 CLIPBOARD，原生 Wayland 程序要经 XWayland 才看得到
+- 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）文字和位图仍能同步，但不能粘贴文件。Wayland 下文字和位图剪贴板优先走原生 `data-control` 协议（不支持该协议的桌面如 GNOME 仍经 XWayland 同步）；剪贴板传文件仍使用 X11 的 CLIPBOARD，原生 Wayland 文件管理器要经 XWayland 才看得到
 - 控制端的解码依赖 WebKitGTK + GStreamer：H.264 需要 `gstreamer1.0-plugins-bad`（解析）和 `gstreamer1.0-libav` 或 openh264（解码）；AV1 / HEVC 取决于装了哪些 GStreamer 解码器。某种格式实际解不出画面时，控制端会按优先级改用下一个可用的格式
 
 ## 网页控制台

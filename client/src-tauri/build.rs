@@ -50,17 +50,20 @@ fn main() {
             }
         }
         Ok("linux") => {
+            let wl_pw = "src/host/wayland/pipewire.c";
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/pipewire.c");
+            println!("cargo:rerun-if-changed={wl_pw}");
             let pw = pkg_config::Config::new()
                 .cargo_metadata(false)
                 .atleast_version("0.3.49")
                 .probe("libpipewire-0.3")
-                .expect("install libpipewire-0.3-dev to build the virtual microphone");
+                .expect("install libpipewire-0.3-dev to build PipeWire audio/video support");
             cc::Build::new()
                 .std("gnu11")
-                .includes(pw.include_paths)
+                .includes(&pw.include_paths)
                 .file(format!("{mic}/pipewire.c"))
+                .file(wl_pw)
                 .compile("airhand_mic");
             // The archive that references PipeWire must precede it in the ELF linker's input.
             for path in pw.link_paths {

@@ -25,6 +25,8 @@ mod session;
 pub(crate) mod terminal;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
+pub(crate) mod wayland;
+#[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,14 +68,18 @@ pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。目前只有 macOS 需要用户授权。
+/// 被控端缺少的系统权限：`(屏幕与系统录音 / 屏幕共享, 辅助功能 / 键鼠控制)`，true = 缺少。
 pub(crate) fn missing_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
         let p = macos::permissions();
         (!p.screen, !p.input)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        wayland::missing_permissions()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         (false, false)
     }
@@ -145,7 +151,11 @@ pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
     {
         e.chain().any(|c| c.is::<macos::PermissionDenied>())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        e.chain().any(|c| c.is::<wayland::PermissionDenied>())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = e;
         false

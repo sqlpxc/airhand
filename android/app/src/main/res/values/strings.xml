@@ -577,10 +577,13 @@
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>
-    <string name="notice_wayland">The other computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Log in with an X11 (Xorg) session there</string>
+    <string name="notice_wayland">The other computer runs a Wayland desktop without a screen-capture backend (wlr-screencopy or xdg-desktop-portal): only X11 (XWayland) apps can be captured and controlled</string>
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>
+    <string name="notice_linux_no_screen_input">The other computer\'s Wayland desktop hasn\'t allowed screen sharing and remote control yet: allow both in the permission prompt there</string>
+    <string name="notice_linux_no_input">The other computer\'s Wayland desktop didn\'t allow remote control, so the keyboard and mouse can\'t be controlled</string>
+    <string name="notice_linux_no_screen">The other computer\'s Wayland desktop hasn\'t allowed screen sharing yet: no picture</string>
     <string name="notice_mac_no_screen_input">The other Mac hasn\'t allowed Airhand “Screen &amp; System Audio Recording” and “Accessibility”: no picture, no sound and no control</string>
     <string name="notice_mac_no_input">The other Mac hasn\'t allowed Airhand “Accessibility”, so the keyboard and mouse can\'t be controlled</string>
     <string name="notice_mac_awdl">The other Mac is on Wi-Fi, and AirDrop, AirPlay and similar features keep borrowing its wireless card, so the picture may stutter now and then. Plug it into Ethernet, or turn on “Pause AirDrop during remote control” in Airhand\'s menu bar menu on that Mac</string>
