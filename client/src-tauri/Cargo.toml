@@ -53,6 +53,7 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
@@ -85,6 +86,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
+  "Win32_Security_Credentials",
   "Win32_System_Performance",
   # 有会话时不熄屏、不睡眠（PowerSetRequest，见 src/host/power.rs）
   "Win32_System_Power",
@@ -101,6 +103,7 @@ windows = { version = "0.62", features = [
   "Win32_Media_MediaFoundation",
   "Win32_Media_Audio",
   "Win32_System_StationsAndDesktops",
+  "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
@@ -128,6 +131,7 @@ airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" 
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+gio = "0.18"
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xtest", "xkb"] }
 # 剪贴板里的文件：对方复制的文件放在一个 FUSE 文件系统里，粘贴时才取（见 src/clipfiles/linux.rs）。
 # 不链接 libfuse：经 fusermount3 挂载

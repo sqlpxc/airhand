@@ -42,6 +42,7 @@ mod theme;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
+mod unlock_store;
 mod update;
 #[cfg(windows)]
 mod winsvc;
@@ -690,6 +691,32 @@ fn app_info() -> AppInfo {
     }
 }
 
+#[tauri::command]
+async fn auto_unlock_stored(key: String) -> Result<bool, String> {
+    tokio::task::spawn_blocking(move || unlock_store::stored(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn auto_unlock_save(key: String, password: String) -> Result<(), String> {
+    let password = airhand_proto::session::UnlockPassword::new(password)
+        .ok_or_else(|| "invalid unlock password".to_string())?;
+    tokio::task::spawn_blocking(move || unlock_store::save(&key, password.expose()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn auto_unlock_remove(key: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || unlock_store::remove(&key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
 async fn devices_load() -> Vec<devices::Device> {
@@ -1045,6 +1072,9 @@ pub fn run() {
             set_theme,
             host_state,
             app_action,
+            auto_unlock_stored,
+            auto_unlock_save,
+            auto_unlock_remove,
             clipboard_text,
             set_fullscreen,
             window_fullscreen,

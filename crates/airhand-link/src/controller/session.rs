@@ -306,6 +306,11 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 当前控制台和被控端都支持自动解锁。
+    AutoUnlock,
+    UnlockResult {
+        result: airhand_proto::session::UnlockResult,
+    },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
     Gamepad {
@@ -515,6 +520,7 @@ pub(super) struct SessionIo {
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    pub unlock: Option<(super::UnlockStore, String)>,
 }
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
@@ -557,6 +563,7 @@ pub(super) async fn run(
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
         remote,
+        mut unlock,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -603,6 +610,7 @@ pub(super) async fn run(
     let reporter_stats = stats.clone();
     let clip_in = local_clip.clone();
     let keyframe_tx = tx.clone();
+    let unlock_tx = tx.clone();
     // 按着的手柄隔一会儿再告诉被控端一次：它丢掉了晚到的输入、把手柄放回原位的话，这样就又按上了（见 queue 的 Pads）
     let pads_tx = tx.clone();
     let pads = async move {
@@ -841,6 +849,41 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
                 }
+                HostMsg::AutoUnlock { locked } => {
+                    if let Some((read, key)) = unlock.take() {
+                        let _ = out.event(SessionEvent::AutoUnlock);
+                        if locked {
+                            use airhand_proto::session::{UnlockPassword, UnlockResult};
+                            let password = tokio::task::spawn_blocking(move || {
+                                read(&key).and_then(|value| {
+                                    value
+                                        .map(|value| {
+                                            UnlockPassword::new(value).ok_or_else(|| {
+                                                anyhow::anyhow!("invalid unlock password")
+                                            })
+                                        })
+                                        .transpose()
+                                })
+                            })
+                            .await;
+                            match password {
+                                Ok(Ok(Some(password))) => {
+                                    let _ = unlock_tx.send(ControllerMsg::Unlock(password));
+                                }
+                                Ok(Ok(None)) => {}
+                                _ => {
+                                    let _ = out.event(SessionEvent::UnlockResult {
+                                        result: UnlockResult::Failed,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                HostMsg::UnlockResult(result) if result.is_known() => {
+                    let _ = out.event(SessionEvent::UnlockResult { result });
+                }
+                HostMsg::UnlockResult(_) => {}
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
                     let state = if state.is_known() {

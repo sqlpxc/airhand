@@ -280,6 +280,14 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 被控端支持自动解锁。仅在握手确认后发送一次。
+    #[n(18)]
+    AutoUnlock {
+        #[n(0)]
+        locked: bool,
+    },
+    #[n(19)]
+    UnlockResult(#[n(0)] UnlockResult),
 }
 
 open_enum! {
@@ -402,7 +410,9 @@ impl HostMsg {
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
-            | HostMsg::Terminal(_) => SessionLane::Control,
+            | HostMsg::Terminal(_)
+            | HostMsg::AutoUnlock { .. }
+            | HostMsg::UnlockResult(_) => SessionLane::Control,
         }
     }
 }
@@ -780,6 +790,9 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 仅在被控端确认当前会话已锁屏后发送。
+    #[n(15)]
+    Unlock(#[n(0)] UnlockPassword),
 }
 
 impl ControllerMsg {
@@ -797,8 +810,67 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::Terminal(_) => SessionLane::Control,
+            | Self::Terminal(_)
+            | Self::Unlock(_) => SessionLane::Control,
         }
+    }
+}
+
+open_enum! {
+    pub enum UnlockResult {
+        Unlocked = 0 => "unlocked",
+        NotLocked = 1 => "notLocked",
+        ManualRequired = 2 => "manualRequired",
+        Failed = 3 => "failed",
+    }
+}
+
+/// 自动解锁密码，禁止写入日志。
+#[derive(Encode, Decode, Clone, PartialEq, Eq)]
+#[cbor(transparent)]
+pub struct UnlockPassword(#[n(0)] String);
+
+impl UnlockPassword {
+    pub fn new(value: String) -> Option<Self> {
+        let secret = Self(value);
+        secret.is_valid().then_some(secret)
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.0.is_empty() && self.0.len() <= 1024 && !self.0.contains('\0')
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for UnlockPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("UnlockPassword([redacted])")
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn unlock_password_is_bounded_and_debug_is_redacted() {
+    assert!(UnlockPassword::new(String::new()).is_none());
+    assert!(UnlockPassword::new("a\0b".into()).is_none());
+    assert!(UnlockPassword::new("密".repeat(342)).is_none());
+
+    let password = UnlockPassword::new(" 密码 🙂 ".into()).unwrap();
+    let msg = ControllerMsg::Unlock(password);
+    let bytes = crate::framing::encode(&msg);
+    let decoded: ControllerMsg = crate::framing::take_msg(&mut bytes.as_slice(), 4096)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(&decoded, ControllerMsg::Unlock(p) if p.expose() == " 密码 🙂 "));
+    assert_eq!(format!("{decoded:?}"), "Unlock(UnlockPassword([redacted]))");
+}
+
+impl Drop for UnlockPassword {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
     }
 }
 

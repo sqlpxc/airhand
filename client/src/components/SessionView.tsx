@@ -44,6 +44,7 @@ import {
   IconVolumeOff,
   IconWarn,
 } from "./Icons";
+import { AutoUnlock } from "./AutoUnlock";
 import { Popover } from "./Popover";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 
@@ -708,6 +709,16 @@ export function SessionView({ s }: { s: RemoteSession }) {
           >
             {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
           </button>
+          {live && s.autoUnlockAvailable && api.autoUnlock && s.hostKey && (
+            <AutoUnlock
+              key={s.hostKey}
+              hostKey={s.hostKey}
+              platform={s.hostPlatform}
+              storage={api.autoUnlock}
+              result={s.autoUnlockResult}
+              onOpen={() => setMenu(null)}
+            />
+          )}
           <span className="tb-sep" />
           <button className="tb-btn icon danger" title={t("session.disconnect")} onClick={() => closeTab(s.id)}>
             <IconPower size={17} />

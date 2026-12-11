@@ -1313,6 +1313,16 @@ dialog::backdrop {
   margin-top: 22px;
 }
 
+.unlock-field {
+  margin-top: 16px;
+}
+.unlock-actions {
+  flex-wrap: wrap;
+}
+.toolbar .tb-btn.unlock-warning {
+  color: var(--bad);
+}
+
 /* ───────── 主页 ───────── */
 .home {
   flex: 1;

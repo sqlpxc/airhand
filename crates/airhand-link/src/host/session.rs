@@ -157,6 +157,7 @@ pub enum Request {
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
+    Unlock(airhand_proto::session::UnlockPassword),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
@@ -477,6 +478,7 @@ async fn drive<P: Platform>(
                         Some(t) => t.handle(r).await,
                         None => super::terminal::unavailable(out, &r),
                     },
+                    Some(Request::Unlock(_)) if !confirmed => {}
                     Some(req) => platform.request(req).await?,
                 }
             }
@@ -803,6 +805,28 @@ mod tests {
         h.confirm();
         h.settle().await;
         assert_eq!(h.log.take(), [Call::Confirmed]);
+    }
+
+    #[tokio::test]
+    async fn auto_unlock_requires_a_confirmed_handshake() {
+        use airhand_proto::session::UnlockPassword;
+
+        let mut h = unconfirmed(Admission::Known);
+        h.settle().await;
+        h.log.take();
+        let password = UnlockPassword::new("example credential".into()).unwrap();
+        h.send(ControllerMsg::Unlock(password.clone())).await;
+        h.settle().await;
+        assert!(h.log.take().is_empty());
+
+        h.confirm();
+        h.settle().await;
+        h.send(ControllerMsg::Unlock(password.clone())).await;
+        h.settle().await;
+        assert_eq!(
+            h.log.take(),
+            [Call::Confirmed, Call::Request(Request::Unlock(password))]
+        );
     }
 
     /// 等不到确认（重放的握手消息）：会话结束，不显示；读任务没等到确认就结束了也一样

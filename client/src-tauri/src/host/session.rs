@@ -17,7 +17,7 @@
 //! （`Notice::Awdl`），它提示插网线或者打开这一项。
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_link::host::{
     Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
@@ -26,11 +26,11 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
     DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    UnlockResult, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
@@ -44,6 +44,7 @@ use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
+use super::unlock;
 use super::virtual_display::{self, Lease, Privacy};
 use crate::clipboard::{self, ClipSync};
 use crate::config;
@@ -224,6 +225,11 @@ struct Desktop {
         airhand_link::host::Admitted,
     )>,
     out: Outbox,
+    confirmed: bool,
+    auto_unlock_announced: bool,
+    unlock_probe: Option<oneshot::Receiver<Option<bool>>>,
+    unlock_since: Option<Instant>,
+    unlock_result: Option<oneshot::Receiver<UnlockResult>>,
     /// 每一路画面的发送队列（第 `i` 项是第 `i` 路）
     video: Vec<mpsc::Sender<Bytes>>,
     audio: mpsc::Sender<Bytes>,
@@ -312,6 +318,8 @@ impl Mic {
 
 /// 会话开始之后定时要做的事
 enum Tick {
+    UnlockProbe(Option<bool>),
+    Unlock(UnlockResult),
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
@@ -342,6 +350,11 @@ impl Desktop {
         Self {
             session_id,
             identity: None,
+            confirmed: false,
+            auto_unlock_announced: false,
+            unlock_probe: None,
+            unlock_since: None,
+            unlock_result: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
             gamepad_sent: None,
@@ -581,16 +594,17 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
@@ -668,6 +682,10 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
         }
         self.presence.confirmed(self.session_id);
+        self.confirmed = true;
+        if !self.auto_unlock_announced && self.unlock_probe.is_none() {
+            self.unlock_probe = Some(unlock::probe());
+        }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
         if self.privacy_at_start {
@@ -734,6 +752,17 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::Unlock(password) => {
+                // 每次连接只接受锁屏确认后的一次请求。
+                if let Some(since) = self.unlock_since.take() {
+                    if since.elapsed() < Duration::from_secs(15) {
+                        self.unlock_result = Some(unlock::attempt(password));
+                    } else {
+                        self.out
+                            .send(&HostMsg::UnlockResult(UnlockResult::ManualRequired))?;
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
@@ -758,7 +787,15 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let probe = &mut self.unlock_probe;
+        let unlock = &mut self.unlock_result;
         tokio::select! {
+            state = async { probe.as_mut().unwrap().await }, if probe.is_some() => {
+                Tick::UnlockProbe(state.ok().flatten())
+            }
+            result = async { unlock.as_mut().unwrap().await }, if unlock.is_some() => {
+                Tick::Unlock(result.unwrap_or(UnlockResult::Failed))
+            }
             _ = self.clip_tick.tick() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
@@ -782,6 +819,20 @@ impl Platform for Desktop {
     async fn event(&mut self, tick: Tick) -> Result<()> {
         let session_id = self.session_id;
         match tick {
+            Tick::UnlockProbe(state) => {
+                self.unlock_probe = None;
+                if !self.auto_unlock_announced
+                    && let Some(locked) = state
+                {
+                    self.out.send(&HostMsg::AutoUnlock { locked })?;
+                    self.auto_unlock_announced = true;
+                    self.unlock_since = locked.then(Instant::now);
+                }
+            }
+            Tick::Unlock(result) => {
+                self.unlock_result = None;
+                self.out.send(&HostMsg::UnlockResult(result))?;
+            }
             Tick::Clipboard => match self.clip.poll() {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
@@ -825,6 +876,13 @@ impl Platform for Desktop {
                     );
                     self.missing = now;
                     self.out.send(&notice(permission_notice(now)))?;
+                    if self.confirmed
+                        && !self.auto_unlock_announced
+                        && self.unlock_probe.is_none()
+                        && !now.1
+                    {
+                        self.unlock_probe = Some(unlock::probe());
+                    }
                 }
             }
             // 显示器变了：鼠标坐标是按这里的列表换算的，旧列表会让点击落到别的位置
@@ -895,6 +953,8 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.unlock_probe = None;
+        self.unlock_result = None;
         self.injector.cancel();
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {

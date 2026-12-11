@@ -122,6 +122,7 @@ pub struct Setup {
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
+    pub unlock: Option<crate::controller::UnlockStore>,
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -362,6 +363,7 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        unlock: setup.unlock,
         tasks: JoinSet::new(),
     };
 
@@ -491,6 +493,7 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    unlock: Option<crate::controller::UnlockStore>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
 }
@@ -657,6 +660,7 @@ impl Console {
                     Some(new) if !opts.terminal => Frontend::Desktop {
                         clipboard: new(),
                         sync: clipboard,
+                        unlock: self.unlock,
                     },
                     _ => Frontend::Browser,
                 };
@@ -1149,6 +1153,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            unlock: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1232,6 +1237,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            unlock: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

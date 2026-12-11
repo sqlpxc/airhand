@@ -70,6 +70,7 @@ dependencies = [
  "fast_image_resize",
  "fuser",
  "futures-util",
+ "gio",
  "glib 0.18.5",
  "gstreamer",
  "gstreamer-app",
@@ -112,6 +113,7 @@ dependencies = [
  "winreg",
  "x11rb",
  "yuvutils-rs",
+ "zeroize",
 ]
 
 [[package]]
@@ -159,6 +161,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

@@ -62,17 +62,80 @@ pub fn on_input_desktop() -> bool {
 /// 输入桌面是不是安全桌面 `Winlogon`（锁屏、登录界面、UAC 确认框）。打不开输入桌面时也当作是：
 /// 只有 SYSTEM 打得开安全桌面（见模块说明）
 pub fn input_is_secure() -> bool {
+    input_is_winlogon().unwrap_or(true)
+}
+
+/// 读取到 Winlogon 桌面才返回 `Some(true)`。
+pub fn input_is_winlogon() -> Option<bool> {
     unsafe {
-        let Ok(input) = OpenInputDesktop(
+        let input = OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
             DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
-        ) else {
-            return true;
-        };
+        )
+        .ok()?;
         let target = name(input);
         let _ = CloseDesktop(input);
-        target.is_some_and(|n| n.eq_ignore_ascii_case("Winlogon"))
+        Some(target.is_some_and(|n| n.eq_ignore_ascii_case("Winlogon")))
+    }
+}
+
+/// 读取到用户桌面 `Default` 才返回 `Some(true)`（锁屏封面渲染在这里）。
+pub fn input_is_default() -> Option<bool> {
+    unsafe {
+        let input = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
+        )
+        .ok()?;
+        let target = name(input);
+        let _ = CloseDesktop(input);
+        Some(target.is_some_and(|n| n.eq_ignore_ascii_case("Default")))
+    }
+}
+
+/// 自动解锁在独立线程上绑定 Winlogon，整个尝试期间都留在这个桌面。
+pub struct WinlogonDesktop {
+    previous: HDESK,
+    attached: HDESK,
+}
+
+impl WinlogonDesktop {
+    pub fn attach() -> Option<Self> {
+        unsafe {
+            let previous = GetThreadDesktop(GetCurrentThreadId()).ok()?;
+            let attached = OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
+            )
+            .ok()?;
+            let opened = name(attached);
+            if !opened
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case("Winlogon"))
+            {
+                debug!("auto-unlock: the input desktop is {opened:?}, not Winlogon");
+                let _ = CloseDesktop(attached);
+                return None;
+            }
+            if let Err(e) = SetThreadDesktop(attached) {
+                debug!("can't switch to the input desktop {opened:?}: {e}");
+                let _ = CloseDesktop(attached);
+                return None;
+            }
+            Some(Self { previous, attached })
+        }
+    }
+}
+
+impl Drop for WinlogonDesktop {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetThreadDesktop(self.previous);
+            let _ = CloseDesktop(self.attached);
+        }
     }
 }
 

@@ -87,6 +87,11 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly updates = updates;
   readonly serverSettings = serverSettings;
   readonly host = host;
+  readonly autoUnlock = {
+    stored: (key: string) => invoke<boolean>("auto_unlock_stored", { key }),
+    save: (options: { key: string; password: string }) => invoke<void>("auto_unlock_save", options),
+    remove: (key: string) => invoke<void>("auto_unlock_remove", { key }),
+  };
 
   constructor() {
     super(() => invoke<string>("console_url"));
