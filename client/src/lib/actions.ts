@@ -1,6 +1,7 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
+import type { FullscreenToolbarMode } from "./fullscreen-toolbar";
 import { OS } from "./platform";
 import { RemoteSession } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
@@ -149,6 +150,27 @@ let saving: Promise<void> = Promise.resolve();
 let dirty = false;
 /** 还没存完的次数 */
 let unsaved = 0;
+let toolbarSaveRevision = 0;
+
+/** 通用设置和工具栏共用一个偏好；一次只保存一个，连续选择时跳过尚未开始保存的旧值。 */
+export function setFullscreenToolbarMode(mode: FullscreenToolbarMode) {
+  const current = store.get();
+  if (current.fullscreenToolbarMode === mode && !current.fullscreenToolbarSaveFailed) return;
+  store.setFullscreenToolbarMode(mode);
+  const revision = ++toolbarSaveRevision;
+  unsaved++;
+  saving = saving.then(async () => {
+    try {
+      if (revision !== toolbarSaveRevision) return;
+      await api.setFullscreenToolbarMode(mode);
+    } catch (e) {
+      console.warn("can't save the fullscreen toolbar mode", e);
+      if (revision === toolbarSaveRevision) store.setFullscreenToolbarSaveFailed(true);
+    } finally {
+      unsaved--;
+    }
+  });
+}
 
 function saveDevices() {
   if (!store.get().devicesSaved) return;
@@ -214,8 +236,8 @@ export const renameDevice = (code: string, name: string) =>
 export const forgetDevice = (code: string) => setDevices(devices.forgetDevice(store.get().devices, code));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
-/** 等正在保存的存完（关闭窗口之前） */
-const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
+/** 等正在保存的设备和显示偏好存完（关闭窗口之前） */
+const preferencesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {
@@ -243,9 +265,9 @@ export function allowClose(): boolean {
     store.setConfirm({ kind: "close", sessions: n });
     return false;
   }
-  // 我的设备还没存完：存完再关
+  // 我的设备、显示偏好还没存完：存完再关
   if (unsaved > 0) {
-    void devicesSaved().then(() => api.frame?.destroy());
+    void preferencesSaved().then(() => api.frame?.destroy());
     return false;
   }
   return true;
@@ -254,14 +276,14 @@ export function allowClose(): boolean {
 /** 用户确认之后关闭窗口 */
 export async function closeWindow() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   await api.frame?.destroy();
 }
 
 /** 用户确认之后退出 Airhand（被控端也停下） */
 export async function quitApp() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   hostAction({ cmd: "quit" });
 }
 

@@ -8,10 +8,17 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, setFullscreenToolbarMode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
+import {
+  FULLSCREEN_TOOLBAR_MODES,
+  listenForToolbarShortcut,
+  manualToolbarPointer,
+  type FullscreenToolbarMode,
+  type ManualToolbarReveal,
+} from "../lib/fullscreen-toolbar";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
@@ -182,11 +189,77 @@ export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement
   return revealed;
 }
 
+/** 全屏远程画面使用全局设置，组合键临时唤出时的状态属于当前窗口。终端仍使用上面的自动隐藏。 */
+export function useFullscreenToolbarReveal(
+  active: boolean,
+  toolbar: RefObject<HTMLElement | null>,
+  mode: FullscreenToolbarMode,
+  win: Window = window,
+  menuOpen = false,
+) {
+  const auto = useToolbarReveal(active && mode === "auto", toolbar, win);
+  const [manual, setManual] = useState<ManualToolbarReveal>("hidden");
+  const manualState = useRef<ManualToolbarReveal>("hidden");
+  const enabled = useRef(false);
+  const inside = useRef(false);
+  const keepOpen = useRef(false);
+  const set = useCallback((next: ManualToolbarReveal) => {
+    if (manualState.current === next) return;
+    manualState.current = next;
+    setManual(next);
+  }, []);
+  const hiddenMode = active && mode === "hidden";
+  useLayoutEffect(() => {
+    enabled.current = hiddenMode;
+    inside.current = false;
+    set("hidden");
+  }, [hiddenMode, set]);
+  useLayoutEffect(() => {
+    keepOpen.current = menuOpen;
+    if (!menuOpen && !inside.current) set(manualToolbarPointer(manualState.current, false, false));
+  }, [menuOpen, set]);
+  useEffect(() => {
+    const doc = win.document;
+    const removeShortcut = listenForToolbarShortcut(win, () => enabled.current, () => {
+      if (manualState.current !== "hidden") return;
+      set("waiting");
+      // 锁定着鼠标时也要能操作唤出的工具栏；再点远程画面时照原来的模式重新锁定。
+      if (doc.pointerLockElement) doc.exitPointerLock();
+    });
+    const updatePointer = (hit: boolean) => {
+      if (!enabled.current || manualState.current === "hidden") return;
+      inside.current = hit;
+      set(manualToolbarPointer(manualState.current, hit, keepOpen.current));
+    };
+    const onPointer = (e: PointerEvent) => {
+      const target = e.target;
+      // 弹出菜单也在工具栏里；用实际命中的元素，避免刚从屏幕中央唤出时立即收起。
+      updatePointer(!!target && "nodeType" in target && !!toolbar.current?.contains(target as Node));
+    };
+    const onLeave = (e: MouseEvent) => {
+      if (!e.relatedTarget) updatePointer(false);
+    };
+    win.addEventListener("pointermove", onPointer, true);
+    win.addEventListener("pointerdown", onPointer, true);
+    win.addEventListener("pointerover", onPointer, true);
+    doc.addEventListener("mouseout", onLeave);
+    return () => {
+      removeShortcut();
+      win.removeEventListener("pointermove", onPointer, true);
+      win.removeEventListener("pointerdown", onPointer, true);
+      win.removeEventListener("pointerover", onPointer, true);
+      doc.removeEventListener("mouseout", onLeave);
+    };
+  }, [toolbar, win, set]);
+  return active && (mode === "visible" || (mode === "auto" ? auto : manual !== "hidden"));
+}
+
 export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
   const immersive = useStore((st) => st.immersive);
+  const toolbarMode = useStore((st) => st.fullscreenToolbarMode);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
@@ -205,7 +278,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
       s.closedReason?.kind === "pairingUnavailable" ||
       s.closedReason?.kind === "hostKeyChanged");
   const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
+  const revealed = useFullscreenToolbarReveal(immersive, toolbarRef, toolbarMode, window, menu !== null);
+  const hiddenToolbar = immersive && toolbarMode === "hidden";
+  useLayoutEffect(() => {
+    if (hiddenToolbar && !revealed) setMenu(null);
+  }, [hiddenToolbar, revealed]);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -256,9 +333,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
 
   return (
-    <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+    <div className={`session-view ${immersive ? "immersive" : ""} ${hiddenToolbar ? "toolbar-hidden-mode" : ""}`}>
+      {immersive && toolbarMode === "auto" && <div className="hot-edge" />}
+      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`} inert={hiddenToolbar && !revealed}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
           {immersive && multi ? (
@@ -888,6 +965,8 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
 /** 显示方式：适应窗口 / 原始大小 / 本地放大，以及原始大小时的滚屏方式（见 scroll-style.ts） */
 function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const scrollStyle = useStore((st) => st.scrollStyle);
+  const toolbarMode = useStore((st) => st.fullscreenToolbarMode);
+  const toolbarSaveFailed = useStore((st) => st.fullscreenToolbarSaveFailed);
   // 放大时只用滚动条（自动滚动、边缘滚动只用在 1:1）：滚屏方式先不能选，原因写在 title 里
   const zoomed = s.scaleMode === "native" && s.zoom !== 1;
   return (
@@ -935,6 +1014,23 @@ function ScaleMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
           {t(`scroll.${m}`)}
         </button>
       ))}
+      <div className="dd-sep" />
+      <div className="dd-title pop-title">{t("toolbar.fullscreen")}</div>
+      {FULLSCREEN_TOOLBAR_MODES.map((mode) => (
+        <button
+          key={mode}
+          className={`dd-item ${toolbarMode === mode ? "active" : ""}`}
+          aria-pressed={toolbarMode === mode}
+          onClick={() => {
+            setFullscreenToolbarMode(mode);
+            onClose();
+          }}
+        >
+          {t(`toolbar.${mode}`)}
+        </button>
+      ))}
+      <div className="dd-foot muted small">{t("toolbar.revealHint")}</div>
+      {toolbarSaveFailed && <div className="dd-foot muted small" role="status">{t("toolbar.saveFailed")}</div>}
     </Dropdown>
   );
 }

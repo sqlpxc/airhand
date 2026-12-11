@@ -2688,7 +2688,7 @@ label.row-title {
   z-index: 6;
 }
 .session-view.immersive .toolbar.revealed,
-.session-view.immersive:has(.popover) .toolbar {
+.session-view.immersive:not(.toolbar-hidden-mode):has(.popover) .toolbar {
   transform: translate(-50%, 0);
 }
 
@@ -2755,6 +2755,16 @@ label.row-title {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
+}
+.popout-toolbar-mode {
+  max-width: 132px;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
 }
 .popout.immersive .popout-bar {
   top: 8px;

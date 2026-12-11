@@ -1,10 +1,11 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
-// 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
+// 和对方无关，存在 WebView / 浏览器的 localStorage 里。全屏工具栏设置在桌面版由 config.toml 持久化；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { loadFullscreenToolbarMode, type FullscreenToolbarMode } from "./fullscreen-toolbar";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { RemoteSession } from "./session";
@@ -87,6 +88,9 @@ interface State {
   update: UpdateStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  /** 全屏远程画面的工具栏（所有桌面会话通用） */
+  fullscreenToolbarMode: FullscreenToolbarMode;
+  fullscreenToolbarSaveFailed: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -169,6 +173,8 @@ let state: State = {
   update: null,
   decoders: ["h264"],
   immersive: false,
+  fullscreenToolbarMode: loadFullscreenToolbarMode(),
+  fullscreenToolbarSaveFailed: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
@@ -281,6 +287,9 @@ export const store = {
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
+  setFullscreenToolbarMode: (fullscreenToolbarMode: FullscreenToolbarMode) =>
+    set({ fullscreenToolbarMode, fullscreenToolbarSaveFailed: false }),
+  setFullscreenToolbarSaveFailed: (fullscreenToolbarSaveFailed: boolean) => set({ fullscreenToolbarSaveFailed }),
 
   // ── 标签 ──
 

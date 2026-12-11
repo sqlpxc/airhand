@@ -16,6 +16,7 @@ import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { FullscreenToolbarMode } from "./fullscreen-toolbar";
 import type { ThemePref } from "./theme";
 
 export type Codec = "h264" | "h265" | "av1";
@@ -621,6 +622,8 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 全屏工具栏的显示方式：桌面版记在 config.toml，网页版记在 localStorage。 */
+  setFullscreenToolbarMode(mode: FullscreenToolbarMode): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

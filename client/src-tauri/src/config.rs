@@ -136,6 +136,35 @@ impl HwEncoderPref {
     }
 }
 
+/// 全屏远程画面的控制栏显示方式（`fullscreen_toolbar`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenToolbarMode {
+    Visible,
+    #[default]
+    Auto,
+    Hidden,
+}
+
+impl FullscreenToolbarMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Visible => "visible",
+            Self::Auto => "auto",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    fn from_code(s: &str) -> Option<Self> {
+        match s {
+            "visible" => Some(Self::Visible),
+            "auto" => Some(Self::Auto),
+            "hidden" => Some(Self::Hidden),
+            _ => None,
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -149,6 +178,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
+    /// 全屏远程画面的工具栏：始终显示 / 自动隐藏（默认）/ 始终隐藏。
+    pub fullscreen_toolbar: FullscreenToolbarMode,
     /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
@@ -192,6 +223,7 @@ impl Default for Settings {
             autostart: true,
             language: None,
             theme: crate::theme::Theme::System,
+            fullscreen_toolbar: FullscreenToolbarMode::Auto,
             privacy_mode: true,
             lock_on_end: true,
             remote_terminal: true,
@@ -350,6 +382,12 @@ fn parse(text: &str) -> Result<Settings> {
         match crate::theme::Theme::from_code(v) {
             Some(t) => s.theme = t,
             None => warn!("config.toml: unknown theme {v:?}, following the system"),
+        }
+    }
+    if let Some(v) = doc.get("fullscreen_toolbar").and_then(Item::as_str) {
+        match FullscreenToolbarMode::from_code(v) {
+            Some(mode) => s.fullscreen_toolbar = mode,
+            None => warn!("config.toml: unknown fullscreen_toolbar {v:?}, using auto"),
         }
     }
     #[cfg(target_os = "linux")]
@@ -828,6 +866,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_theme(&mut doc, t);
     }
+    if let Some(mode) = old
+        .get("fullscreen_toolbar")
+        .and_then(Item::as_str)
+        .and_then(FullscreenToolbarMode::from_code)
+    {
+        put_fullscreen_toolbar(&mut doc, mode);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1137,6 +1182,39 @@ fn theme_note() -> String {
         "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
         "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
     )
+}
+
+/// 保存全屏远程画面的工具栏显示方式。
+pub fn save_fullscreen_toolbar(mode: FullscreenToolbarMode) -> Result<()> {
+    edit(|doc| {
+        put_fullscreen_toolbar(doc, mode);
+        Ok(())
+    })
+}
+
+fn put_fullscreen_toolbar(doc: &mut DocumentMut, mode: FullscreenToolbarMode) {
+    put_setting(
+        doc,
+        "fullscreen_toolbar",
+        toml_edit::value(mode.code()),
+        fullscreen_toolbar_note,
+    );
+}
+
+fn fullscreen_toolbar_note() -> String {
+    tr!(
+        "# 全屏远程画面的工具栏：\"visible\"（始终显示）、\"auto\"（自动隐藏，默认）、\"hidden\"（始终隐藏，Ctrl+Alt+Home 唤出）\n",
+        "# Fullscreen remote desktop toolbar: \"visible\" (always show), \"auto\" (auto hide, default), \"hidden\" (always hide, Ctrl+Alt+Home to reveal)\n"
+    )
+}
+
+/// Windows 安装版的配置由服务写入，控制台读取实际文件确认保存完成。
+#[cfg(windows)]
+pub fn saved_fullscreen_toolbar() -> Option<FullscreenToolbarMode> {
+    let doc: DocumentMut = read_text()?.parse().ok()?;
+    doc.get("fullscreen_toolbar")
+        .and_then(Item::as_str)
+        .and_then(FullscreenToolbarMode::from_code)
 }
 
 /// 保存"结束远程后锁屏"（主窗口的设置里切换的）
@@ -2191,6 +2269,40 @@ mod tests {
 
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(parse(&again).unwrap().theme, Theme::Dark);
+    }
+
+    #[test]
+    fn fullscreen_toolbar_is_saved() {
+        use FullscreenToolbarMode::*;
+        assert_eq!(parse("").unwrap().fullscreen_toolbar, Auto);
+        assert_eq!(
+            parse("fullscreen_toolbar = \"invalid\"")
+                .unwrap()
+                .fullscreen_toolbar,
+            Auto
+        );
+        for mode in [Visible, Auto, Hidden] {
+            let text = format!("fullscreen_toolbar = {:?}", mode.code());
+            assert_eq!(parse(&text).unwrap().fullscreen_toolbar, mode);
+        }
+
+        let mut doc: DocumentMut = template().parse().unwrap();
+        put_fullscreen_toolbar(&mut doc, Visible);
+        put_fullscreen_toolbar(&mut doc, Auto);
+        put_fullscreen_toolbar(&mut doc, Hidden);
+        let text = doc.to_string();
+        assert_eq!(text.matches("fullscreen_toolbar = ").count(), 1);
+        assert_eq!(
+            text.matches(fullscreen_toolbar_note().lines().next().unwrap())
+                .count(),
+            1
+        );
+        assert!(
+            text.find("fullscreen_toolbar = \"hidden\"").unwrap() < text.find("[code]").unwrap()
+        );
+        assert_eq!(parse(&text).unwrap().fullscreen_toolbar, Hidden);
+        let again = regenerate(Some(&text)).unwrap().to_string();
+        assert_eq!(parse(&again).unwrap().fullscreen_toolbar, Hidden);
     }
 
     /// 我的设备写在 [code] 后面，带一段说明；再次保存时整个换掉，说明只有一份；删光了就没有 [[device]]

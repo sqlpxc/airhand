@@ -7,6 +7,7 @@ import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, 
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 import { THEME_KEY, type ThemePref } from "../theme";
+import { FULLSCREEN_TOOLBAR_KEY, type FullscreenToolbarMode } from "../fullscreen-toolbar";
 
 /** 一个会话的剪贴板同步 */
 interface Clip {
@@ -210,6 +211,9 @@ class WebConsole extends ConsoleLink implements Backend {
     } catch {
       // 浏览器不让用存储：只在这次有效
     }
+  }
+  async setFullscreenToolbarMode(mode: FullscreenToolbarMode) {
+    localStorage.setItem(FULLSCREEN_TOOLBAR_KEY, mode);
   }
   onLangChanged() {
     return () => {};
