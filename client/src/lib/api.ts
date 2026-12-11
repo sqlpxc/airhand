@@ -624,6 +624,7 @@ export interface Backend {
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
+  setShortcutCapture?(label: string, enabled: boolean, onKey: (edge: [string, boolean]) => void): Promise<void>;
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;

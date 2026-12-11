@@ -11,6 +11,7 @@ import {
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
+import { useShortcutCapture } from "../lib/shortcut-capture";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
 import { errorText, gamepadHint, noticeText, problemText, sessionStateText } from "../lib/messages";
@@ -249,6 +250,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const shortcuts = useStore(st => st.systemShortcuts);
+  const shortcutError = useShortcutCapture(s.screen, "main", live && shortcuts);
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
@@ -455,6 +458,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         {t(c.label)}
                       </button>
                     ))}
+                <label className="dd-item toggle">
+                  <span>{t("session.systemShortcuts")}</span>
+                  <input type="checkbox" className="switch" checked={shortcuts}
+                    onChange={e => { store.setSystemShortcuts(e.target.checked); closeMenu(); }} />
+                </label>
+                {shortcuts && shortcutError && <div role="status" className="dd-foot">{shortcutError}</div>}
                 {s.hostPlatform === "mac" && (
                   <>
                     <div className="dd-sep" />

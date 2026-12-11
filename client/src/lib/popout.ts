@@ -27,7 +27,7 @@ const FULLSCREEN_SETTLE_MS = 1500;
 // macOS 桌面版只用窗口全屏（见 actions.ts 的 WEB_FULLSCREEN）
 const WEB_FULLSCREEN = !(api.kind === "desktop" && OS === "mac");
 
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
+
 
 let seq = 0;
 /** 开着的弹出窗口：主窗口关掉、刷新时一起关（网页版；桌面版控制台关掉时 Rust 那边也会关） */
@@ -253,13 +253,10 @@ export class Popout {
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
     const doc = this.doc;
-    const keyboard = (this.win.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
     if (WEB_FULLSCREEN && on) {
       // 先进入网页全屏（键盘锁定的前提），再让窗口全屏
       if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
     } else if (WEB_FULLSCREEN) {
-      keyboard?.unlock?.();
       if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});
     }
     if (this.closed) return;

@@ -3,7 +3,7 @@
 // 会话和网页版一样走 WebSocket（console.ts）：连的是本程序只监听 127.0.0.1 的服务，地址由 `console_url` 命令给出，
 // 带着随机令牌（见 src-tauri/src/console.rs）。窗口、语言、我的设备这些还是 Tauri 的命令和事件。
 // 剪贴板由 Rust 同步这台电脑的。
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
@@ -123,6 +123,11 @@ class DesktopConsole extends ConsoleLink implements Backend {
   };
 
   // 不直接用 setFullscreen：无边框窗口全屏时还要停用拖动边缘改大小（见 src-tauri/src/fullscreen.rs）
+  setShortcutCapture(label: string, enabled: boolean, onKey: (edge: [string, boolean]) => void) {
+    const keys = new Channel<[string, boolean]>(onKey);
+    return invoke<void>("set_shortcut_capture", { label, enabled, keys });
+  }
+
   setWindowFullscreen(on: boolean) {
     return invoke<void>("set_fullscreen", { on });
   }

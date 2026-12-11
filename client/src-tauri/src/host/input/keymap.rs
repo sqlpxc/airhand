@@ -11,9 +11,25 @@ pub enum Key {
     Vk(u16),
 }
 
-pub fn lookup(code: &str) -> Option<Key> {
-    use Key::{Scan, Vk};
-    let k = match code {
+// Both directions use the same physical-key table. Aliases decode to the canonical DOM name.
+macro_rules! physical_keys {
+    ($($name:literal $(| $alias:literal)* => $kind:ident($($arg:literal),+)),+ $(,)?) => {
+        pub fn lookup(code: &str) -> Option<Key> {
+            match code {
+                $($name $(| $alias)* => Some(Key::$kind($($arg),+)),)+
+                _ => None,
+            }
+        }
+        pub fn dom_code(key: Key) -> Option<&'static str> {
+            match key {
+                $(Key::$kind($($arg),+) => Some($name),)+
+                _ => None,
+            }
+        }
+    }
+}
+
+physical_keys! {
         "Escape" => Scan(0x01, false),
         "Digit1" => Scan(0x02, false),
         "Digit2" => Scan(0x03, false),
@@ -163,7 +179,30 @@ pub fn lookup(code: &str) -> Option<Key> {
         "MediaSelect" => Scan(0x6D, true),
         // 无单一扫描码
         "Pause" => Vk(0x13),
-        _ => return None,
-    };
-    Some(k)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_keys_round_trip_across_capture_and_injection() {
+        for code in [
+            "MetaLeft",
+            "MetaRight",
+            "ControlLeft",
+            "AltRight",
+            "ArrowLeft",
+            "ArrowRight",
+            "Tab",
+            "KeyV",
+            "Numpad4",
+            "NumLock",
+            "Pause",
+        ] {
+            assert_eq!(lookup(code).and_then(dom_code), Some(code));
+        }
+        assert_eq!(lookup("OSLeft").and_then(dom_code), Some("MetaLeft"));
+        assert_ne!(lookup("ArrowLeft"), lookup("Numpad4"));
+    }
 }

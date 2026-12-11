@@ -30,6 +30,7 @@ mod devices;
 mod e2e;
 mod ephemeral;
 mod fullscreen;
+mod shortcut_capture;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
@@ -1046,6 +1047,7 @@ pub fn run() {
             host_state,
             app_action,
             clipboard_text,
+            shortcut_capture::set_shortcut_capture,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,
@@ -1156,6 +1158,11 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if matches!(event, WindowEvent::Destroyed)
+                || (!cfg!(windows) && matches!(event, WindowEvent::Focused(false))) {
+                let label = window.label().to_owned();
+                let _ = window.run_on_main_thread(move || shortcut_capture::release(&label));
+            }
             if window.label() == CONSOLE && matches!(event, WindowEvent::Destroyed) {
                 on_console_destroyed(window.app_handle());
             }

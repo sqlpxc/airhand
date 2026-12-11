@@ -267,10 +267,6 @@ export async function quitApp() {
 
 // ── 全屏 ──
 
-// Keyboard Lock API：全屏时捕获 Win、Alt+Tab 等系统快捷键并发送给远端
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
-const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-
 // macOS 桌面版只用窗口全屏：WKWebView 不支持键盘锁定，网页全屏没有用处，
 // 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
@@ -280,9 +276,7 @@ export async function applyFullscreen(on: boolean) {
   if (WEB_FULLSCREEN && on) {
     // 先进入网页全屏（Keyboard Lock 的前提），再让窗口全屏
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    await keyboardApi()?.lock?.().catch(() => {});
   } else if (WEB_FULLSCREEN) {
-    keyboardApi()?.unlock?.();
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
   }
   await api.setWindowFullscreen(on).catch(() => {});

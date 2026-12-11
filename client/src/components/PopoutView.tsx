@@ -4,6 +4,7 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
+import { useShortcutCapture } from "../lib/shortcut-capture";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
@@ -49,6 +50,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   const bar = useRef<HTMLElement>(null);
   const revealed = useToolbarReveal(fullscreen, bar, p.win);
   const live = s.state === "live";
+  const shortcuts = useStore(st => st.systemShortcuts);
+  const shortcutError = useShortcutCapture(p.screen, p.label, live && shortcuts);
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
 
@@ -81,6 +84,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           <IconPopIn size={17} />
         </button>
       </header>
+      {shortcuts && shortcutError && <div className="toast">{shortcutError}</div>}
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">

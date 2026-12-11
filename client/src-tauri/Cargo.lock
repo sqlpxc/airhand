@@ -74,6 +74,7 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "gtk",
  "libc",
  "libpulse-binding",
  "objc2",

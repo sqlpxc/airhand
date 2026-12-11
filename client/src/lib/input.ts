@@ -251,6 +251,7 @@ export class RemoteInput {
     this.scheduled = false;
     this.queue = [];
     this.pressed.clear();
+    this.swallowed.clear();
     this.buttons = 0;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
@@ -266,6 +267,7 @@ export class RemoteInput {
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
     this.pressed.clear();
+    this.swallowed.clear();
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
@@ -502,6 +504,12 @@ export class RemoteInput {
       c.addEventListener(name, fn as EventListener, { ...opts, signal });
     const doc = this.doc;
     if (doc) {
+      doc.defaultView?.addEventListener("blur", () => {
+        if (this._interactive && (this.pressed.size || this.buttons)) {
+          this.cancelEscHold();
+          this.releaseAll();
+        }
+      }, { signal });
       doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
       doc.addEventListener("pointerlockerror", () => {
         this.lockPending = false;

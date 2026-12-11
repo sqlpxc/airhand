@@ -6,7 +6,7 @@
 #[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(windows)]
-mod keymap;
+pub(crate) mod keymap;
 #[cfg(target_os = "macos")]
 mod mackeys;
 #[cfg(target_os = "macos")]
