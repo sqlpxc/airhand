@@ -13,7 +13,7 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::session::{ByeReason, HostHello, HostMsg, InputEvent, Notice};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -222,7 +222,7 @@ impl Platform for Phone {
         }
     }
 
-    async fn event(&mut self, event: Self::Event) -> Result<()> {
+    async fn event(&mut self, event: Self::Event) -> Result<Option<ByeReason>> {
         match event {
             Ok(msg) => {
                 let lane = msg.lane();
@@ -241,7 +241,7 @@ impl Platform for Phone {
             // 发送端在 Shared 里，会话拿着 Shared：不会发生
             Err(broadcast::error::RecvError::Closed) => bail!("the broadcast channel closed"),
         }
-        Ok(())
+        Ok(None)
     }
 
     fn video_stalled(&self) -> bool {

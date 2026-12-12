@@ -128,6 +128,8 @@ airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" 
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+# Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
+gio = "0.18"
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xtest", "xkb"] }
 # 剪贴板里的文件：对方复制的文件放在一个 FUSE 文件系统里，粘贴时才取（见 src/clipfiles/linux.rs）。
 # 不链接 libfuse：经 fusermount3 挂载

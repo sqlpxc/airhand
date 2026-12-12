@@ -570,7 +570,9 @@
 
     <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
-    <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
+    <string name="notice_wayland">Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接</string>
+    <string name="notice_wayland_waiting">正在等待对方在系统对话框中选择屏幕并允许共享</string>
+    <string name="notice_wayland_input">对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
     <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>

@@ -577,7 +577,9 @@
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>
-    <string name="notice_wayland">The other computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Log in with an X11 (Xorg) session there</string>
+    <string name="notice_wayland">Wayland screen sharing failed. Check the desktop portal, PipeWire and gstreamer1.0-pipewire on the remote computer, then reconnect</string>
+    <string name="notice_wayland_waiting">Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog</string>
+    <string name="notice_wayland_input">The Wayland desktop did not grant full keyboard and mouse access. To control it, reconnect and allow both devices if offered</string>
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>

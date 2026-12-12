@@ -25,8 +25,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    ByeReason, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings,
+    StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -45,6 +45,8 @@ use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
 use super::virtual_display::{self, Lease, Privacy};
+#[cfg(target_os = "linux")]
+use super::wayland;
 use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
@@ -239,9 +241,13 @@ struct Desktop {
     /// 每一路画面的编码管线（第 `i` 项是第 `i` 路，一共 [`MAX_STREAMS`] 项）
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
-    injector: InjectorThread,
+    injector: Option<InjectorThread>,
+    /// Wayland：握手确认之后才向本机用户请求授权，等待时照常处理 Ping 和断开。
+    #[cfg(target_os = "linux")]
+    portal: Option<wayland::Portal>,
     sound: Option<AudioSubscription>,
-    clip: ClipSync,
+    /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
+    clip: Option<ClipSync>,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
@@ -317,6 +323,8 @@ enum Tick {
     Audio(Option<String>),
     Permissions,
     Displays,
+    #[cfg(target_os = "linux")]
+    Portal(wayland::Event),
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
     Mic(mic::Status),
     /// 别的会话放开了麦克风，或者该再找一次设备了
@@ -355,9 +363,11 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector: None,
+            #[cfg(target_os = "linux")]
+            portal: None,
             sound: None,
-            clip: ClipSync::new(),
+            clip: None,
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
@@ -479,9 +489,9 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
-        if moved {
+        if moved && let Some(injector) = &mut self.injector {
             // 按着的鼠标键、按键不要带到另一个显示器上
-            self.injector.release_all();
+            injector.release_all();
         }
         self.cursor.lock().unwrap().set_streams(self.view.len());
         for stream in 0..self.pipelines.len() {
@@ -510,7 +520,7 @@ impl Desktop {
                     }
                     self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
                         stream: stream as u8,
-                        display: n.display,
+                        display: self.source(n.display),
                         settings: self.stream_settings(stream),
                         video: self.video[stream].clone(),
                         out: self.out.clone(),
@@ -528,6 +538,46 @@ impl Desktop {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
         moved
+    }
+
+    fn source(&self, index: u8) -> capture::Source {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &self.portal {
+            return capture::Source::Wayland(portal.session.clone().expect("shared screen"), index);
+        }
+        capture::Source::Display(index)
+    }
+
+    fn enable_input(&mut self, injector: InjectorThread) {
+        self.injector = Some(injector);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        self.clip = Some(ClipSync::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn shared(&mut self, session: Arc<wayland::Session>) -> Result<()> {
+        let input_missing = session.devices != (wayland::KEYBOARD | wayland::POINTER);
+        self.displays = session.displays();
+        self.presence.confirmed(self.session_id);
+        if session.devices != 0 {
+            self.enable_input(InjectorThread::wayland(session.clone()));
+            self.gamepads.confirmed();
+        }
+        let portal = self.portal.as_mut().expect("Wayland session");
+        portal.session = Some(session);
+        let view = resolve_view(&portal.view, self.displays.len(), MAX_STREAMS);
+        let audio = portal.audio;
+        self.apply_view(view).await;
+        self.out.send(&self.displays_msg())?;
+        self.out
+            .send(&notice(permission_notice((false, input_missing))))?;
+        if audio {
+            self.subscribe_audio()?;
+        }
+        Ok(())
     }
 
     /// 每一路画面对应的显示器（鼠标坐标按它换算）；列不出显示器时是一个占位的
@@ -581,11 +631,10 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
+        let (mut displays, codecs, encoder_notice) = tokio::task::spawn_blocking(|| {
             (
                 capture::displays(),
                 super::encoder::available_codecs(),
-                capture::environment_notice(),
                 super::encoder::environment_notice(),
             )
         })
@@ -630,11 +679,18 @@ impl Platform for Desktop {
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
         }))?;
-        if self.displays.is_empty() {
-            self.out.send(&notice(Notice::NoDisplays))?;
+        // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
+        #[cfg(target_os = "linux")]
+        if wayland::active() {
+            self.portal = Some(wayland::Portal::new(start.view, start.audio));
+            self.out.send(&notice(permission_notice((true, true))))?;
+        } else {
+            self.enable_input(InjectorThread::new());
         }
-        if let Some(n) = env_notice {
-            self.out.send(&notice(n))?;
+        #[cfg(not(target_os = "linux"))]
+        self.enable_input(InjectorThread::new());
+        if self.displays.is_empty() && self.injector.is_some() {
+            self.out.send(&notice(Notice::NoDisplays))?;
         }
         // Windows 被标记成了 Windows To Go：只能软件编码，告诉控制端为什么、怎么办
         if let Some(n) = encoder_notice {
@@ -648,7 +704,7 @@ impl Platform for Desktop {
         // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
-        if start.audio {
+        if start.audio && self.injector.is_some() {
             self.subscribe_audio()?;
         }
         let status = mic::probe(self.session_id).await;
@@ -667,6 +723,12 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal {
+            // 还没同意共享不算远程控制：取消授权不能导致锁屏。
+            portal.confirmed();
+            return;
+        }
         self.presence.confirmed(self.session_id);
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
@@ -680,7 +742,23 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal
+            && portal.session.is_none()
+        {
+            // 只记住观看偏好。授权前收到的输入不能在同意之后补放，也不读写剪贴板。
+            match req {
+                Request::Settings(s) => self.settings = s,
+                Request::View(view) => portal.view = view,
+                Request::Audio(audio) => portal.audio = audio,
+                Request::ClipboardFiles(offer) => offer.ready(),
+                _ => {}
+            }
+            return Ok(());
+        }
         match req {
+            // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
+            Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
@@ -696,7 +774,9 @@ impl Platform for Desktop {
                 }
                 if !events.is_empty() {
                     let displays = self.stream_displays();
-                    self.injector.handle(events, &displays);
+                    if let Some(injector) = &mut self.injector {
+                        injector.handle(events, &displays);
+                    }
                 }
             }
             Request::Settings(s) => {
@@ -724,9 +804,16 @@ impl Platform for Desktop {
                     self.out.send(&self.displays_msg())?;
                 }
             }
-            Request::Clipboard(text) => self.clip.apply(text),
+            Request::Clipboard(text) => {
+                if let Some(clip) = &self.clip {
+                    clip.apply(text);
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            Request::ClipboardFiles(offer) => match &self.clip {
+                Some(clip) => clip.apply_files(offer),
+                None => offer.ready(),
+            },
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
@@ -758,8 +845,16 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let portal = async {
+            #[cfg(target_os = "linux")]
+            if let Some(portal) = &mut self.portal {
+                return Tick::Portal(portal.next().await);
+            }
+            std::future::pending().await
+        };
         tokio::select! {
-            _ = self.clip_tick.tick() => Tick::Clipboard,
+            event = portal => event,
+            _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
@@ -779,10 +874,21 @@ impl Platform for Desktop {
         }
     }
 
-    async fn event(&mut self, tick: Tick) -> Result<()> {
+    async fn event(&mut self, tick: Tick) -> Result<Option<ByeReason>> {
         let session_id = self.session_id;
         match tick {
-            Tick::Clipboard => match self.clip.poll() {
+            #[cfg(target_os = "linux")]
+            Tick::Portal(event) => match event {
+                wayland::Event::Started(session) => self.shared(session).await?,
+                // 取消或撤销授权算本机断开；即使控制端不回应，也要停止整个会话。
+                wayland::Event::Closed => return Ok(Some(ByeReason::Kicked)),
+                wayland::Event::Failed => {
+                    self._awake = None;
+                    self.out.send(&notice(permission_notice((false, false))))?;
+                    self.out.send(&notice(Notice::Wayland))?;
+                }
+            },
+            Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
                     if let Some(f) = &self.files {
@@ -831,6 +937,18 @@ impl Platform for Desktop {
             // （例如把显示器转成竖屏后宽高对调）。更新列表并告诉控制端；采集线程自己会重新打开。
             // 正在看的显示器换了序号就跟着它走，被拔掉了就改看主显示器
             Tick::Displays => {
+                #[cfg(target_os = "linux")]
+                if let Some(portal) = &self.portal {
+                    if let Some(s) = &portal.session {
+                        // 只有门户没给逻辑尺寸的屏幕需要用实际帧大小更新；屏幕列表在授权期间固定。
+                        let now = s.displays();
+                        if now != self.displays {
+                            self.displays = now;
+                            self.out.send(&self.displays_msg())?;
+                        }
+                    }
+                    return Ok(None);
+                }
                 let (now, fill_in) = tokio::task::spawn_blocking(|| {
                     (capture::displays(), virtual_display::filling_in())
                 })
@@ -878,7 +996,7 @@ impl Platform for Desktop {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// 在看的任何一路画面很久没有确认了
@@ -895,7 +1013,13 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
-        self.injector.cancel();
+        if let Some(injector) = &mut self.injector {
+            injector.cancel();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.portal = None;
+        }
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
@@ -923,6 +1047,41 @@ mod tests {
 
     fn view(displays: &[u8]) -> Vec<StreamView> {
         displays.iter().copied().map(StreamView::display).collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn waiting_for_wayland_only_keeps_viewing_preferences() {
+        let (out, mut control, _bulk) = airhand_link::host::queue::channel();
+        let senders = Senders {
+            out,
+            video: vec![],
+            audio: mpsc::channel(1).0,
+            files: None,
+        };
+        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32]);
+        desktop.portal = Some(wayland::Portal::new(Vec::new(), false));
+        for request in [
+            Request::View(view(&[1])),
+            Request::Audio(true),
+            Request::Mic(true),
+            Request::Input(vec![InputEvent::ReleaseAll]),
+        ] {
+            desktop.request(request).await.unwrap();
+        }
+        desktop.event(Tick::Displays).await.unwrap();
+        let portal = desktop.portal.as_ref().unwrap();
+        assert_eq!(portal.view, view(&[1]));
+        assert!(portal.audio);
+        assert!(desktop.view.is_empty() && desktop.displays.is_empty());
+        assert!(desktop.sound.is_none() && !desktop.mic.wanted);
+        assert!(desktop.injector.is_none() && desktop.clip.is_none());
+        assert!(control.try_recv().is_none());
+        let closed = Tick::Portal(wayland::Event::Closed);
+        assert_eq!(
+            desktop.event(closed).await.unwrap(),
+            Some(ByeReason::Kicked)
+        );
     }
 
     #[test]

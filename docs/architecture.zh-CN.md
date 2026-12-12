@@ -166,6 +166,8 @@ Android 被控端只有一个编码器，但每个观看者分别计在途字节
 
 Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服务)）：
 
+**Wayland** 下 Linux 被控端在控制端确认握手后才单独申请桌面门户会话，共享开始时发出选中的显示器列表。GStreamer 从门户提供的 PipeWire 连接采集画面（`pipewiresrc` → `videoconvert` → `appsink`），只留最新一帧。不同授权不共用采集。键鼠事件交给 RemoteDesktop 门户，按键用 evdev 码，绝对坐标按各流的逻辑尺寸换算，和视频分辨率无关。合成器支持时由它把光标画进画面。下表的 Linux 一栏列的是 X11 路径。
+
 | 环节 | Windows | macOS | Linux（X11） | Android |
 |---|---|---|---|---|
 | 屏幕采集 | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM 共享内存 + DAMAGE 变化通知，RandR 多显示器 | MediaProjection（虚拟显示器直接输出到编码器） |

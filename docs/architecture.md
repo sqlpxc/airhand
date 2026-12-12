@@ -166,6 +166,8 @@ A resume token has two halves: the first is the server's signature (with its own
 
 On Windows all of this runs in the system service (see [Windows service](#windows-service)):
 
+On **Wayland** the Linux host opens a private desktop portal session only after handshake confirmation. It sends the selected displays when sharing starts. Each capture reads a portal-provided PipeWire connection through GStreamer (`pipewiresrc` → `videoconvert` → `appsink`), keeping only the latest frame. Different grants never share a capture. The RemoteDesktop portal receives evdev codes and absolute coordinates relative to the stream's logical size, not the video resolution. Where supported the compositor embeds the pointer. The table below describes the X11 path.
+
 | Stage | Windows | macOS | Linux (X11) | Android |
 |---|---|---|---|---|
 | Screen capture | DXGI Desktop Duplication | ScreenCaptureKit | MIT-SHM shared memory + DAMAGE change notifications; RandR for multiple monitors | MediaProjection (a virtual display rendering straight into the encoder) |

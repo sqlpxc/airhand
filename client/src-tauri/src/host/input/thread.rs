@@ -78,6 +78,11 @@ impl InjectorThread {
         Self::spawn(Injector::new)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn wayland(session: Arc<crate::host::wayland::Session>) -> Self {
+        Self::spawn(move || super::wayland::WaylandInjector::new(session))
+    }
+
     /// `make` 在注入线程上调用：注入器不用能在线程之间传
     fn spawn<I: Inject>(make: impl FnOnce() -> I + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();

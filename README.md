@@ -57,7 +57,7 @@ See [How it works → Video](docs/architecture.md#video) for details.
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | Installed; for all users the host runs as a system service |
 | macOS 13+ | ✅ | ✅ | The host needs the Screen & System Audio Recording and Accessibility permissions |
-| Linux | ✅ | ✅ | The host supports X11 desktops only; hardware encoding via GStreamer VA-API / NVENC with OpenH264 fallback |
+| Linux | ✅ | ✅ | X11 and [Wayland](docs/usage.md#host-default) (local approval per connection, RemoteDesktop portal required for input); GStreamer VA-API / NVENC with OpenH264 fallback |
 | Android 7+ phones / tablets | ✅ | ✅ | Can only be watched until the accessibility service is turned on; the controller connects to one device at a time |
 | Android TV / Google TV | — | View only | Operated entirely with the remote |
 | iOS / iPadOS 17+ | View only | ✅ | Sharing uses the system screen broadcast; iOS doesn't allow controlling the device |

@@ -752,7 +752,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {s.notice && (
           <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>
             <IconWarn size={16} />
-            <span>{noticeText(s.notice)}</span>
+            <span>{noticeText(s.notice, s.hostPlatform)}</span>
           </button>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}

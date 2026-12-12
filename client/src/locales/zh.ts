@@ -507,7 +507,9 @@ export default {
 
   // 被控端发来的提示（类型，见 Rust 的 proto Notice）
   "notice.noDisplays": "对方电脑没有可采集的显示器",
-  "notice.wayland": "对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话",
+  "notice.wayland": "Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接",
+  "notice.waylandWaiting": "正在等待对方在系统对话框中选择屏幕并允许共享",
+  "notice.waylandInput": "对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标",
   "notice.captureFailed": "对方电脑的屏幕采集失败，正在重试：{detail}",
   "notice.audioFailed": "对方电脑无法采集声音，正在重试：{detail}",
   // 对方是 Mac 且缺少系统权限（两项都已授予时控制台直接撤下提示，不会显示）
