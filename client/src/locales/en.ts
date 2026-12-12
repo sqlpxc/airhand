@@ -444,6 +444,14 @@ const en: Record<MsgKey, Msg> = {
   "mic.local.failed": "Can't open this computer's microphone",
 
   // Privacy mode: the remote monitors go blank and its keyboard and mouse stop working, only the controller sees and controls it
+  "extension.toggle": "Wireless second display",
+  "extension.off": "Use this device as an extra monitor without changing what you see on the computer",
+  "extension.starting": "Adding a display. The picture will switch automatically",
+  "extension.on": "Drag windows here from the computer. Arrange the screens in its display settings. Turn off to return to your previous view",
+  "extension.privacy": "Turn off privacy mode first",
+  "extension.popouts": "Bring displays in separate windows back into this window first",
+  "extension.failed": "Could not extend the desktop. Check that the main display is on and the displays are set to extend, then try again",
+  "extension.unavailableMac": "This Mac cannot create a virtual display",
   "privacy.toggle": "Privacy mode",
   "privacy.off": "Blanks all of the remote computer's monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect",
   "privacy.starting": "Turning on: the remote computer is switching to a virtual display, this takes a few seconds",

@@ -456,6 +456,14 @@ export default {
   "mic.local.failed": "无法打开本机麦克风",
 
   // 防窥模式：对方的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了
+  "extension.toggle": "无线扩展屏",
+  "extension.off": "把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用",
+  "extension.starting": "正在添加独立显示器，画面会自动切换",
+  "extension.on": "可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面",
+  "extension.privacy": "请先关闭防窥模式",
+  "extension.popouts": "请先把单独窗口里的显示器放回来",
+  "extension.failed": "无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试",
+  "extension.unavailableMac": "这台 Mac 无法创建虚拟显示器",
   "privacy.toggle": "防窥模式",
   "privacy.off": "打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复",
   "privacy.starting": "正在打开：对方电脑正在换成虚拟显示器，要几秒钟",

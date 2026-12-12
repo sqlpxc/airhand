@@ -353,6 +353,13 @@
     <string name="scroll_section_touch">屏幕双指滑动</string>
     <string name="menu_clipboard">剪贴板</string>
     <string name="menu_displays">显示器</string>
+    <string name="extension_toggle">无线扩展屏</string>
+    <string name="extension_off">把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用</string>
+    <string name="extension_starting">正在添加独立显示器，画面会自动切换</string>
+    <string name="extension_on">可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面</string>
+    <string name="extension_privacy">请先关闭防窥模式</string>
+    <string name="extension_failed">无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试</string>
+    <string name="extension_unavailable_mac">这台 Mac 无法创建虚拟显示器</string>
     <string name="menu_fit">适应屏幕</string>
     <string name="menu_fit_desc">将放大后的画面恢复为适应屏幕大小</string>
     <string name="menu_to_landscape">切到横屏</string>

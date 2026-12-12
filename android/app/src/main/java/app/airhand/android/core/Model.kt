@@ -215,6 +215,18 @@ enum class OsKind(val wire: String) {
     }
 }
 
+/** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */
+enum class ExtensionState(val wire: String) {
+    UNAVAILABLE("unavailable"), OFF("off"), STARTING("starting"), ON("on"), PRIVACY("privacy"), FAILED("failed");
+
+    val active get() = this == STARTING || this == ON
+    val usable get() = this != UNAVAILABLE && this != PRIVACY
+
+    companion object {
+        fun fromWire(s: String?): ExtensionState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
 /**
  * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
  * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关

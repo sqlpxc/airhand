@@ -73,7 +73,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
-          : c.cmd === "privacy" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "privacy" || c.cmd === "extend" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : [c.cmd, c.sid],
         );
@@ -754,6 +754,48 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   s.micState = "unsupported";
   s.syncMic();
   assert.equal(mics().length, sent);
+});
+
+test("无线扩展屏：不能覆盖防窥或把对方自动切换的画面又切回主屏；重连等对方说能用再申请", async () => {
+  const h = sessionHarness();
+  const s = h.session;
+  Object.assign(s, { releaseAll() {} });
+  const sent = () => h.calls.filter((c) => c[0] === "extend");
+  const first = s.start();
+  h.resolve();
+  await first;
+  s.setExtension(true);
+  h.event({ type: "extension", state: "privacy" });
+  s.setExtension(true);
+  assert.deepEqual(sent(), []);
+  h.event({ type: "extension", state: "off" });
+  s.setExtension(true);
+  assert.deepEqual(sent(), [["extend", 7, true]]);
+  assert.equal(s.extensionState, "starting");
+  const displays = [
+    { index: 0, name: "Main", width: 1920, height: 1080, primary: true },
+    { index: 1, name: "Virtual", width: 1920, height: 1080, primary: false },
+  ];
+  s.wantName = "Main";
+  h.event({ type: "displays", displays, current: 1, shown: [1] });
+  h.event({ type: "extension", state: "on" });
+  s.updateView(true);
+  assert.equal(s.currentDisplay, 1);
+  assert.equal(s.cursorFor(s.input), "none");
+  assert.equal(h.calls.some((c) => c[0] === "view"), false);
+  s.sid = null;
+  const reconnect = s.start();
+  h.event({ type: "extension", state: "off" });
+  assert.equal(sent().length, 1);
+  h.resolve();
+  await reconnect;
+  assert.equal(sent().length, 2);
+  h.event({ type: "extension", state: "on" });
+  s.setExtension(false);
+  assert.deepEqual(sent().at(-1), ["extend", 7, false]);
+  h.event({ type: "extension", state: "off" });
+  assert.equal(s.extensionActive, false);
+  assert.deepEqual(h.calls.filter((c) => c[0] === "view").at(-1)[2], [{ display: 0, maxShort: 0 }]);
 });
 
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {

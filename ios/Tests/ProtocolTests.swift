@@ -100,6 +100,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
+        XCTAssertTrue(same(Commands.extend(3, true), find("extend")))
         // 远程终端（TerminalSession）
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))
@@ -138,6 +139,13 @@ final class ProtocolTests: XCTestCase {
             Input.append(&pending, e)
         }
         XCTAssertEqual(pending.compactMap { $0.int("leftX") }, [2, 3, 0])
+    }
+
+    func testExtensionStates() {
+        XCTAssertEqual(ExtensionState.allCases.map(\.rawValue), ["unavailable", "off", "starting", "on", "privacy", "failed"])
+        XCTAssertEqual(ExtensionState.fromWire("somethingNew"), .unavailable)
+        XCTAssertEqual(ExtensionState.allCases.filter(\.active), [.starting, .on])
+        XCTAssertEqual(ExtensionState.allCases.filter(\.usable), [.off, .starting, .on, .failed])
     }
 
     /// 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了

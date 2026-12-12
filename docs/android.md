@@ -21,7 +21,7 @@ On a TV, the phone entry point also switches to the TV interface.
 
 The remote screen is full screen with just one **draggable round button** (it snaps to the left / right edge) that opens the menu (with "Double-tap menu button for keyboard" on in Settings, double-tapping it shows / hides the keyboard). The top of the menu shows the device's name, video format, resolution, frame rate, latency, bitrate and path; below are the four most used actions: keyboard, sound, to portrait / landscape, disconnect; then six categories, the same as in Settings on the home screen:
 
-- **Video & display**: stats overlay, auto-rotate, fit screen (when zoomed in), quality (same presets as the desktop, plus the video format; see the quality panel in the [usage guide](usage.md)), displays (with several monitors), privacy mode (when the remote is Windows or a Mac)
+- **Video & display**: stats overlay, auto-rotate, fit screen (when zoomed in), quality (same presets as the desktop, plus the video format; see the quality panel in the [usage guide](usage.md)), displays (switch monitors or use a [wireless second display](usage.md#wireless-second-display)), privacy mode (when the remote is Windows or a Mac)
 - **Audio**: sound, A/V sync
 - **Mouse & touch**: touch input mode, mouse lock (when controlling a computer), local cursor while dragging windows, the connected mouse's wheel, two-finger scrolling on the screen
 - **Keyboard & input**: double-tap the menu button for the keyboard, clipboard (send to the remote clipboard / type it in), shortcuts (system actions when controlling a phone)

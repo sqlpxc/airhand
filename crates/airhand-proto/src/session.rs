@@ -151,6 +151,12 @@
 //! 见 [`crate::files`]。消息包在 [`HostMsg::Files`] / [`ControllerMsg::Files`] 里，走哪条通道看里面的消息。
 //! 文字和文件互相取代：剪贴板里只有最近的一样。
 //!
+//! # 无线扩展屏
+//!
+//! 支持的被控端在 Hello 后用 [`HostMsg::Extension`] 报告本会话的状态。控制端用 [`ControllerMsg::Extend`]
+//! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
+//! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
+//!
 //! # 防窥模式
 //!
 //! 控制端可以让被控端的本机屏幕看不到画面、本机的键盘鼠标不起作用，只有控制端能看、能操作
@@ -280,6 +286,26 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 本会话的无线扩展屏。没有这项功能的平台不发
+    #[n(18)]
+    Extension {
+        #[n(0)]
+        state: ExtensionState,
+    },
+}
+
+open_enum! {
+    /// 无线扩展屏：不认识的状态按不可用处理
+    pub enum ExtensionState {
+        Unavailable = 0 => "unavailable",
+        Off = 1 => "off",
+        Starting = 2 => "starting",
+        On = 3 => "on",
+        /// 防窥模式占用了虚拟显示器
+        Privacy = 4 => "privacy",
+        /// 没得到可单独采集的第二块屏，已放弃，可以重试
+        Failed = 5 => "failed",
+    }
 }
 
 open_enum! {
@@ -400,6 +426,7 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -781,6 +808,12 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 打开 / 关闭本会话的无线扩展屏（见模块说明）
+    #[n(15)]
+    Extend {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -798,6 +831,7 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
+            | Self::Extend { .. }
             | Self::Terminal(_) => SessionLane::Control,
         }
     }

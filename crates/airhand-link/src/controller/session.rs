@@ -17,9 +17,9 @@ use crate::secure::Sealer;
 use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, ExtensionState,
+    GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY,
+    SystemAction, VideoReport,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -306,6 +306,8 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
+    /// 被控端是否支持无线扩展屏、本会话是否正在使用它
+    Extension { state: ExtensionState },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
     Gamepad {
@@ -841,6 +843,14 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
                 }
+                HostMsg::Extension { state } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        ExtensionState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::Extension { state });
+                }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
                     let state = if state.is_known() {
@@ -1327,6 +1337,13 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Extension {
+                state: ExtensionState::Starting
+            })
+            .unwrap(),
+            json!({"type": "extension", "state": "starting"})
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

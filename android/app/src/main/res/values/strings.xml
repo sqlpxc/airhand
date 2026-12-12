@@ -360,6 +360,13 @@
     <string name="scroll_section_touch">Two-finger touch scroll</string>
     <string name="menu_clipboard">Clipboard</string>
     <string name="menu_displays">Displays</string>
+    <string name="extension_toggle">Wireless second display</string>
+    <string name="extension_off">Use this device as an extra monitor without changing what you see on the computer</string>
+    <string name="extension_starting">Adding a display. The picture will switch automatically</string>
+    <string name="extension_on">Drag windows here from the computer. Arrange the screens in its display settings. Turn off to return to your previous view</string>
+    <string name="extension_privacy">Turn off privacy mode first</string>
+    <string name="extension_failed">Could not extend the desktop. Check that the main display is on and the displays are set to extend, then try again</string>
+    <string name="extension_unavailable_mac">This Mac cannot create a virtual display</string>
     <string name="menu_fit">Fit screen</string>
     <string name="menu_fit_desc">Reset zoomed view to fit the screen</string>
     <string name="menu_to_landscape">To landscape</string>

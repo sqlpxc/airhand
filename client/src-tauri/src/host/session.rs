@@ -25,8 +25,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    ByeReason, DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings,
-    StreamView, stricter_short,
+    ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
+    QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -44,7 +44,7 @@ use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
-use super::virtual_display::{self, Lease, Privacy};
+use super::virtual_display::{self, Lease, Privacy, VirtualScreen};
 #[cfg(target_os = "linux")]
 use super::wayland;
 use crate::clipboard::{self, ClipSync};
@@ -79,7 +79,7 @@ const GAMEPAD_CHECK: Duration = Duration::from_secs(5);
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
 ///
-/// `fill_in`：补屏的虚拟显示器（见 [`virtual_display::filling_in`]）。本机的显示器回到桌面上了，它马上就要停用：
+/// `fill_in`：补屏的虚拟显示器（见 [`virtual_display::virtual_screen`]）。本机的显示器回到桌面上了，它马上就要停用：
 /// 看着它的那一路也不要了，一路都不剩时改看本机的显示器（主显示器排在前面）。不然先跟着它，它停用时再换一次，
 /// 控制端的画面多跳一下
 fn follow_view(
@@ -107,6 +107,43 @@ fn follow_view(
         return vec![StreamView::display(i as u8)];
     }
     resolve_view(&followed, new.len(), MAX_STREAMS)
+}
+
+/// 只有能采集到、与主屏分开的那块虚拟屏才可选，不能按“最后一个显示器”猜。
+fn extension_index(displays: &[DisplayInfo], screen: &VirtualScreen) -> Option<u8> {
+    let name = screen.extension.as_deref()?;
+    let main = displays.iter().find(|d| d.primary)?;
+    displays
+        .iter()
+        .position(|d| !d.primary && d.name == name && (d.x, d.y) != (main.x, main.y))
+        .map(|i| i as u8)
+}
+
+/// 扩展期间临时接管本会话的视图。关闭时按显示器名字恢复，不用可能已分给别的屏的旧序号。
+#[derive(Default)]
+struct ExtendedView {
+    before: Option<(Vec<DisplayInfo>, Vec<StreamView>)>,
+}
+
+impl ExtendedView {
+    fn select(
+        &mut self,
+        old: &[DisplayInfo],
+        view: &[StreamView],
+        new: &[DisplayInfo],
+        fill_in: Option<&str>,
+        extension: Option<u8>,
+    ) -> Vec<StreamView> {
+        if let Some(index) = extension {
+            self.before
+                .get_or_insert_with(|| (old.to_vec(), view.to_vec()));
+            return vec![StreamView::display(index)];
+        }
+        if let Some((saved, streams)) = self.before.take() {
+            return follow_view(&saved, &streams, new, fill_in);
+        }
+        follow_view(old, view, new, fill_in)
+    }
 }
 
 /// 等到声音采集的状态有变化；没有订阅声音时一直等下去
@@ -263,6 +300,8 @@ struct Desktop {
     display_changes: watch::Receiver<u64>,
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
+    extension_sent: Option<ExtensionState>,
+    extended_view: ExtendedView,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
     /// 会话期间不熄屏、不睡眠
@@ -386,6 +425,8 @@ impl Desktop {
             display_changes: screens.display_changes(),
             screens,
             privacy_sent: None,
+            extension_sent: None,
+            extended_view: ExtendedView::default(),
             privacy_at_start: false,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -415,6 +456,48 @@ impl Desktop {
         })?;
         self.privacy_sent = Some(p);
         Ok(())
+    }
+
+    fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
+        if let Some(state) = state
+            && self.extension_sent != Some(state)
+        {
+            self.out.send(&HostMsg::Extension { state })?;
+            self.extension_sent = Some(state);
+        }
+        Ok(())
+    }
+
+    async fn refresh_displays(&mut self) -> Result<()> {
+        let (mut now, screen) = tokio::task::spawn_blocking(|| {
+            (capture::displays(), virtual_display::virtual_screen())
+        })
+        .await
+        .unwrap_or_default();
+        // 切换显示模式的瞬间可能列不出来，不用空列表代替上一份，也不能用旧列表确认新屏就绪。
+        let index = extension_index(&now, &screen);
+        if now.is_empty() {
+            now.clone_from(&self.displays);
+        }
+        let state = self.screens.extension(index.is_some());
+        // 第二个控制端加入已有的扩展屏、或者其中一个退出时，设备列表并不会变
+        let extension = index.filter(|_| state == Some(ExtensionState::On));
+        let switching = extension.is_some() != self.extended_view.before.is_some()
+            || extension.is_some_and(|i| i != self.current());
+        if now != self.displays || switching {
+            let next = self.extended_view.select(
+                &self.displays,
+                &self.view,
+                &now,
+                screen.fill_in.as_deref(),
+                extension,
+            );
+            info!(session_id = self.session_id, ?now, view = ?next, ?state, "displays changed");
+            self.displays = now;
+            self.apply_view(next).await;
+            self.out.send(&self.displays_msg())?;
+        }
+        self.send_extension(state)
     }
 
     /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
@@ -456,6 +539,8 @@ impl Desktop {
     /// 第 `stream` 路画面的画质：画质设置，短边上限和这一路按显示的大小要的取较严的
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
+        // 扩展时操作者在电脑前，必须看到电脑上真实的鼠标位置，不是手机上一次触摸的位置
+        s.draw_cursor |= self.extended_view.before.is_some();
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -508,9 +593,8 @@ impl Desktop {
                     }
                 }
                 (Some(w), Some(n)) if running && w.display == n.display => {
-                    if w.max_short != n.max_short
-                        && let Some(p) = &self.pipelines[stream]
-                    {
+                    // 序号没变也可能刚切换了扩展模式（要不要把光标画进画面）
+                    if let Some(p) = &self.pipelines[stream] {
                         p.update_settings(self.stream_settings(stream));
                     }
                 }
@@ -710,6 +794,7 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        self.send_extension(self.screens.extension(false))?;
         let status = tokio::task::spawn_blocking(gamepad::probe)
             .await
             .unwrap_or_else(|_| gamepad::status());
@@ -802,6 +887,8 @@ impl Platform for Desktop {
                     p.request_keyframe(None);
                 }
             }
+            // 扩展期间固定看新屏，晚到的普通选屏请求不能把画面切回主屏
+            Request::View(_) if self.extended_view.before.is_some() => {}
             Request::View(view) => {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
@@ -830,6 +917,12 @@ impl Platform for Desktop {
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
+            }
+            Request::Extend(on) => {
+                if self.extension_sent.is_some() {
+                    self.screens.set_extension(on);
+                    self.refresh_displays().await?;
+                }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) => {}
@@ -953,21 +1046,7 @@ impl Platform for Desktop {
                     }
                     return Ok(None);
                 }
-                let (now, fill_in) = tokio::task::spawn_blocking(|| {
-                    (capture::displays(), virtual_display::filling_in())
-                })
-                .await
-                .unwrap_or_default();
-                // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
-                if !now.is_empty() && now != self.displays {
-                    let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
-                    info!(session_id, ?now, view = ?next, "displays changed");
-                    self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                    self.apply_view(next).await;
-                    // 只留最新的一个（见 airhand_link::host::queue）
-                    self.out.send(&self.displays_msg())?;
-                }
+                self.refresh_displays().await?;
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
@@ -1051,6 +1130,52 @@ mod tests {
 
     fn view(displays: &[u8]) -> Vec<StreamView> {
         displays.iter().copied().map(StreamView::display).collect()
+    }
+
+    #[test]
+    fn extension_follows_its_own_display_and_restores_the_previous_streams() {
+        let mut mode = ExtendedView::default();
+        let mut screens = vec![d(0, "Main", 0, 1920, 1080), d(1, "Other", 1920, 1600, 900)];
+        let mut original = view(&[1, 0]);
+        original[0].max_short = 720;
+        let vd = VirtualScreen {
+            extension: Some("Airhand".into()),
+            ..Default::default()
+        };
+        assert_eq!(extension_index(&screens, &vd), None);
+        let mirrored = [screens[0].clone(), d(1, "Airhand", 0, 1920, 1080)];
+        assert_eq!(extension_index(&mirrored, &vd), None);
+        assert_eq!(
+            extension_index(&[d(0, "Airhand", 0, 1920, 1080)], &vd),
+            None
+        );
+        let old = screens.clone();
+        screens.push(d(2, "Airhand", 3520, 1920, 1080));
+        let selected = mode.select(
+            &old,
+            &original,
+            &screens,
+            None,
+            extension_index(&screens, &vd),
+        );
+        assert_eq!(selected, view(&[2]));
+        // 新屏换到了左边，原有的副屏成了 2。不能用刚看到的临时视图覆盖之前保存的视图
+        let moved = vec![
+            old[0].clone(),
+            d(1, "Airhand", -1920, 1920, 1080),
+            d(2, "Other", 1920, 1600, 900),
+        ];
+        let selected = mode.select(
+            &screens,
+            &selected,
+            &moved,
+            None,
+            extension_index(&moved, &vd),
+        );
+        assert_eq!(selected, view(&[1]));
+        original[0].display = 2;
+        assert_eq!(mode.select(&moved, &selected, &moved, None, None), original);
+        assert!(mode.before.is_none());
     }
 
     #[cfg(target_os = "linux")]

@@ -3,6 +3,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -319,18 +320,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
-          {s.displays.length > 1 && (
+          {(s.displays.length > 1 || s.extensionState !== null) && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
                 <IconMonitor size={17} />
                 <span>
-                  {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
+                  {s.extensionActive ? t("extension.toggle") : showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
                 </span>
+                {s.extensionState === "failed" && <IconWarn size={14} />}
                 <IconChevron size={14} />
               </button>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.displays.map((d) => {
+                  {s.extensionState !== null && <ExtensionToggle s={s} />}
+                  {!s.extensionActive && s.displays.length > 1 && s.displays.map((d) => {
                     const popped = s.isPopped(d.index);
                     const canPop = s.canPopOut(d.index);
                     return (
@@ -379,7 +382,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       </div>
                     );
                   })}
-                  {s.canShowAll && (
+                  {!s.extensionActive && s.canShowAll && (
                     <>
                       <div className="dd-sep" />
                       <label className="dd-item toggle">
@@ -923,6 +926,31 @@ function micHint(s: RemoteSession): string {
       return s.hostPlatform === "mac" ? `${hint} ${t("mic.macPermission")}` : hint;
     }
   }
+}
+
+/** 复用显示器菜单里的原生复选框样式，状态由对方确认 */
+function ExtensionToggle({ s }: { s: RemoteSession }) {
+  const id = useId();
+  const state = s.extensionState;
+  if (state === null) return null;
+  const hint = state === "unavailable" ? t(s.hostPlatform === "mac" ? "extension.unavailableMac" : "privacy.unavailable")
+    : state === "privacy" ? t("extension.privacy")
+    : !s.extensionUsable ? t("extension.popouts")
+    : t(`extension.${state}`);
+  return (
+    <label className={`dd-item toggle ${s.extensionUsable ? "" : "disabled"}`} htmlFor={id}>
+      <span>
+        <span id={`${id}-title`}>{t("extension.toggle")}</span>
+        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint}</span>
+      </span>
+      <input
+        id={id} type="checkbox" {...{ switch: "" }} role="switch" className="switch"
+        aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
+        checked={s.extensionActive} disabled={!s.extensionUsable}
+        onChange={(e) => s.setExtension(e.target.checked)}
+      />
+    </label>
+  );
 }
 
 /** 防窥模式开着或者正在打开 */

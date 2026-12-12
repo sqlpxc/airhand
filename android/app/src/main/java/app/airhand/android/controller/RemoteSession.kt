@@ -10,6 +10,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.EncoderInfo
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.HostHello
@@ -96,6 +97,8 @@ class RemoteSession(
     val hello = MutableStateFlow<HostHello?>(null)
     val displays = MutableStateFlow<List<DisplayInfo>>(emptyList())
     val currentDisplay = MutableStateFlow(0)
+    val extensionState = MutableStateFlow<ExtensionState?>(null)
+    @Volatile private var extensionWanted = false
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
     val decoderStats = MutableStateFlow<DecoderStats?>(null)
@@ -293,6 +296,7 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    extensionState.value = null
                     resetPrivacy()
                     resetGamepads()
                     decoder.resetStream()
@@ -568,6 +572,13 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "extension" -> {
+                val state = ExtensionState.fromWire(e.optStringOrNull("state"))
+                // 重连后先等对方确认能用，再为新会话申请；不在设备偏好里永久保存
+                val resume = extensionState.value == null && extensionWanted && state == ExtensionState.OFF
+                extensionState.value = state
+                if (resume) setExtension(true) else extensionWanted = state.active
+            }
             "privacy" -> {
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
@@ -733,6 +744,13 @@ class RemoteSession(
 
     fun selectDisplay(index: Int) {
         command { Commands.display(it, index) }
+    }
+
+    fun setExtension(on: Boolean) {
+        if (viewOnly || extensionState.value?.usable != true || handle == 0L || sid < 0 || closed) return
+        extensionWanted = on
+        if (on) extensionState.value = ExtensionState.STARTING
+        command { Commands.extend(it, on) }
     }
 
     fun setAudio(on: Boolean) {

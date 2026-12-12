@@ -80,6 +80,7 @@ impl Place {
             // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）

@@ -37,6 +37,7 @@ import {
   type MicState,
   type Platform,
   type PrivacyState,
+  type ExtensionState,
   type GamepadSupport,
   type StreamView,
   type SystemAction,
@@ -178,6 +179,9 @@ export class RemoteSession implements GamepadTarget {
   privacyDetail: string | null = null;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  /** 无线扩展屏只属于这次会话；重连等对方重新报告支持后再申请 */
+  extensionState: ExtensionState | null = null;
+  private extensionWanted = false;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -435,6 +439,7 @@ export class RemoteSession implements GamepadTarget {
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
+    this.extensionState = null;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -494,6 +499,7 @@ export class RemoteSession implements GamepadTarget {
     if (!sameQuality(this.effectiveSettings(), sent)) this.pushSettings();
     // 看哪几个显示器：对方按握手里的开始（空的是主显示器）。Hello 先到了的话，现在想看的可能已经不一样了
     if (view.length) this.sentView = view;
+    if (this.extensionWanted && this.extensionState === "off") this.setExtension(true);
     this.updateView(true);
     // 对方已经按握手里说的开始（或者没有开始）发声音；连接期间变了（例如切换了标签）再告诉对方
     this.audioOn = audio;
@@ -703,6 +709,19 @@ export class RemoteSession implements GamepadTarget {
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
+      case "extension": {
+        const resume = this.extensionState === null && this.extensionWanted && ev.state === "off";
+        const wasActive = this.extensionActive;
+        this.extensionState = ev.state;
+        if (resume) this.setExtension(true); // 可能还没有 sid，start 拿到之后再发
+        else this.extensionWanted = this.extensionActive;
+        if (wasActive && !this.extensionActive) {
+          this.sentView = null;
+          this.updateView(true);
+        }
+        this.applyCursor();
+        break;
+      }
       case "gamepad": {
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
@@ -857,6 +876,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
   private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+    if (this.extensionState === "on") return "none"; // 电脑的真实指针已经画在画面里
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
     if (input.mode === "game") return input.relative ? "none" : "default";
     // 发相对移动时本机指针的位置没有意义，不显示；用户按 Esc 解除了锁定、桌面模式下对方隐藏了光标，就显示一个普通的指针
@@ -1236,7 +1256,7 @@ export class RemoteSession implements GamepadTarget {
    * `now`：不等（用户刚切换了、刚连上）
    */
   private updateView(now = false) {
-    if (this.sid === null || this.disposed) return;
+    if (this.sid === null || this.disposed || this.extensionActive) return;
     const want = this.wantedView();
     if (!want.length) return;
     clearTimeout(this.viewTimer);
@@ -1466,6 +1486,26 @@ export class RemoteSession implements GamepadTarget {
     this.command({ cmd: "settings", sid: this.sid, settings: this.effectiveSettings() });
   }
 
+  get extensionActive(): boolean {
+    return this.extensionState === "starting" || this.extensionState === "on";
+  }
+
+  get extensionUsable(): boolean {
+    return this.extensionState !== null && this.extensionState !== "unavailable" && this.extensionState !== "privacy"
+      && !this.popouts.size && !this.opening.size;
+  }
+
+  setExtension(on: boolean) {
+    if (!this.extensionUsable || this.sid === null) return;
+    this.extensionWanted = on;
+    // 扩展时由被控端选屏，别让普通视图的延迟请求把它切回来
+    clearTimeout(this.viewTimer);
+    this.releaseAll();
+    if (on) this.extensionState = "starting";
+    this.command({ cmd: "extend", sid: this.sid, on });
+    this.emit();
+  }
+
   /** 只看对方的第 index 个显示器（它在单独的窗口里的话先放回来） */
   selectDisplay(index: number) {
     const d = this.displays[index];
@@ -1515,7 +1555,7 @@ export class RemoteSession implements GamepadTarget {
    * 放出去之后主窗口里还要留下至少一个，没在看的要对方还能多发一路
    */
   canPopOut(index: number): boolean {
-    if (!this.displays[index] || this.state !== "live" || this.maxStreams < 2 || this.isPopped(index)) return false;
+    if (this.extensionActive || !this.displays[index] || this.state !== "live" || this.maxStreams < 2 || this.isPopped(index)) return false;
     const want = this.wanted();
     if (want.includes(index)) return want.filter((i) => !this.isPopped(i)).length > 1;
     const pending = [...this.opening.keys()].filter((name) => !want.some((i) => this.displays[i].name === name));

@@ -39,6 +39,8 @@ final class RemoteSession {
     private(set) var hello: HostHello?
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
+    private(set) var extensionState: ExtensionState?
+    @ObservationIgnored private var extensionWanted = false
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
     /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
@@ -221,6 +223,7 @@ final class RemoteSession {
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
                     self.privacyState = nil
+                    self.extensionState = nil
                     self.privacyDetail = nil
                 }
                 decoder.resetStream()
@@ -298,6 +301,7 @@ final class RemoteSession {
             self.micOn = false
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
+            self.extensionState = nil
             self.privacyDetail = nil
             self.gamepadState = nil
             self.gamepadDetail = nil
@@ -465,6 +469,19 @@ final class RemoteSession {
                 self.micState = state
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
+        case "extension":
+            let state = ExtensionState.fromWire(e.str("state"))
+            main {
+                let was = self.extensionState
+                self.extensionState = state
+                // 仅断线重连时、对方确认能用后重新申请。不在设备偏好里永久保存
+                if was == nil, self.extensionWanted, state == .off {
+                    self.setExtension(true)
+                } else {
+                    self.extensionWanted = state.active
+                }
+                if state == .failed, was != .failed { self.app?.show(L.t("extension_failed")) }
+            }
         case "privacy":
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
@@ -602,6 +619,13 @@ final class RemoteSession {
     }
 
     func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
+
+    func setExtension(_ on: Bool) {
+        guard !viewOnly, extensionState?.usable == true, handle != 0, sid >= 0, !closed else { return }
+        extensionWanted = on
+        if on { extensionState = .starting }
+        command { Commands.extend($0, on) }
+    }
 
     func setAudio(_ on: Bool) {
         audioOn = on

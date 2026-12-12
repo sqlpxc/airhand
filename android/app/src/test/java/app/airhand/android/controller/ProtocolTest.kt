@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
@@ -119,6 +120,7 @@ class ProtocolTest {
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["extend"], Commands.extend(3, true))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -133,7 +135,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "extend", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -166,6 +168,15 @@ class ProtocolTest {
             }
         }
         assertEquals(emptyList<String>(), TerminalSession.chunks("", 10))
+    }
+
+    @Test
+    fun extensionStatesMatchRust() {
+        assertEquals(listOf("unavailable", "off", "starting", "on", "privacy", "failed"), ExtensionState.entries.map { it.wire })
+        assertEquals(ExtensionState.UNAVAILABLE, ExtensionState.fromWire("somethingNew"))
+        assertEquals(listOf(ExtensionState.STARTING, ExtensionState.ON), ExtensionState.entries.filter { it.active })
+        assertFalse(ExtensionState.PRIVACY.usable)
+        assertTrue(ExtensionState.FAILED.usable)
     }
 
     /** 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了 */

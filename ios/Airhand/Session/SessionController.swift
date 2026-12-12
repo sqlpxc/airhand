@@ -169,6 +169,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var shortcutsInputView: UIInputView!
 
     private var zoom: CGFloat = 1
+    private var wasExtending = false
     private var offset: CGPoint = .zero
     private var keyboardHeight: CGFloat = 0
     /// 刚才系统键盘（连上面那排特殊键）有多高：快捷键面板和它一样高，换的时候画面不跳
@@ -452,6 +453,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.videoSize
         _ = session.mouseLock
         _ = session.hello
+        let extending = session.extensionState == .on
+        if extending && !wasExtending { fitScreen() }
+        wasExtending = extending
         _ = app.settings.navKeys
         updateMode()
         updateOrientation()
@@ -651,7 +655,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = session.phase == .live && !session.os.isPhone && !relative && c.visible
+        let show = session.phase == .live && session.extensionState != .on && !session.os.isPhone && !relative && c.visible
             && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)

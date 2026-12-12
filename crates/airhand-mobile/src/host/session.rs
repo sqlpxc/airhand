@@ -207,8 +207,8 @@ impl Platform for Phone {
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
-            // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
-            Request::Privacy(_) => {}
+            // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
+            Request::Privacy(_) | Request::Extend(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }

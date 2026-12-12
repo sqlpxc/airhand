@@ -119,6 +119,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
@@ -196,6 +197,7 @@ fun PhoneSession(
     val audioError by session.audioError.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val extension by session.extensionState.collectAsState()
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -212,6 +214,10 @@ fun PhoneSession(
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(extension) {
+        if (extension != ExtensionState.FAILED) dismissed = dismissed - "extension"
+        if (extension == ExtensionState.ON) view.fit()
+    }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
     val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
@@ -228,9 +234,13 @@ fun PhoneSession(
     val currentDisplay by session.currentDisplay.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(cursor) { view.setCursor(cursor) }
+    LaunchedEffect(cursor, extension, settings.localCursor) {
+        // 扩展屏里始终带着电脑的真实指针。手机不再叠加上次触摸位置的指针，外接鼠标的系统指针也仍然隐藏。
+        val extended = extension == ExtensionState.ON
+        view.localCursor = !extended && settings.localCursor
+        view.setCursor(if (extended) cursor.copy(inFrame = true) else cursor)
+    }
     LaunchedEffect(mouseLock) { view.mouseLock = mouseLock }
-    LaunchedEffect(settings.localCursor) { view.localCursor = settings.localCursor }
     LaunchedEffect(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel) {
         view.setWheel(settings.reverseWheel, settings.wheelSpeed, settings.wheelMode, settings.smoothWheel)
     }
@@ -311,6 +321,7 @@ fun PhoneSession(
             listOfNotNull(
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
+                ("extension" to ctx.getString(R.string.extension_failed)).takeIf { extension == ExtensionState.FAILED },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -1118,6 +1129,7 @@ private fun VideoCategoryPage(
 ) {
     val displays by session.displays.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val extension by session.extensionState.collectAsState()
 
     ToggleRow(
         title = stringResource(R.string.show_stats),
@@ -1139,9 +1151,26 @@ private fun VideoCategoryPage(
     MenuSection(stringResource(R.string.menu_quality))
     Quality(session)
 
-    if (displays.size > 1) {
+    if (displays.size > 1 || extension != null) {
         MenuSection(stringResource(R.string.menu_displays))
-        Displays(session, onDone = onClose)
+        extension?.let { state ->
+            val hint = when (state) {
+                ExtensionState.UNAVAILABLE -> if (os == OsKind.MAC) R.string.extension_unavailable_mac else R.string.privacy_unavailable
+                ExtensionState.OFF -> R.string.extension_off
+                ExtensionState.STARTING -> R.string.extension_starting
+                ExtensionState.ON -> R.string.extension_on
+                ExtensionState.PRIVACY -> R.string.extension_privacy
+                ExtensionState.FAILED -> R.string.extension_failed
+            }
+            ToggleRow(
+                title = stringResource(R.string.extension_toggle),
+                desc = stringResource(hint),
+                checked = state.active,
+                enabled = state.usable,
+                onChange = session::setExtension,
+            )
+        }
+        if (displays.size > 1 && extension?.active != true) Displays(session, onDone = onClose)
     }
 
     if (privacy != null) {

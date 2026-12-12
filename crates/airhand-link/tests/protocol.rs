@@ -143,6 +143,10 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Privacy { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "extend", "sid": 3, "on": true }),
+            Command::Extend { sid: 3, on: true },
+        ),
+        (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {
                 sid: 3,
