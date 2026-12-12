@@ -74,10 +74,17 @@ fn resize_striped(
         let rows = (band.len() / (w as usize * 4)) as u32;
         let mut img = fir::images::Image::from_slice_u8(w, rows, band, fir::PixelType::U8x4)
             .map_err(|e| anyhow!("invalid target image: {e}"))?;
+        // 裁剪框要严格落在源图里：最后一条的 y0*scale + rows*scale 在浮点下可能比 src_h
+        // 大一点点（例如 1080 * (1372/1080) = 1372.0000000000002），fast_image_resize 会直接报
+        // "Size of the crop box is out of the image boundaries" 拒绝这一帧 —— 表现为每一帧都
+        // 编码失败、编码器反复重建、控制端一直 0 fps（虚拟机里的 2037×1372 就是这样）。
+        // 只在真的越界时收紧这一条的高度，其余各条与整幅缩放保持一致（见测试 striped_resize_matches_whole）
+        let top = y0 as f64 * scale;
+        let bottom = (top + rows as f64 * scale).min(src_h as f64);
         let opts = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom))
             .use_alpha(false)
-            .crop(0.0, y0 as f64 * scale, src_w as f64, rows as f64 * scale);
+            .crop(0.0, top, src_w as f64, bottom - top);
         r.resize(src, &mut img, &opts).context("scaling failed")
     };
     let job = &job;
@@ -541,6 +548,30 @@ mod tests {
                 let mut rs: Vec<_> = (0..n).map(|_| fir::Resizer::new()).collect();
                 resize_striped(&img, (2880, 1800), &mut striped, (w, h), &mut rs).unwrap();
                 assert!(striped == whole, "{w}x{h} 分 {n} 条与整幅缩放不同");
+            }
+        }
+    }
+
+    /// 源尺寸是奇数、高度也不是目标高度的整数倍时（虚拟机里的 2037×1372 就是这样），
+    /// 每条裁剪框的底部坐标在浮点下会超出源图一点点。这种情况必须能编出来，不能报
+    /// "Size of the crop box is out of the image boundaries"
+    #[test]
+    fn striped_resize_odd_source_stays_inside() {
+        for (sw, sh) in [(2037u32, 1372u32), (1367, 769), (1921, 1081), (3, 7)] {
+            let src = synthetic(sw, sh);
+            let img = fir::images::ImageRef::new(sw, sh, src.pixels().unwrap(), fir::PixelType::U8x4)
+                .unwrap();
+            // 目标高度不能整除源高度，才会出现取整误差
+            for (w, h) in [(1500u32, 1010u32), (1602, 1080), (sw / 2 + 1, sh / 3 + 1)] {
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                for n in [1usize, 3, 8] {
+                    let mut out = vec![0u8; (w * h * 4) as usize];
+                    let mut rs: Vec<_> = (0..n).map(|_| fir::Resizer::new()).collect();
+                    resize_striped(&img, (sw, sh), &mut out, (w, h), &mut rs)
+                        .unwrap_or_else(|e| panic!("{sw}x{sh} -> {w}x{h} 分 {n} 条失败: {e}"));
+                }
             }
         }
     }
