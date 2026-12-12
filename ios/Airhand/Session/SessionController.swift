@@ -372,6 +372,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if UIDevice.current.userInterfaceIdiom == .phone, let portrait = orientationPortrait {
+            view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: portrait ? .portrait : .landscape)) { _ in }
+        }
         session.decoder.setLayer(video.displayLayer)
         becomeFirstResponder()
         onScreen = true
@@ -546,15 +549,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     // ───────────────────────────── 方向、模式 ─────────────────────────────
 
-    /// 手机上跟着对方的画面横 / 竖（菜单里可以转）
+    /// 手机上按设置的方向显示（菜单里可以临时转）
     private func updateOrientation() {
         guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
-        if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
-            // 对方转了屏（手机），这边也跟着转
-            apply(vs.height > vs.width)
-        } else if orientationPortrait == nil, session.os.isPhone {
-            apply(true)
-        }
+        apply(app.settings.sessionOrientation == "portrait")
     }
 
     private func apply(_ portrait: Bool) {

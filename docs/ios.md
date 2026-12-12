@@ -20,7 +20,7 @@ The UI follows the system language (Chinese / English), dark theme.
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **Terminal**: next to **Connect** there's **Terminal**, and a terminal icon on each device in My devices: it opens just a command-line terminal on the computer, without its screen (for `claude`, `codex`, `pi`, builds…). The filled one of the two buttons is the one you tapped last, and it's what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
 - The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (multi-monitor), privacy mode (when the remote is Windows or a Mac) and game controls
-- On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
+- On iPhone, Settings → Remote control → Screen orientation after connecting offers Portrait and Landscape (the default). Rotate in the session menu overrides the choice for that session only. iPad rotates freely
 
 ### Gestures
 
