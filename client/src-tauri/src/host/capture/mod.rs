@@ -27,6 +27,8 @@ mod overlay;
 #[cfg(target_os = "macos")]
 mod sck;
 #[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -676,7 +678,11 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 
 #[cfg(target_os = "linux")]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
-    Ok(Box::new(x11::X11Capturer::open(index)?))
+    if super::x11::is_wayland_session() {
+        Ok(Box::new(wayland::WaylandCapturer::open(index)?))
+    } else {
+        Ok(Box::new(x11::X11Capturer::open(index)?))
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -699,7 +705,12 @@ pub fn displays() -> Vec<DisplayInfo> {
     }
     #[cfg(target_os = "linux")]
     {
-        super::x11::displays().unwrap_or_else(|e| {
+        let displays = if super::x11::is_wayland_session() {
+            super::wayland::displays()
+        } else {
+            super::x11::displays()
+        };
+        displays.unwrap_or_else(|e| {
             warn!("can't list displays: {e:#}");
             Vec::new()
         })
@@ -714,16 +725,49 @@ pub fn displays() -> Vec<DisplayInfo> {
     }
 }
 
+/// 每个新的远程会话只允许触发一次 Wayland portal 授权；之后的两秒显示器轮询不会重复弹窗。
+pub(crate) fn begin_session() -> bool {
+    #[cfg(target_os = "linux")]
+    if super::x11::is_wayland_session() {
+        super::wayland::begin_session();
+        return true;
+    }
+    false
+}
+
+pub(crate) fn end_session(active: bool) {
+    #[cfg(target_os = "linux")]
+    if active {
+        super::wayland::end_session();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = active;
+}
+
 /// 被控端运行环境需要让控制端知道的情况（例如 Linux 的 Wayland 桌面只能采集 X11 程序）。
 pub fn environment_notice() -> Option<Notice> {
     #[cfg(target_os = "linux")]
     {
-        super::x11::environment_notice()
+        if super::x11::is_wayland_session() {
+            None
+        } else {
+            super::x11::environment_notice()
+        }
     }
     #[cfg(not(target_os = "linux"))]
     {
         None
     }
+}
+
+// Wayland currently captures the portal stream with its cursor hidden and
+// leaves the pointer to the controller.
+pub(crate) fn supports_drawn_cursor() -> bool {
+    #[cfg(target_os = "linux")]
+    if super::x11::is_wayland_session() {
+        return false;
+    }
+    true
 }
 
 pub(crate) fn raise_priority() {

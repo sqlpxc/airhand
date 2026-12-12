@@ -18,7 +18,7 @@ The clients have the **relay server's address and certificate fingerprint** comp
 Debian / Ubuntu:
 
 ```bash
-sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+sudo apt install build-essential cmake pkg-config libclang-dev libssl-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav

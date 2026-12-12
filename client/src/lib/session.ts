@@ -732,7 +732,12 @@ export class RemoteSession implements GamepadTarget {
           if (this.notice?.kind === RECOVERS[n.kind]) this.notice = null;
         } else if (n.kind === "missingPermissions" && !n.screen && !n.input) {
           // 对方把权限都打开了：撤下之前的权限提示
-          if (this.notice?.kind === "missingPermissions" || this.notice?.kind === "androidNoInput") this.notice = null;
+          if (
+            this.notice?.kind === "missingPermissions" ||
+            this.notice?.kind === "androidNoInput" ||
+            this.notice?.kind === "waylandPermission"
+          )
+            this.notice = null;
         } else if (n.kind === "missingPermissions" && this.hostPlatform === "android") {
           // 对方是手机：缺的是 Airhand 的"远程操作"（无障碍服务），不是 Mac 的系统权限
           this.notice = { kind: "androidNoInput" };
@@ -746,6 +751,9 @@ export class RemoteSession implements GamepadTarget {
         } else if (n.kind === "windowsToGo") {
           // 同上：只是建议（改对方的注册表、重启），不盖住别的提示，关掉过就不再提示
           if (!this.notice && !this.dismissedTips.has(n.kind)) this.notice = n;
+        } else if (n.kind === "missingPermissions" && this.hostPlatform === "linux") {
+          // Wayland 的屏幕与输入权限在同一个系统 portal 对话框中授予。
+          this.notice = { kind: "waylandPermission" };
         } else if (n.kind === "audioFailed") {
           this.audioError = n.detail;
           // 声音的问题不盖住正在显示的其它提示（例如缺少权限、Wayland），原因在声音菜单里一直能看到

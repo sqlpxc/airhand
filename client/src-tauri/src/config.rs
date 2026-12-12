@@ -1570,6 +1570,29 @@ fn host_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
         .ok_or_else(|| anyhow::anyhow!("`host` in config.toml must be a table"))
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn wayland_restore_token() -> Option<String> {
+    let doc = read_text()?.parse::<DocumentMut>().ok()?;
+    doc.get("host")?
+        .get("wayland_restore_token")?
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn save_wayland_restore_token(token: Option<&str>) -> Result<()> {
+    edit(|doc| {
+        let host = host_table(doc)?;
+        if let Some(token) = token {
+            host["wayland_restore_token"] = toml_edit::value(token);
+        } else {
+            host.remove("wayland_restore_token");
+        }
+        Ok(())
+    })
+}
+
 /// 控制台的身份（端到端握手里的静态密钥）：`[controller]` 里这个账户解得开的那一把。
 ///
 /// Windows 上配置文件是所有账户共用的，每个账户一把，用各自的 DPAPI 加密（和我的设备里的控制码一样）。

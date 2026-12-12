@@ -278,6 +278,8 @@ struct Desktop {
     gamepad_sent: Option<gamepad::Status>,
     /// 接不了手柄（缺驱动、没有权限）时定时再看看
     gamepad_tick: Interval,
+    /// 原生 Wayland portal 的共享会话租约；最后一个控制端结束时关闭系统共享状态。
+    capture_session: bool,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -388,6 +390,7 @@ impl Desktop {
             }),
             awdl_told: false,
             presence,
+            capture_session: false,
         }
     }
 
@@ -581,16 +584,18 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        self.capture_session = capture::begin_session();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
@@ -902,6 +907,8 @@ impl Platform for Desktop {
         }
         self.sound = None;
         self.mic.lease = None;
+        capture::end_session(self.capture_session);
+        self.capture_session = false;
     }
 }
 

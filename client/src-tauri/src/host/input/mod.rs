@@ -4,7 +4,7 @@
 //! （[`InjectorThread`]），`Injector` 在那个线程上创建、使用、释放。
 
 #[cfg(target_os = "linux")]
-mod evdev;
+pub(crate) mod evdev;
 #[cfg(windows)]
 mod keymap;
 #[cfg(target_os = "macos")]
@@ -29,7 +29,7 @@ pub struct Injector {
     #[cfg(windows)]
     inner: windows::WinInjector,
     #[cfg(target_os = "linux")]
-    inner: x11::X11Injector,
+    inner: LinuxInjector,
     #[cfg(target_os = "macos")]
     inner: macos::MacInjector,
 }
@@ -40,7 +40,11 @@ impl Injector {
             #[cfg(windows)]
             inner: windows::WinInjector::default(),
             #[cfg(target_os = "linux")]
-            inner: x11::X11Injector::default(),
+            inner: if crate::host::x11::is_wayland_session() {
+                LinuxInjector::Wayland(crate::host::wayland::WaylandInjector::new())
+            } else {
+                LinuxInjector::X11(Box::default())
+            },
             #[cfg(target_os = "macos")]
             inner: macos::MacInjector::default(),
         }
@@ -56,6 +60,29 @@ impl Injector {
     pub fn release_all(&mut self) {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         self.inner.release_all();
+    }
+}
+
+#[cfg(target_os = "linux")]
+enum LinuxInjector {
+    X11(Box<x11::X11Injector>),
+    Wayland(crate::host::wayland::WaylandInjector),
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxInjector {
+    fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
+        match self {
+            Self::X11(injector) => injector.handle(events, display),
+            Self::Wayland(injector) => injector.handle(events, display),
+        }
+    }
+
+    fn release_all(&mut self) {
+        match self {
+            Self::X11(injector) => injector.release_all(),
+            Self::Wayland(injector) => injector.release_all(),
+        }
     }
 }
 

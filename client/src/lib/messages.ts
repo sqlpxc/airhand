@@ -28,7 +28,9 @@ export type LocalNotice =
   /** 对方的版本旧，不支持剪贴板里的文件 */
   | { kind: "filesUnsupported" }
   /** 在这里的手柄上按了按钮，对方却接不了手柄（为什么见 gamepadHint） */
-  | { kind: "gamepadUnavailable"; state: GamepadSupport; platform: Platform | null; detail: string | null };
+  | { kind: "gamepadUnavailable"; state: GamepadSupport; platform: Platform | null; detail: string | null }
+  /** 对方 Wayland 桌面没有在系统 portal 中允许共享和控制 */
+  | { kind: "waylandPermission" };
 
 /** 被控端发来的"已恢复"：只用来撤下之前的提示，本身不显示 */
 export type RecoveredNotice = Extract<RemoteNotice, { kind: "captureRecovered" | "audioRecovered" }>;

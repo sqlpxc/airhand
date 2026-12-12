@@ -190,7 +190,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
-    let mut draw = settings.draw_cursor;
+    let supports_drawn_cursor = capture::supports_drawn_cursor();
+    let mut draw = settings.draw_cursor && supports_drawn_cursor;
     let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
@@ -222,18 +223,19 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             settings = *ctrl.settings.lock().unwrap();
             // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
-            if resized || settings.draw_cursor != draw {
+            let next_draw = settings.draw_cursor && supports_drawn_cursor;
+            if resized || next_draw != draw {
                 // 换一路采集：旧的画面不再用，等新的一路的第一帧（采集一开始就会给）；光标状态重新发。
                 // 只是要不要光标变了：画面只差一个光标，接着编增量帧，不用关键帧
                 info!(
                     max_short = settings.max_short,
-                    draw = settings.draw_cursor,
+                    draw = next_draw,
                     "switching the capture"
                 );
                 if resized {
                     ctrl.force_key.store(true, Ordering::Release);
                 }
-                draw = settings.draw_cursor;
+                draw = next_draw;
                 sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;

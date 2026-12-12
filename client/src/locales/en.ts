@@ -524,6 +524,8 @@ const en: Record<MsgKey, Msg> = {
   "notice.iosViewOnly": "The remote is an iPhone / iPad: iOS doesn't let other apps control it, so you can only watch",
   "notice.androidNoInput":
     "Remote control (Airhand's accessibility service) is off on the remote phone, so you can watch but not control it. The phone's owner can turn it on in Airhand → Share screen",
+  "notice.waylandPermission":
+    "Unlock the remote Wayland desktop locally and reconnect. If the system asks for permission, select a display and allow sharing and control",
 
   "web.insecure.title": "Open this page over HTTPS",
   "web.insecure.body":
