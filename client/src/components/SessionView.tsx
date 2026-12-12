@@ -206,6 +206,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
     s.focus();
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
+  const switchDisplay = (index: number) => {
+    setMenu(null);
+    if (s.isPopped(index)) {
+      s.focusPopout(index);
+    } else {
+      s.selectDisplay(index);
+      s.focus();
+    }
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -340,16 +349,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       <div key={d.index} className="dd-row">
                         <button
                           className={`dd-item ${(showingAll ? s.shown.includes(d.index) : d.index === s.currentDisplay) ? "active" : ""}`}
-                          onClick={() => {
-                            // 点一个显示器：只看它；它在单独的窗口里时切到那个窗口
-                            if (popped) {
-                              setMenu(null);
-                              s.focusPopout(d.index);
-                              return;
-                            }
-                            s.selectDisplay(d.index);
-                            closeMenu();
-                          }}
+                          onClick={() => switchDisplay(d.index)}
                         >
                           <span>
                             {t("session.display", { n: d.index + 1 })}
@@ -726,6 +726,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </button>
         </div>
       </header>
+      {live && s.displays.length > 1 && (
+        <div className="display-tabs" role="group" aria-label={t("session.switchDisplay")}>
+          {s.displays.map((d) => (
+            <button
+              key={d.index}
+              aria-pressed={!showingAll && d.index === s.currentDisplay && !s.isPopped(d.index)}
+              onClick={() => switchDisplay(d.index)}
+            >
+              {t("session.display", { n: d.index + 1 })}
+              {s.isPopped(d.index) && <IconPopOut size={13} />}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}

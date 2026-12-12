@@ -1886,6 +1886,31 @@ label.row-title {
   flex-direction: column;
   position: relative;
 }
+.display-tabs {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+.display-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 7px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+}
+.display-tabs button:hover,
+.display-tabs button[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+.display-tabs button[aria-pressed="true"] {
+  border-bottom-color: var(--primary);
+}
 /* 工具栏：标签下面一条（不在远程画面上面） */
 .toolbar {
   height: var(--toolbar-h);
