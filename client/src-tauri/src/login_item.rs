@@ -12,6 +12,10 @@
 //!   没有 App 可登记；从下载目录、磁盘映像里直接打开的 App，系统会把它挪到一个临时位置运行（App Translocation），
 //!   登记了下次也找不到。
 //!
+//! `status()` 每次都会经 XPC 让系统（`backgroundtaskmanagementd`）重新做一遍代码签名校验。自签名（没有
+//! Developer ID）的 App 校验永远通不过、结果也缓存不下来，等于每查一次就把整个二进制读一遍（Airhand 11 MB）。
+//! 所以**不要轮询它**：启动时、用户改设置后、用户回到主窗口时各查一次（见 `lib.rs` 的 `refresh_login_item`）。
+//!
 //! 这个模块只依赖系统框架（不依赖本 crate 的其它部分）。调用会经 XPC 问系统，`set` 可能要等一会儿，不要在主线程上调用。
 
 use std::path::{Path, PathBuf};
