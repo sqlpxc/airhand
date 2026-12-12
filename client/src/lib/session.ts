@@ -374,10 +374,9 @@ export class RemoteSession implements GamepadTarget {
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.notice = { kind: "noOpus" };
-      this.emit();
+      this.setAudioEnabled(false);
     };
-    // 本机的麦克风没了（拔掉了）：关掉，再打开时重新找
-    this.mic.onEnded = () => this.micFailed("noDevice");
+    this.mic.onEnded = (error) => this.micFailed(error);
   }
 
   /**
@@ -1458,6 +1457,7 @@ export class RemoteSession implements GamepadTarget {
 
   setAudioEnabled(v: boolean) {
     this.audioEnabled = v;
+    if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
     this.emit();
   }

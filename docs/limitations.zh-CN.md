@@ -41,7 +41,7 @@
 - **远程控制时暂停隔空投送**（见[使用指南 → 被控端](usage.zh-CN.md#被控端默认)的“走 Wi-Fi 时画面周期性地卡顿”）要装一个以 root 运行的组件：Airhand 只有 ad-hoc 签名，用不了系统的 `SMAppService`，只能按传统的办法装进 `/Library/LaunchDaemons`，安装、卸载各要输一次管理员密码，“登录项与扩展”里显示的也不是 Airhand 的名字和图标，而是 `app.airhand.awdl`。它只管这台 Mac：控制端是 iPhone / iPad 时，那一头的 AWDL 停不了。是不是走 Wi-Fi 看的是系统默认的出口网卡，出口是 VPN 时看有没有接着网线。一直有东西要用 AWDL 时（例如访达里开着“隔空投送”窗口、旁边的 iPad 正用着通用控制），系统会一次次把它打开，Airhand 每次马上关上，中间可能还是会卡一下
 - 被控端不提供 AV1 编码（目前的 Apple 芯片只能硬件解码 AV1），控制台里的 AV1 会显示为不可用，自动改用 HEVC
 - 控制端（WKWebView）不支持键盘锁定：全屏时 Command+Tab、Command+空格等系统快捷键仍由本机处理，请用工具栏的“发送快捷键”
-- 较旧的 macOS 上 WKWebView 可能不支持 Opus 解码，这时控制台会提示无法播放远程声音
+- 旧版 WKWebView 缺少 Opus 解码或编码时，控制台自动改用内置的 WebAssembly 版本。转发本机麦克风仍需允许 Airhand 访问麦克风
 - Mac 通过菜单栏的 **Airhand → 接收文件到…** 接收对方复制的文件和文件夹。访达的粘贴键只操作 Mac 自己的剪贴板。
 
 ## Linux

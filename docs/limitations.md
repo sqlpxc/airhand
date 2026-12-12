@@ -41,7 +41,7 @@
 - **Pause AirDrop during remote control** (see "Periodic stutter over Wi-Fi" under [Usage → Host](usage.md#host-default)) installs a helper that runs as root: Airhand is only ad-hoc signed, so it can't use macOS's `SMAppService` and installs it the traditional way into `/Library/LaunchDaemons`. Installing and removing it each take an administrator password, and Login Items & Extensions shows it as `app.airhand.awdl` rather than with Airhand's name and icon. It only covers this Mac: when the controller is an iPhone or iPad, AWDL on that end can't be paused. Whether the Mac is on Wi-Fi is decided by the system's default outgoing interface; when that's a VPN, by whether an Ethernet cable is connected. When something keeps wanting AWDL (an AirDrop window open in Finder, an iPad nearby using Universal Control), macOS turns it back on again and again; Airhand turns it off right away each time, but there may still be a brief hitch
 - The host doesn't offer AV1 (current Apple chips can only decode it in hardware), so AV1 shows as unavailable in the console and HEVC is used instead
 - The controller (WKWebView) can't lock the keyboard: in fullscreen, Command+Tab, Command+Space and the like are still handled locally, so use "Send shortcut" in the toolbar
-- WKWebView on older macOS versions may lack Opus decoding, in which case the console says remote audio can't be played
+- Older WKWebView versions without Opus decoding or encoding use the bundled WebAssembly fallback automatically. Microphone forwarding still requires permission for Airhand to access the microphone
 - On a Mac, use **Airhand → Receive files to…** in the menu bar to receive files and folders copied on the other device. Paste in Finder uses the Mac’s own clipboard.
 
 ## Linux

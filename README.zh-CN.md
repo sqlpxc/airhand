@@ -88,7 +88,7 @@ flowchart LR
 需要准备：
 
 - 一台两端都能访问到的机器，装好 Docker，开放 **UDP 4433**
-- 构建客户端用的 Rust、Node.js 20+ 和 CMake（各平台的依赖见[构建](docs/building.zh-CN.md#依赖)）
+- 构建客户端用的 Rust、Node.js 22.18+ 和 CMake（各平台的依赖见[构建](docs/building.zh-CN.md#依赖)）
 
 ### 1. 部署中转服务器
 

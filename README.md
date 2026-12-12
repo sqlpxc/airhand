@@ -88,7 +88,7 @@ The host connects to the relay server and gets a 6-digit control code; the contr
 You need:
 
 - A machine both sides can reach, with Docker and **UDP 4433** open
-- Rust, Node.js 20+ and CMake to build the client (per-platform requirements in [Building](docs/building.md#requirements))
+- Rust, Node.js 22.18+ and CMake to build the client (per-platform requirements in [Building](docs/building.md#requirements))
 
 ### 1. Deploy the relay server
 

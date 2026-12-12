@@ -474,7 +474,7 @@ export default {
   "mic.setupFailed": "对方电脑上的 Steam 虚拟麦克风未就绪（{detail}）。处理后可重新打开转发来重试",
   "mic.busy": "另一个控制端正在用对方的麦克风，它关掉之后自动换成你",
   "mic.failed": "对方电脑打不开 {device}，正在重试（{detail}）",
-  "mic.local.unsupported": "这里不能采集麦克风（需要较新的 Chrome、Edge 或 Firefox）",
+  "mic.local.unsupported": "本机无法采集或编码麦克风声音",
   "mic.local.denied": "没有允许使用麦克风：请在浏览器的网站设置或系统的隐私设置里允许",
   "mic.local.noDevice": "本机没有可用的麦克风",
   "mic.local.failed": "无法打开本机麦克风",
@@ -558,7 +558,7 @@ export default {
   // 本机产生的提示
   "notice.h264Undecodable": "本机无法解码 H.264 画面",
   "notice.codecFallback": "本机无法解码 {codec} 画面，已改用 {to}",
-  "notice.noOpus": "本机不支持 Opus 解码，无法播放远程声音",
+  "notice.noOpus": "本机无法解码或播放远程声音",
   "notice.iosViewOnly": "对方是 iPhone / iPad：iOS 不允许别的应用操作它，只能看不能操作",
   "notice.androidNoInput": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作。需要手机的主人在 Airhand 的“共享本机”页里开启",
   "notice.fileError": "“{name}”传不了：{reason}",
