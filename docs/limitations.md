@@ -21,7 +21,7 @@
 ## Windows
 
 - The host only runs in the console session (the physical screen): Remote Desktop (RDP) sessions can't be controlled
-- `Ctrl+Alt+Del` can't be sent yet (it needs `SendSAS`)
+- The fallback input path (`SendInput`, including without usbip-win2 or in privacy mode) can't send `Ctrl+Alt+Del`. The controller's OS or browser may also intercept this shortcut
 - When Windows is marked as Windows To Go (`PortableOperatingSystem` under `HKLM\SYSTEM\CurrentControlSet\Control` isn't 0), Media Foundation lists no hardware encoders at all, so the host can only encode in software (OpenH264): low frame rate, high CPU use. Windows only looks at this value, not at whether it really booted from a USB drive, and setup tools, cloned systems and "tweak" utilities sometimes leave it behind. The controller shows a notice and the tray menu a warning; if the computer doesn't boot from a USB drive, set the value to 0 and restart (Airhand doesn't change it for you)
 - When pasting a folder copied on the other side, paths longer than 259 characters counted from that folder (a limit of Windows virtual files) and links inside it are skipped (logged, but not shown in the UI). When the host runs in the system service, copying and pasting files goes through the tray (which reads and writes as the signed-in user): if the tray has exited, file lists aren't synced
 - Debug builds run the host in the tray process, without SYSTEM rights, so they can't capture or control UAC prompts and the lock screen (the controller shows a capture error meanwhile)

@@ -6,7 +6,7 @@
 
 ```mermaid
 flowchart LR
-    host["<b>被控端</b><br>Windows / macOS / Linux / Android<br><br>屏幕采集（Windows：DXGI 桌面复制）<br>GPU 缩放 + NV12 转换（零拷贝）<br>硬件编码 AV1 / HEVC / H.264<br>键鼠注入（Windows：SendInput）<br>系统声音（Windows：WASAPI 环回）+ Opus"]
+    host["<b>被控端</b><br>Windows / macOS / Linux / Android<br><br>屏幕采集（Windows：DXGI 桌面复制）<br>GPU 缩放 + NV12 转换（零拷贝）<br>硬件编码 AV1 / HEVC / H.264<br>键鼠注入（Windows：USB/IP HID，兼容 SendInput）<br>系统声音（Windows：WASAPI 环回）+ Opus"]
     relay["<b>airhand-server</b>（Docker）<br><br>控制码注册 / 取回<br>会话配对<br>字节级零拷贝透传<br>防暴力猜码限速"]
     ctrl["<b>控制端</b><br>桌面控制台 / 网页控制台 / Android<br><br>硬件解码（WebCodecs；Android 用 MediaCodec）<br>低延迟渲染<br>输入采集 + 本地光标<br>多会话 / 多屏总览<br>声音抖动缓冲播放"]
     host <-->|"QUIC / TLS 1.3<br>UDP 4433"| relay
@@ -34,7 +34,7 @@ flowchart LR
 **鼠标**有两种发法，原则是谁决定光标的位置，就由谁画光标：
 
 - 绝对坐标：本机指针在画面的哪里，被控端的光标就在哪里。位置由控制端决定，光标就用本地光标显示（形状是被控端的），移动零延迟；
-- 相对移动：只发移动了多少，被控端像真鼠标一样注入（Windows `SendInput`、macOS 带移动量的 `CGEvent`、X11 XTEST 相对移动）。光标落在哪里由被控端决定（指针速度和加速、屏幕边缘、游戏把光标拉回原位），本地光标表示不了：要看光标，就让被控端把它画进画面里（`QualitySettings::draw_cursor`）。
+- 相对移动：只发移动了多少，被控端像真鼠标一样注入（Windows USB HID 或 `SendInput`、macOS 带移动量的 `CGEvent`、X11 XTEST 相对移动）。光标落在哪里由被控端决定（指针速度和加速、屏幕边缘、游戏把光标拉回原位），本地光标表示不了：要看光标，就让被控端把它画进画面里（`QualitySettings::draw_cursor`）。
 
 控制台据此有三种鼠标模式（工具栏的鼠标菜单，按设备记住）：
 
@@ -174,7 +174,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 光标形状 | DXGI | NSCursor | XFIXES | — |
 | 光标画进画面（游戏模式） | 桌面复制的硬件光标，只读回光标那一块叠上去（显卡上的画面） | ScreenCaptureKit 的 `showsCursor` | XFIXES 光标图像 + 定时查询指针位置 | — |
 | 视频编码 | Media Foundation 硬件编码，OpenH264 兜底 | VideoToolbox 硬件编码（H.264 / HEVC），OpenH264 兜底 | GStreamer VA-API / NVENC 硬件编码（H.264 / HEVC / AV1），OpenH264 兜底 | MediaCodec（优先硬件编码器） |
-| 输入注入 | SendInput（扫描码；相对移动同真实鼠标） | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
+| 输入注入 | USB/IP 键鼠（HID）；兼容路径用 SendInput | CGEvent（虚拟键码；相对移动带移动量） | XTEST（evdev 物理键码；相对移动） | 无障碍服务（手势、系统操作、文字输入） |
 | 光标隐藏（自动模式改用相对移动） | DXGI + `GetCursorInfo`（拖动、缩放窗口时画进画面里的软件光标不算隐藏） | 检测不到（用游戏模式） | XFIXES（全透明光标） | — |
 | 声音采集 | WASAPI 环回 | ScreenCaptureKit（系统混音） | PulseAudio / PipeWire 的输出监视器 | AudioPlaybackCapture（Android 10+） |
 | 控制端的麦克风 | 经 usbip-win2 插上的 USB 麦克风（见[麦克风](#麦克风)） | 公开的 Core Audio tap 和聚合设备（14.2+） | 会话期间的 PipeWire 录音源 | 还不支持 |
@@ -197,6 +197,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 仅为当前用户安装时没有系统服务（`client/src-tauri/src/winsvc/user.rs`）：被控端和 macOS、Linux 一样在托盘进程里运行，所以下面说的安全桌面、命名管道都用不上，锁屏、登录界面和 UAC 确认框不能控制。一台电脑上只该有一份 Airhand 运行被控端：安装程序按已有的安装升级（`client/src-tauri/windows/hooks.nsh`），别的用户为所有用户安装之后，仅为当前用户安装的那份让开。托盘在命名事件 `Local\Airhand.Quit` 上等着被叫退出，安装程序也看它在不在，决定升级后要不要重新打开托盘。
 
+- **USB 键鼠**（`host/input/windows.rs`）：确认握手后经 airhand-dock 和 usbip-win2 插到手柄、麦克风共用的 dock 上。一个 HID 接口，键盘、媒体键、相对鼠标和绝对指针的报告按顺序经过同一个中断端点。会话共用设备，最后一个按着某个键的会话松开才真的松开；最后一个会话结束才拔掉。只向当前物理控制台发 HID。没有驱动、系统还没开始读设备、防窥期间（钩子分不清 USB 和本机硬件）都用带记号的 `SendInput`。Unicode 文本和多屏绝对坐标也用 `SendInput`，避免依赖键盘布局或只能定位到主屏
 - 桌面复制和 `SendInput` 只对调用线程所在的桌面有效。UAC 确认框、锁屏和登录界面在安全桌面 `Winlogon` 上，只有 SYSTEM 能打开；采集线程和注入线程在用之前先切到当前接收输入的桌面上（`client/src-tauri/src/host/desktop.rs`）
 - 双显卡电脑（核显 + 独显的笔记本）：进程有显卡偏好（设置 → 图形里按程序选的、电源设置、显卡驱动的切换配置）时，DXGI 把接在另一块显卡上的显示器“搬”到偏好的显卡下面，放一个虚拟输出；对它桌面复制一定是 `DXGI_ERROR_UNSUPPORTED`（0x887A0004）。只选一种偏好也不行：显示器分别接在两块显卡上时总有一块被搬走，SYSTEM 身份的被控端也不受用户的按程序设置管。所以被控端进程（服务里的 `--agent`，或者托盘里的被控端）一启动、用到 DXGI 之前，就把本进程里的 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 换成总是回答“没有偏好”的函数（和 Sunshine 的做法一样）：DXGI 不再搬显示器，每块显示器在真正接着它的显卡上复制（`client/src-tauri/src/host/capture/dxgi/hybrid.rs`）。这是没有公开的系统接口：函数开头不是预期的系统调用代码时不动它，只记一条警告。实测（RTX 4080 Laptop + Intel 核显，屏幕接在独显上）：给程序选“省电”时以前报 0x887A0004，现在三种偏好都能采集
 - 托盘和被控端之间是每个会话一个的命名管道（`\\.\pipe\airhand-host-<会话>`），每行一条 JSON 消息。只有交互登录的用户能连接，不能再开一个同名管道实例冒充被控端，托盘还会核对管道属于 SYSTEM

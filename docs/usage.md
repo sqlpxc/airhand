@@ -59,7 +59,8 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
 - **Upgrading, reinstalling**: the installer keeps the way Airhand was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
 - **Switching between the two**: uninstall first, then install again
-- **Gamepad and microphone driver**: the installer includes [usbip-win2](https://github.com/vadimgrn/usbip-win2) and asks whether to install it when the computer doesn't have it yet (both ways of installing), see [Gamepads](#gamepads) and [Microphone](#microphone)
+- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads) and [microphone forwarding](#microphone), but not for ordinary keyboard and mouse control
+- **Keyboard and mouse**: with the driver installed, Windows connects a USB keyboard and mouse when a session starts and unplugs them after the last controller disconnects. Airhand uses the original input method while the devices aren't ready, if the driver is unavailable or in privacy mode. It also uses that method for Unicode text and absolute positioning across multiple monitors
 
 ### For all users
 
@@ -159,7 +160,7 @@ Settings → Apps → Airhand → Uninstall. The uninstaller stops and removes t
 
 If the [virtual display](#virtual-display) driver was installed, a page before the confirmation offers "Also remove the virtual display driver", unticked by default: unticked keeps the disabled driver (with the record that recognizes it, `HKLM\SOFTWARE\Airhand\VirtualDisplay`, and its settings in `%ProgramData%\Airhand\VirtualDisplay`) for a later reinstall; ticked removes it too.
 
-The [gamepad and microphone driver usbip-win2](#gamepads), if it was installed with Airhand, is a separate program and stays when Airhand is uninstalled; uninstall USBip under Settings → Apps if you no longer need it (all USB devices disconnect for a moment, and it recommends restarting afterwards).
+The [virtual USB device driver usbip-win2](#gamepads), if it was installed with Airhand, is a separate program and stays when Airhand is uninstalled; uninstall USBip under Settings → Apps if you no longer need it (all USB devices disconnect for a moment, and it recommends restarting afterwards).
 
 (Choosing "uninstall the old version first" during an upgrade isn't an uninstall: `config.toml` is kept, see [Windows installation](#windows-installation).)
 

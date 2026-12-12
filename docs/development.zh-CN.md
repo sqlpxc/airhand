@@ -27,6 +27,8 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # 声音环回采集（需要声音输出设备，会以 -60 dBFS 播放 1.5 秒测试音，几乎听不见）
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# Windows：两个会话经 usbip-win2 共用一套 USB 键鼠，最后一个会话结束后拔掉（不发送按键或移动）
+cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
 # 关掉之后还插着，会话结束了才拔掉。AIRHAND_TEST_MIC_SERIAL=<新的序列号> 当作这台电脑没见过的麦克风（Windows 要先装好它）
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture

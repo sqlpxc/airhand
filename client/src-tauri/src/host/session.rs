@@ -730,6 +730,10 @@ impl Platform for Desktop {
             return;
         }
         self.presence.confirmed(self.session_id);
+        #[cfg(windows)]
+        if let Some(injector) = &mut self.injector {
+            injector.prepare();
+        }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
         self.gamepads.confirmed();
         if self.privacy_at_start {
