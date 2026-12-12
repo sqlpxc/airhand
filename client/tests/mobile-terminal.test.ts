@@ -20,6 +20,56 @@ function load(): Keys {
 
 const keys = load();
 
+test("终端桥：滚动只报告边界；粘贴和执行区分，重连后丢弃过期输入", () => {
+  const active = { type: "normal", baseY: 4, viewportY: 4 };
+  const messages: unknown[] = [];
+  const scroll: Array<() => void> = [];
+  const noop = () => {};
+  class Terminal {
+    unicode = {};
+    element = { querySelector: noop };
+    buffer = { active, onBufferChange: noop };
+    loadAddon = noop;
+    open = noop;
+    onBell = noop;
+    onCursorMove = noop;
+    onResize = noop;
+    onScroll = (fn: () => void) => scroll.push(fn);
+    input: (s: string) => void = noop;
+    onData = (fn: (s: string) => void) => { this.input = fn; };
+    paste = (s: string) => this.input(`paste:${s}`);
+  }
+  type Bridge = { begin(id: number, offset: number): void; paste(s: string, enter?: boolean, id?: number): void };
+  const window = {
+    addEventListener: noop,
+    AirhandAndroid: { post: (s: string) => messages.push(JSON.parse(s)) },
+    airhand: undefined as Bridge | undefined,
+  };
+  runInNewContext(readFileSync(new URL("../mobile-terminal/terminal.js", import.meta.url), "utf8"), {
+    Terminal, Unicode11Addon: { Unicode11Addon: class {} }, window, URLSearchParams,
+    location: { search: "" }, document: { getElementById: () => ({ addEventListener: noop }) },
+    setTimeout: noop, clearTimeout: noop,
+  });
+  active.viewportY = 3;
+  scroll.forEach((fn) => fn());
+  active.viewportY = 2;
+  scroll.forEach((fn) => fn());
+  active.viewportY = 4;
+  scroll.forEach((fn) => fn());
+  const bridge = window.airhand!;
+  bridge.begin(2, 0);
+  bridge.paste("old", true, 1);
+  bridge.paste("draft", false, 2);
+  bridge.paste("run", true, 2);
+  bridge.paste("legacy");
+  assert.deepEqual(messages, [
+    { t: "scroll", scrolled: true }, { t: "scroll", scrolled: false },
+    { t: "data", d: "paste:draft", term: 2 },
+    { t: "data", d: "paste:run", term: 2 }, { t: "data", d: "\r", term: 2 },
+    { t: "data", d: "paste:legacy", term: 2 },
+  ]);
+});
+
 test("方向键跟着应用光标键模式，带修饰键时是 CSI 1;m", () => {
   assert.equal(keys.key("ArrowUp"), "\x1b[A");
   assert.equal(keys.key("ArrowUp", {}, true), "\x1bOA");

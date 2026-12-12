@@ -34,6 +34,23 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+
+    companion object {
+        // 与 QualitySettings::sanitized 一致。短边 0 表示原画，桌面编码器最小输出 64 px。
+        val FPS = 1..120
+        val KBPS = 100..100_000
+        val SHORT = 64..65535
+        fun validShort(s: Int) = s == 0 || s in SHORT
+
+        /** 直接按十进制转换，避免 1.001 Mbps 在持久化和编辑之间损失 1 kbps。 */
+        fun mbps(kbps: Int): String = java.math.BigDecimal.valueOf(kbps.toLong(), 3).stripTrailingZeros().toPlainString()
+
+        fun parseMbps(text: String): Int? {
+            val s = text.trim().replace(',', '.')
+            if (!Regex("""\d{0,3}(\.\d{1,3})?""").matches(s)) return null
+            return s.toBigDecimalOrNull()?.movePointRight(3)?.toInt()?.takeIf { it in KBPS }
+        }
+    }
 }
 
 /** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
@@ -50,7 +67,7 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort }
+        fun match(q: Quality) = entries.firstOrNull { it.quality(q.codec) == q }
     }
 }
 

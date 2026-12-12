@@ -17,7 +17,6 @@ import app.airhand.android.core.HostHello
 import app.airhand.android.core.Native
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
-import app.airhand.android.core.Preset
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
@@ -162,11 +161,10 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    val quality = MutableStateFlow(
-        Preset.of(app.settings.value.preset).quality(
-            VideoDecoder.decodable.firstOrNull { it in Codec.PRIORITY } ?: Codec.H264,
-        ),
-    )
+    private val selection = CodecSelection(VideoDecoder.decodable)
+    val quality = MutableStateFlow(app.settings.value.quality(pickCodec(Codec.PRIORITY)))
+    /** 这次会话里失败的格式；与设置里的用户偏好分开。 */
+    val decoderFailure = MutableStateFlow<Codec?>(null)
 
     private val _clipboard = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
@@ -212,8 +210,13 @@ class RemoteSession(
     private val decoder = VideoDecoder(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
+        onError = ::onDecoderError,
+        rejected = selection::rejected,
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
-        onStats = { decoderStats.value = it },
+        onStats = {
+            decoderStats.value = it
+            if (it?.decodeMs != null && it.codec == Codec.H264) decoderFailure.compareAndSet(Codec.H264, null)
+        },
     )
 
     /** 收到过本机解码器放不下的画面：按画面尺寸算出的短边上限（只对那种格式有效；对方换了屏幕 / 转了屏就作废） */
@@ -506,8 +509,7 @@ class RemoteSession(
                 currentDisplay.value = h.current
                 if (h.hostname.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = h.hostname
                 // 用户选的格式；自动时选双方都支持的压缩率最高的格式（对方能编码、本机能硬件解码）
-                val best = pickCodec(codecs)
-                if (quality.value.codec != best) setQuality(quality.value.copy(codec = best)) else refreshSettings()
+                negotiate(codecs)
             }
             "encoder" -> encoder.value = EncoderInfo(
                 Codec.fromWire(e.optString("codec")) ?: Codec.H264,
@@ -647,7 +649,7 @@ class RemoteSession(
 
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
-        return if (background) q.copy(fps = BACKGROUND_FPS) else q
+        return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     /**
@@ -680,6 +682,7 @@ class RemoteSession(
         if (currentSettings() != sentSettings) sendSettings()
     }
 
+    @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
         sentSettings = s
@@ -707,9 +710,12 @@ class RemoteSession(
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
 
+    @Synchronized
     fun setQuality(q: Quality) {
-        quality.value = q
-        sendSettings()
+        // 编辑其它参数时即使后台刚回退，也不能切回之前的坏格式。
+        quality.value = q.copy(codec = quality.value.codec)
+        app.updateSettings { it.withQuality(q) }
+        refreshSettings()
     }
 
     /**
@@ -730,23 +736,37 @@ class RemoteSession(
     }
 
     /** 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低；还没连上时为空 */
-    fun usableCodecs(): List<Codec> = usableCodecs(hello.value?.codecs ?: emptyList())
-
-    private fun usableCodecs(host: List<Codec>): List<Codec> = Codec.PRIORITY.filter { it in host && it in VideoDecoder.decodable }
+    fun usableCodecs(): List<Codec> = selection.available(hello.value?.codecs ?: emptyList())
 
     /** 要用的格式：用户在设置里选的（双方都支持时），否则双方都支持的压缩率最高的 */
-    private fun pickCodec(host: List<Codec>): Codec {
-        val usable = usableCodecs(host)
-        val preferred = Codec.fromWire(app.settings.value.codec)
-        return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+    private fun pickCodec(host: List<Codec>) = selection.pick(host, Codec.fromWire(app.settings.value.codec))
+
+    @Synchronized
+    private fun negotiate(host: List<Codec>) {
+        quality.value = quality.value.copy(codec = pickCodec(host))
+        refreshSettings()
+    }
+
+    @Synchronized
+    private fun onDecoderError(codec: Codec, why: String) {
+        if (closed || background || sid < 0 || selection.rejected(codec)) return
+        // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
+        if (codec != quality.value.codec && codec != Codec.H264) return
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
+        quality.value = quality.value.copy(codec = next)
+        decoderFailure.value = codec
+        refreshSettings()
     }
 
     /** 选编码格式（null = 自动）：记进设置，以后的会话（包括重连）也用它 */
+    @Synchronized
     fun setCodec(c: Codec?) {
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
-        val host = hello.value?.codecs ?: return
-        val next = pickCodec(host)
-        if (quality.value.codec != next) setQuality(quality.value.copy(codec = next))
+        if (c != null) selection.retry(c)
+        decoderFailure.value = null
+        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        command { Commands.keyframe(it) }
     }
 
     fun selectDisplay(index: Int) {
