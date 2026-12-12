@@ -84,6 +84,8 @@ pub struct AppState {
     updater: std::sync::OnceLock<update::Updater>,
     /// 主窗口的外观（见 [`theme`]）
     theme: Mutex<theme::Theme>,
+    /// 全屏远程画面的工具栏设置，关闭控制台再打开时也使用最新值。
+    fullscreen_toolbar: Mutex<config::FullscreenToolbarMode>,
 }
 
 #[derive(Default)]
@@ -259,6 +261,7 @@ fn show_console_window(app: &AppHandle) {
     }
     let app = app.clone();
     let theme = *app.state::<AppState>().theme.lock().unwrap();
+    let fullscreen_toolbar = *app.state::<AppState>().fullscreen_toolbar.lock().unwrap();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -280,11 +283,12 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // 首屏就用当前语言和外观（之后语言的切换通过 lang-changed 事件通知，外观由界面自己切换）
+            // 首屏就用当前语言、外观和全屏工具栏设置。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_FULLSCREEN_TOOLBAR__ = {:?};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                fullscreen_toolbar.code()
             ))
             .inner_size(1240.0, 820.0)
             .min_inner_size(780.0, 540.0)
@@ -802,6 +806,48 @@ fn set_theme(app: AppHandle, theme: theme::Theme) {
     apply_theme(&app, theme);
 }
 
+/// 全屏工具栏是控制端的偏好；保存成功后再返回，连续切换由前端按顺序调用。
+#[tauri::command]
+async fn set_fullscreen_toolbar_mode(
+    state: tauri::State<'_, AppState>,
+    mode: config::FullscreenToolbarMode,
+) -> Result<(), Problem> {
+    *state.fullscreen_toolbar.lock().unwrap() = mode;
+    #[cfg(windows)]
+    if state.service_mode {
+        {
+            let sv = state.services.lock().unwrap();
+            match &sv.host {
+                Some(Hosting::Service(link)) => {
+                    link.send(winsvc::ipc::ToAgent::SetFullscreenToolbar { mode })
+                }
+                _ => {
+                    return Err(Problem::failed(
+                        "the Airhand service isn't reachable from this session",
+                    ));
+                }
+            }
+        }
+        // 送进队列不等于已写入。等服务落盘，正常关闭控制台或退出时不会丢掉设置。
+        for _ in 0..24 {
+            if config::saved_fullscreen_toolbar() == Some(mode) {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        return Err(Problem::failed(
+            "the fullscreen toolbar mode was not saved by the Airhand service",
+        ));
+    }
+    if !config::persistent() {
+        return Err(Problem::failed("the config file is unavailable"));
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_fullscreen_toolbar(mode))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 主窗口里"本机"显示的（之后的变化是 `host-changed` 事件）
 #[tauri::command]
 fn host_state(state: tauri::State<'_, AppState>) -> status::HostView {
@@ -1032,6 +1078,7 @@ pub fn run() {
             console: Default::default(),
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
+            fullscreen_toolbar: Mutex::new(config::settings().fullscreen_toolbar),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1043,6 +1090,7 @@ pub fn run() {
             console_url,
             set_language,
             set_theme,
+            set_fullscreen_toolbar_mode,
             host_state,
             app_action,
             clipboard_text,

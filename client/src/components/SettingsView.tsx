@@ -1,6 +1,6 @@
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、语言、本机名称；
+// * 通用：外观（跟随系统 / 浅色 / 深色）、语言、全屏远程画面的工具栏、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
@@ -8,7 +8,8 @@
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { api, toProblem, type HostState, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { hostAction } from "../lib/actions";
+import { hostAction, setFullscreenToolbarMode } from "../lib/actions";
+import { FULLSCREEN_TOOLBAR_MODES } from "../lib/fullscreen-toolbar";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
@@ -213,6 +214,8 @@ function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
   const web = api.kind === "web";
+  const toolbarMode = useStore((s) => s.fullscreenToolbarMode);
+  const toolbarSaveFailed = useStore((s) => s.fullscreenToolbarSaveFailed);
   return (
     <>
       <h1 className="page-title">{t("settings.general")}</h1>
@@ -224,6 +227,23 @@ function GeneralPage() {
       <Group title={t("settings.language")}>
         <Row title="Language / 语言">
           <LangSwitch />
+        </Row>
+      </Group>
+      <Group>
+        <Row title={t("toolbar.fullscreen")} desc={t("toolbar.revealHint")} stack>
+          <div className="segmented wrap" role="group" aria-label={t("toolbar.fullscreen")}>
+            {FULLSCREEN_TOOLBAR_MODES.map((mode) => (
+              <button
+                key={mode}
+                className={toolbarMode === mode ? "active" : ""}
+                aria-pressed={toolbarMode === mode}
+                onClick={() => setFullscreenToolbarMode(mode)}
+              >
+                {t(`toolbar.${mode}`)}
+              </button>
+            ))}
+          </div>
+          {toolbarSaveFailed && <div className="row-desc" role="status">{t("toolbar.saveFailed")}</div>}
         </Row>
       </Group>
       <Group>

@@ -20,6 +20,7 @@ import type {
 } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
+import type { FullscreenToolbarMode } from "../fullscreen-toolbar";
 import type { ThemePref } from "../theme";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
@@ -110,6 +111,9 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setTheme(theme: ThemePref) {
     return invoke<void>("set_theme", { theme });
+  }
+  setFullscreenToolbarMode(mode: FullscreenToolbarMode) {
+    return invoke<void>("set_fullscreen_toolbar_mode", { mode });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {
