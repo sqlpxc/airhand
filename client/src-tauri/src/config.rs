@@ -1560,6 +1560,49 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
     }
 }
 
+/// 读取上次经 xdg-desktop-portal 授权屏幕共享 / 远程操作时桌面环境给的恢复凭证（`[host]` 里的 `wayland_restore_token`）。
+/// 凭证是一次性的：下次 `Start` 成功后系统会换发一个新的，再由 [`save_wayland_restore_token`] 写回
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn wayland_restore_token() -> Option<String> {
+    let doc = read_text()?.parse::<DocumentMut>().ok()?;
+    wayland_restore_token_in(&doc)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn wayland_restore_token_in(doc: &DocumentMut) -> Option<String> {
+    doc.get("host")?
+        .as_table_like()?
+        .get("wayland_restore_token")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// 保存（`Some`）或清除（`None`）Wayland 桌面门户的恢复凭证（`[host]` 里的 `wayland_restore_token`）
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn save_wayland_restore_token(token: Option<&str>) -> Result<()> {
+    let clean = token.map(str::trim).filter(|s| !s.is_empty());
+    edit(|doc| {
+        put_wayland_restore_token(doc, clean)?;
+        Ok(())
+    })
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn put_wayland_restore_token(doc: &mut DocumentMut, token: Option<&str>) -> Result<()> {
+    let t = host_table(doc)?;
+    match token {
+        Some(tok) => {
+            t["wayland_restore_token"] = toml_edit::value(tok);
+        }
+        None => {
+            t.remove("wayland_restore_token");
+        }
+    }
+    Ok(())
+}
+
 fn host_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
     let item = doc.entry("host").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
@@ -2185,7 +2228,10 @@ mod tests {
         put_theme(&mut doc, Theme::Dark);
         let text = doc.to_string();
         assert_eq!(text.matches("theme = ").count(), 1);
-        assert_eq!(text.matches(theme_note().lines().next().unwrap()).count(), 1);
+        assert_eq!(
+            text.matches(theme_note().lines().next().unwrap()).count(),
+            1
+        );
         assert!(text.find("theme = \"dark\"").unwrap() < text.find("[code]").unwrap());
         assert_eq!(parse(&text).unwrap().theme, Theme::Dark);
 
@@ -2555,6 +2601,28 @@ mod tests {
     fn bundle_id_matches_tauri_conf() {
         let conf = include_str!("../tauri.conf.json");
         assert!(conf.contains(&format!("\"identifier\": \"{BUNDLE_ID}\"")));
+    }
+
+    #[test]
+    fn wayland_restore_token_roundtrip_and_regeneration() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        assert_eq!(wayland_restore_token_in(&doc), None);
+
+        put_wayland_restore_token(&mut doc, Some("tok-abc-123")).unwrap();
+        assert_eq!(
+            wayland_restore_token_in(&doc).as_deref(),
+            Some("tok-abc-123")
+        );
+
+        let regen = regenerate(Some(&doc.to_string())).unwrap();
+        assert_eq!(
+            wayland_restore_token_in(&regen).as_deref(),
+            Some("tok-abc-123"),
+            "重新生成配置文件时应保留 [host] 里的 wayland_restore_token"
+        );
+
+        put_wayland_restore_token(&mut doc, None).unwrap();
+        assert_eq!(wayland_restore_token_in(&doc), None);
     }
 
     #[cfg(target_os = "linux")]

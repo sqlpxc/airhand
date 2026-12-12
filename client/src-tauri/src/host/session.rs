@@ -182,6 +182,10 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     let ip = inc.peer.ip;
     let presence = ending::Slot::default();
     let slot = presence.clone();
+    #[cfg(target_os = "linux")]
+    let wayland_slot = super::wayland::SessionSlot::default();
+    #[cfg(target_os = "linux")]
+    let wl_slot_for_desktop = wayland_slot.clone();
     // 端到端握手：没配对过、又没有配对码的控制端，在这里就被拒绝了（见 gate）。
     // 握手通过就开始采集（不等控制端的确认，省一个往返），确认了才在托盘里显示它（见 Platform::confirmed）。
     // 终端会话（见 super::terminal）不采集、不编码：另一个平台部分
@@ -199,6 +203,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                     identity,
                 ));
             }
+            #[cfg(target_os = "linux")]
+            wl_slot_for_desktop.activate(session_id);
             let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
             desktop.identity = Some(identity);
             Either::Left(desktop)
@@ -208,6 +214,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
     // 控制端断开了、本机断开了它（`Ok`）：远程控制马上算结束；失联、连接出错：等它重连（见 ending）。
     // 任务在这之前被中止了的（与服务器的连接断了）也算出错
     presence.end(result.is_ok());
+    #[cfg(target_os = "linux")]
+    wayland_slot.end(result.is_ok());
     // 手柄也一样：正常结束的马上拔掉，断掉的等它重连（见 gamepad）；Windows 的虚拟麦克风也是（见 mic）
     gamepad::ended(session_id, result.is_ok());
     mic::ended(session_id, result.is_ok());
@@ -581,16 +589,17 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
-            (
-                capture::displays(),
-                super::encoder::available_codecs(),
-                capture::environment_notice(),
-                super::encoder::environment_notice(),
-            )
-        })
-        .await
-        .unwrap_or_default();
+        let (mut displays, codecs, env_notice, encoder_notice) =
+            tokio::task::spawn_blocking(|| {
+                (
+                    capture::displays(),
+                    super::encoder::available_codecs(),
+                    capture::environment_notice(),
+                    super::encoder::environment_notice(),
+                )
+            })
+            .await
+            .unwrap_or_default();
         if displays.is_empty() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(

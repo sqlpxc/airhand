@@ -149,9 +149,11 @@ class MessagesTest {
                 }
             }
         }
-        // Mac 缺少的是哪一项权限，三种说法各不相同；对方是手机时说的是"远程操作"
+        // Mac 与 Linux Wayland 缺少的是哪一项权限，三种说法各不相同；对方是手机时说的是"远程操作"
         val mac = listOf(true to true, true to false, false to true).map { (s, i) -> Messages.noticeRes(Notice("missingPermissions", screen = s, input = i), OsKind.MAC) }
         assertEquals(3, mac.toSet().size)
+        val linux = listOf(true to true, true to false, false to true).map { (s, i) -> Messages.noticeRes(Notice("missingPermissions", screen = s, input = i), OsKind.LINUX) }
+        assertEquals(3, linux.toSet().size)
         assertEquals(R.string.notice_android_no_input, Messages.noticeRes(Notice("missingPermissions", input = true), OsKind.ANDROID))
     }
 

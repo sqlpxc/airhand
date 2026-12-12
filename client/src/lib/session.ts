@@ -732,10 +732,19 @@ export class RemoteSession implements GamepadTarget {
           if (this.notice?.kind === RECOVERS[n.kind]) this.notice = null;
         } else if (n.kind === "missingPermissions" && !n.screen && !n.input) {
           // 对方把权限都打开了：撤下之前的权限提示
-          if (this.notice?.kind === "missingPermissions" || this.notice?.kind === "androidNoInput") this.notice = null;
+          if (
+            this.notice?.kind === "missingPermissions" ||
+            this.notice?.kind === "androidNoInput" ||
+            this.notice?.kind === "linuxPermissions"
+          ) {
+            this.notice = null;
+          }
         } else if (n.kind === "missingPermissions" && this.hostPlatform === "android") {
           // 对方是手机：缺的是 Airhand 的"远程操作"（无障碍服务），不是 Mac 的系统权限
           this.notice = { kind: "androidNoInput" };
+        } else if (n.kind === "missingPermissions" && this.hostPlatform === "linux") {
+          // 对方是 Linux Wayland 桌面：缺的是桌面门户弹窗里的屏幕共享 / 远程控制授权
+          this.notice = { kind: "linuxPermissions", screen: n.screen, input: n.input };
         } else if (n.kind === "awdl") {
           // 只是建议：不盖住正在显示的其它提示，关掉过就不再提示；对方插上网线、暂停了 AWDL 时撤下
           if (!n.active) {

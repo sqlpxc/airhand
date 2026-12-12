@@ -507,7 +507,7 @@ export default {
 
   // 被控端发来的提示（类型，见 Rust 的 proto Notice）
   "notice.noDisplays": "对方电脑没有可采集的显示器",
-  "notice.wayland": "对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话",
+  "notice.wayland": "对方电脑是 Wayland 桌面，但未安装可用的屏幕采集组件（wlr-screencopy 或 xdg-desktop-portal）：目前只能采集和操作 X11（XWayland）程序",
   "notice.captureFailed": "对方电脑的屏幕采集失败，正在重试：{detail}",
   "notice.audioFailed": "对方电脑无法采集声音，正在重试：{detail}",
   // 对方是 Mac 且缺少系统权限（两项都已授予时控制台直接撤下提示，不会显示）
@@ -517,6 +517,12 @@ export default {
       : p.input
         ? "对方 Mac 没有允许 Airhand 使用“辅助功能”，不能操作键盘和鼠标。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand"
         : "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”，看不到画面，也听不到声音。需要那台电脑的用户在“系统设置 → 隐私与安全性 → 屏幕与系统录音”里允许 Airhand，然后重新打开 Airhand",
+  "notice.linuxPermissions": (p) =>
+    p.screen && p.input
+      ? "对方电脑的 Wayland 桌面尚未允许屏幕共享和远程操作：看不到画面，也不能操作。需要那台电脑的用户在弹出的授权窗口里选择显示器并允许远程控制"
+      : p.input
+        ? "对方电脑的 Wayland 桌面没有允许远程操作，不能控制键盘和鼠标。请重新连接并在那台电脑弹出的授权窗口里允许远程控制"
+        : "对方电脑的 Wayland 桌面尚未允许屏幕共享，看不到画面。需要那台电脑的用户在弹出的授权窗口里选择要共享的显示器",
   "notice.awdl":
     "对方 Mac 在用 Wi-Fi，隔空投送、隔空播放等功能会每隔一会儿借用它的无线网卡，画面可能周期性地卡顿。给它插上网线，或者在它的 Airhand 设置 → 本机里打开“远程控制时暂停隔空投送”",
   "notice.windowsToGo":

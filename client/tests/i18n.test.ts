@@ -186,3 +186,19 @@ test("对方 Mac 缺少权限：按缺少的是哪一项说明", () => {
     setLang(before);
   }
 });
+
+test("对方 Linux Wayland 缺少桌面门户授权：按缺少的是哪一项说明", () => {
+  const before = getLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      const both = t("notice.linuxPermissions", { screen: true, input: true });
+      const screen = t("notice.linuxPermissions", { screen: true, input: false });
+      const input = t("notice.linuxPermissions", { screen: false, input: true });
+      assert.equal(new Set([both, screen, input]).size, 3, `${lang}: 三种情况应各不相同`);
+      assert.ok(both.includes("Wayland") && screen.includes("Wayland") && input.includes("Wayland"));
+    }
+  } finally {
+    setLang(before);
+  }
+});
