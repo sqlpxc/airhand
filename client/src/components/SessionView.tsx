@@ -27,6 +27,7 @@ import {
   IconController,
   IconCpu,
   IconExpand,
+  IconEye,
   IconFit,
   IconGamepad,
   IconKeyboard,
@@ -327,9 +328,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
-          {live && !s.application && s.hostPlatform === "windows" && (
+          {s.viewOnly && <span className="badge" title={t("connect.viewOnlyTip")}><IconEye size={16} />{t("connect.viewOnly")}</span>}
+          {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
             <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
-              onClick={() => void openSession(s.code, s.settings, { application: true })}>
+              onClick={() => void openSession(s.code, s.settings, { mode: "application" })}>
               <IconAppWindow size={18} />
             </button>
           )}
@@ -445,7 +447,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
-          {!s.application && <div className="menu-anchor">
+          {s.mode === "desktop" && <div className="menu-anchor">
             <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
               aria-label={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
@@ -502,7 +504,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             )}
           </div>}
 
-          {!s.application && <div className="menu-anchor">
+          {s.mode === "desktop" && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "clipboard"}
               title={t("session.clipboard")}
@@ -708,7 +710,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {!s.application && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+          {s.mode === "desktop" && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
             <div className="menu-anchor">
               <button
@@ -757,8 +759,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
-          if (s.application || api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
+          if (!s.clipboardSync) {
+            e.dataTransfer.dropEffect = "none";
+            return;
+          }
           e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
         }}
@@ -769,6 +775,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (api.kind !== "web" || !live) return;
           e.preventDefault();
           setDropping(false);
+          if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
@@ -1054,6 +1061,7 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
       <span className="dd-main">
         <span className={`dot ${s.state}`} />
         <span className="ellipsis">{title}</span>
+        {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>

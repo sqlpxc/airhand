@@ -43,7 +43,7 @@ function fakePopout(w: number, h: number) {
 
 // Load the actual session class with browser/backend dependencies replaced by
 // small fakes. This tests delivery ordering without a WebView or network.
-function sessionHarness(connect?: (code: string, resume: any, opts: any) => Promise<any>) {
+function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboard: boolean) => Promise<any>) {
   const source = fs.readFileSync(new URL("../src/lib/session.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
@@ -66,9 +66,9 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     },
     toProblem: (e: any) => e,
     api: {
-      connect: (c: any, o: any, _view: any, onEvent: any) => {
+      connect: (c: any, o: any, _view: any, onEvent: any, clipboard: boolean) => {
         sink = onEvent;
-        return connect ? connect(c, o.resume, o) : new Promise(res => { resolve = res; });
+        return connect ? connect(c, o.resume, o, clipboard) : new Promise(res => { resolve = res; });
       },
       command: async (c: any) => {
         calls.push(
@@ -87,7 +87,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
   vm.runInNewContext(js, sandbox);
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
-    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", settings: {}, visible: true,
+    attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {}, visible: true,
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
     // 第 0 路的 canvas（构造函数里建的）；之后要的假的 canvas 由 newCanvas 建（记着它在哪个窗口里）
@@ -100,7 +100,16 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any) => Prom
     onlineAt: -1, attemptAt: 0, retries: 0, dismissedTips: new Set(),
     emit() {}, syncAudio() {}, syncMic() {}, applySyncState() {}, onConnected() { calls.push("connected"); },
   });
-  return { session, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  // 也可以走真正的构造函数和输入队列。
+  const create = (mode: string) => {
+    sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
+    sandbox.ViewScroll = class { detach() {} };
+    sandbox.AudioOutput = class { enable() {} disable() {} };
+    sandbox.MicCapture = class {};
+    sandbox.api.view = () => session.view;
+    return new sandbox.RemoteSession("123456", {}, { mouse: "game" }, null, mode);
+  };
+  return { session, create, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -283,7 +292,7 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
   const s = h.session;
   const canvases: any[] = [];
   Object.assign(s, {
-    application: true, audioEnabled: false, clipboardSync: false, foreground: true,
+    mode: "application", audioEnabled: false, clipboardSync: false, foreground: true,
     scaleMode: "fit", input: { mode: "desktop", reset() {}, releaseAll() {} },
     applyCursor() {}, popOut: () => false, viewport: { w: 800, h: 600 },
     hostEl: { getBoundingClientRect: () => ({ width: 800, height: 600 }) },
@@ -469,6 +478,67 @@ test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，
 });
 
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
+
+test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
+  const attempts: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts, clipboard) => {
+    attempts.push({ opts, clipboard });
+    return granted;
+  });
+  const s = h.create("viewOnly");
+  s.setForeground(true);
+  await s.start();
+  const displays = ["A", "B"].map((name, index) => ({ name, index, width: 1280, height: 720 }));
+  h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays, current: 0,
+    shown: [0], maxStreams: 2, actions: ["home"], codecs: ["h264"] });
+  s.setInteractive(true);
+  assert.equal(s.input.interactive, false);
+  assert.equal(s.gamePaused, false);
+  s.setScaleMode("native", 2);
+  assert.equal(s.nativeScale, true);
+  s.selectDisplay(1);
+  const p = fakePopout(640, 360);
+  p.screen.appendChild = () => {};
+  s.attachPopout("A", p);
+  const other = s.popouts.get("A").input;
+  assert.equal(other.interactive, false);
+  other.enqueue([{ type: "mouseMove", x: 0.5, y: 0.5 }], true);
+  s.screen.dispatchEvent(new Event("blur"));
+  s.screen.dispatchEvent(new Event("pointerdown"));
+  s.sendCombo(["MetaLeft"]);
+  s.sendSystem("home");
+  s.sendText("test");
+  h.event({ type: "gamepad", state: "ready" });
+  s.setGamepadEnabled(true);
+  s.gamepadInput([{ type: "gamepad", pad: 0, buttons: 1 }], true);
+  h.event({ type: "privacy", state: "on" });
+  h.event({ type: "extension", state: "off" });
+  h.event({ type: "mic", state: "ready" });
+  h.event({ type: "clipboardFiles", clip: 1, items: [] });
+  s.setMicEnabled(true);
+  s.setPrivacy(true);
+  s.setExtension(true);
+  s.setClipboardSync(true);
+  assert.equal(s.offerFiles({}), false);
+  assert.equal(s.remoteFiles, null);
+  assert.equal(s.clipboardSync, false);
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  s.updateSettings({ fps: 30 });
+  await new Promise((r) => setTimeout(r, 15));
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.equal(attempts.length, 2);
+  for (const { opts, clipboard } of attempts) {
+    assert.equal(opts.viewOnly, true);
+    assert.equal(opts.settings.drawCursor, true);
+    assert.equal(opts.privacy, false);
+    assert.equal(opts.audio, true);
+    assert.equal(clipboard, false);
+  }
+  s.dispose();
+  assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
+});
 
 test("开始时的画质和要不要声音在连接选项里（对方在握手里就知道），连上之后不再另外发", async () => {
   let opts: any;

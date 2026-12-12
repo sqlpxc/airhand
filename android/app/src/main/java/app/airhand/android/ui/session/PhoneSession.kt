@@ -202,7 +202,7 @@ fun PhoneSession(
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
-    val actions = hello?.actions ?: emptyList()
+    val actions = if (session.viewOnly) emptyList() else hello?.actions ?: emptyList()
 
     var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
     var menu by remember { mutableStateOf(false) }
@@ -220,12 +220,12 @@ fun PhoneSession(
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameOn = !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -254,7 +254,7 @@ fun PhoneSession(
     LaunchedEffect(gm) {
         view.gestures.cancel()
         view.gestures.mode = gm
-        view.showCursor = gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH
+        view.showCursor = !session.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
@@ -272,7 +272,7 @@ fun PhoneSession(
         imeWasVisible = imeVisible
     }
     // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
-    val inputBar = if (hasShortcuts) keyboardOpen.value else imeVisible
+    val inputBar = !session.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
@@ -317,8 +317,12 @@ fun PhoneSession(
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
-        val messages = notices.entries.filter { it.key !in dismissed }.map { it.key to Messages.notice(ctx, it.value, os) } +
+        val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
+            val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
+            it.key to Messages.notice(ctx, n, os)
+        } +
             listOfNotNull(
+                if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
                 ("extension" to ctx.getString(R.string.extension_failed)).takeIf { extension == ExtensionState.FAILED },
@@ -381,7 +385,7 @@ fun PhoneSession(
         if (!covered && editor == null) {
             MenuHandle(
                 bottomInset = barBottom + keysBar + navBar,
-                doubleTapKeyboard = settings.doubleTapKeyboard,
+                doubleTapKeyboard = !session.viewOnly && settings.doubleTapKeyboard,
                 onClick = {
                     page = Page.MAIN
                     menu = true
@@ -722,6 +726,7 @@ private fun MainMenu(
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val parts = listOfNotNull(
+                if (session.viewOnly) stringResource(R.string.view_only) else null,
                 encoder?.codec?.label,
                 (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
                 stats?.let { "${it.fps.roundToInt()} fps" },
@@ -754,7 +759,7 @@ private fun MainMenu(
         maxItemsInEachRow = 4,
     ) {
         val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -780,10 +785,12 @@ private fun MainMenu(
         val cell = Modifier.weight(1f)
         Action(Icons.Outlined.HighQuality, stringResource(R.string.cat_video), cell, active = privacy?.active == true) { onPage(Page.VIDEO) }
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
-        Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-        Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-        Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-        Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        if (!session.viewOnly) {
+            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
+            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
+            Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
+            Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
+        }
     }
 }
 

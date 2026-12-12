@@ -231,14 +231,16 @@ pub struct ControllerIntro {
     pub mode: SessionMode,
 }
 
-/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用用整数：
-/// 只认识布尔值的被控端必须解码失败，不能忽略新字段后开始传整个桌面。
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SessionMode {
     #[default]
     Desktop,
     Terminal,
     Application,
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
 }
 
 impl SessionMode {
@@ -257,6 +259,7 @@ impl<C> Encode<C> for SessionMode {
             Self::Desktop => e.bool(false)?,
             Self::Terminal => e.bool(true)?,
             Self::Application => e.u8(2)?,
+            Self::ViewOnly => e.u8(3)?,
         };
         Ok(())
     }
@@ -273,6 +276,7 @@ impl<'b, C> Decode<'b, C> for SessionMode {
         }
         match d.u8()? {
             2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
             _ => Err(minicbor::decode::Error::message("unknown session mode")),
         }
     }

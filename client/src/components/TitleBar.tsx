@@ -25,6 +25,7 @@ import {
 } from "../lib/store";
 import {
   IconClose,
+  IconEye,
   IconGrid,
   IconPlus,
   IconSettings,
@@ -197,7 +198,7 @@ function SessionTab({
   const terminal = s.kind === "terminal";
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
-  const mode = t(terminal ? "terminal.label" : app ? "connect.application" : "connect.desktop");
+  const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
   const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
   const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
@@ -230,6 +231,8 @@ function SessionTab({
             <IconTerminal size={15} className={`tab-term ${s.state}`} />
           ) : app ? (
             <IconAppWindow size={16} className={`tab-term ${s.state}`} />
+          ) : s.viewOnly ? (
+            <IconEye size={16} className={`tab-term ${s.state}`} />
           ) : (
             <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
           )}

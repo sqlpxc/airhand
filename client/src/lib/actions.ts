@@ -2,7 +2,7 @@
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
-import { RemoteSession } from "./session";
+import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
 
@@ -24,10 +24,11 @@ export interface OpenOptions {
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { application?: boolean } = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode } = {}): Promise<void> {
   const st = store.get();
-  // 可以同时打开同一台电脑的不同应用；桌面仍然只有一个标签。
-  const dup = !opts.application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === code);
+  const mode = opts.mode ?? "desktop";
+  // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
+  const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && s.code === code);
   if (dup) {
     store.setView(dup.id);
     if (dup.state === "closed") {
@@ -38,7 +39,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode: opts.application ? "application" : "desktop" });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
@@ -46,7 +47,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   pending = attempt;
   let s: RemoteSession;
   try {
-    s = new RemoteSession(code, settings, saved, opts.pairing, opts.application);
+    s = new RemoteSession(code, settings, saved, opts.pairing, mode);
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -121,7 +122,7 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings) void openSession(r.code, r.settings, { application: r.mode === "application" });
+  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { mode: r.mode });
   else void openTerminal(r.code);
 }
 
@@ -183,7 +184,7 @@ export function rememberSession(s: RemoteSession) {
     resume: s.resumeToken,
     quality: s.settings,
     hostKey: s.hostKey,
-    mouse: s.application ? undefined : s.mouseMode,
+    mouse: s.mode === "desktop" ? s.mouseMode : undefined,
     swapCtrlCommand: s.swapCtrlCommand,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
@@ -279,12 +280,21 @@ const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock })
 // 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
+/** 仅观看不占用系统快捷键；保持全屏切换会话时也要重新判断。 */
+export function syncKeyboardLock() {
+  if (!WEB_FULLSCREEN || !document.fullscreenElement) return;
+  const { sessions, view } = store.get();
+  const active = sessions.find((s) => s.id === view);
+  if (active?.kind === "desktop" && active.viewOnly) keyboardApi()?.unlock?.();
+  else void keyboardApi()?.lock?.().catch(() => {});
+}
+
 /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。可以重复调用 */
 export async function applyFullscreen(on: boolean) {
   if (WEB_FULLSCREEN && on) {
     // 先进入网页全屏（Keyboard Lock 的前提），再让窗口全屏
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    await keyboardApi()?.lock?.().catch(() => {});
+    syncKeyboardLock();
   } else if (WEB_FULLSCREEN) {
     keyboardApi()?.unlock?.();
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});

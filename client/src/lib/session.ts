@@ -67,6 +67,7 @@ import { ViewScroll } from "./scroll-style";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
+export type DesktopMode = "desktop" | "viewOnly" | "application";
 export type ScaleMode = "fit" | "native";
 export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 /** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
@@ -124,8 +125,10 @@ let nextId = 1;
 export class RemoteSession implements GamepadTarget {
   /** 桌面会话（和终端会话一起放在标签里，见 store.ts 的 Session） */
   readonly kind = "desktop" as const;
-  /** 应用和桌面共享画面/输入/重连机制，但在握手时就分开，不能通过选屏切换。 */
-  readonly application: boolean;
+  /** 握手时确定连接方式，重连、选屏和弹出窗口都不能改变。 */
+  readonly mode: DesktopMode;
+  get application() { return this.mode === "application"; }
+  get viewOnly() { return this.mode === "viewOnly"; }
   appState: ApplicationState | null = null;
   appWindows: AppWindow[] = [];
   appWindow: AppWindow | null = null;
@@ -323,12 +326,11 @@ export class RemoteSession implements GamepadTarget {
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
-    application = false,
+    mode: DesktopMode = "desktop",
   ) {
-    this.application = application;
-    if (application) {
-      this.audioEnabled = this.clipboardSync = this.gamepadEnabled = false;
-    }
+    this.mode = mode;
+    if (this.application) this.audioEnabled = false;
+    if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
@@ -368,7 +370,7 @@ export class RemoteSession implements GamepadTarget {
     this.input = this.newInput(this.screen, (x, y) => this.locate(x, y));
     this.swapCtrlCommand = saved?.swapCtrlCommand ?? false;
     // 这台电脑上次用的鼠标模式（不算换：不用告诉谁）。之后用户换了（菜单、快捷键）：告诉对方画不画光标、记下来
-    this.input.setMode(application ? "desktop" : saved?.mouse ?? "auto", false);
+    this.input.setMode(mode === "desktop" ? saved?.mouse ?? "auto" : "desktop", false);
     this.audio.onClock = (hostUs, localMs, appliedMs) => this.view.audioClock(hostUs, localMs, appliedMs);
     this.audio.onUnsupported = () => {
       this.notice = { kind: "noOpus" };
@@ -385,7 +387,8 @@ export class RemoteSession implements GamepadTarget {
   private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
     const input = new RemoteInput(
       screen,
-      () => this.sid !== null && !this.disposed,
+      // 入队和发送时都检查，包括失焦时的 releaseAll、菜单快捷键以及所有弹出窗口。
+      () => !this.viewOnly && this.sid !== null && !this.disposed,
       (events) => {
         // 换画布时新首帧可能还没到，但必须让对方松开旧窗口里按着的键。
         if (this.application && !this.appInteractive) {
@@ -439,7 +442,7 @@ export class RemoteSession implements GamepadTarget {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = this.state === "live" && !this.disposed && (!this.application || this.appInteractive);
+    const live = !this.viewOnly && this.state === "live" && !this.disposed && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -493,12 +496,13 @@ export class RemoteSession implements GamepadTarget {
           settings: sent,
           audio,
           view,
-          privacy: this.privacyWanted,
+          privacy: !this.viewOnly && this.privacyWanted,
+          ...(this.viewOnly && { viewOnly: true }),
           ...(this.application && { application: true }),
         },
         this.view,
         onEvent,
-        this.clipboardSync,
+        !this.viewOnly && this.clipboardSync,
       );
     } catch (e) {
       // A Closed event already decided whether to retry. An old failure must
@@ -694,7 +698,7 @@ export class RemoteSession implements GamepadTarget {
         }
         this.hostActions = ev.actions;
         // iPhone / iPad 只能看（iOS 不允许别的应用注入触摸）：说一声，免得以为是出了问题
-        if (ev.platform === "ios") this.notice = { kind: "iosViewOnly" };
+        if (ev.platform === "ios" && !this.viewOnly) this.notice = { kind: "iosViewOnly" };
         this.hostVersion = ev.version;
         this.maxStreams = Math.max(1, ev.maxStreams ?? 1);
         if (!this.application) this.setShown(ev.displays, ev.current, ev.shown);
@@ -734,17 +738,20 @@ export class RemoteSession implements GamepadTarget {
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         break;
       case "mic":
+        if (this.viewOnly) return;
         this.micState = ev.state;
         this.micDetail = ev.detail;
         this.syncMic();
         break;
       case "privacy":
+        if (this.viewOnly) return;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "starting";
         break;
       case "extension": {
+        if (this.viewOnly) return;
         const resume = this.extensionState === null && this.extensionWanted && ev.state === "off";
         const wasActive = this.extensionActive;
         this.extensionState = ev.state;
@@ -758,6 +765,7 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "gamepad": {
+        if (this.viewOnly) return;
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
         this.gamepadDetail = ev.detail;
@@ -770,9 +778,11 @@ export class RemoteSession implements GamepadTarget {
         break;
       }
       case "rumble":
+        if (this.viewOnly) return;
         gamepads.rumble(this, ev.pad, ev.large, ev.small);
         return;
       case "clipboardFiles":
+        if (this.viewOnly) return;
         this.remoteFiles = { clip: ev.clip, items: ev.items };
         break;
       case "fileError":
@@ -780,6 +790,7 @@ export class RemoteSession implements GamepadTarget {
         break;
       case "notice": {
         const n = ev.notice;
+        if (this.viewOnly && n.kind === "missingPermissions" && n.input && !n.screen) return;
         if (n.kind === "captureRecovered" || n.kind === "audioRecovered") {
           // 对方的问题自己恢复了：撤下对应的提示（别的提示不动）
           if (n.kind === "audioRecovered") this.audioError = null;
@@ -874,6 +885,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 光标包（可能是更大的缓冲区中的一段：前面还有 4 字节的 ch） */
   private onCursor(pkt: Uint8Array) {
+    if (this.viewOnly) return; // 对方把真实光标画在画面里，不跟随本机指针。
     const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
     const c = media.cursorHeader(dv);
     // 负载从头里写的长度处开始（以后的版本可能把头加长）
@@ -912,6 +924,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
   private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+    if (this.viewOnly) return "default";
     if (this.extensionState === "on") return "none"; // 电脑的真实指针已经画在画面里
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
     if (input.mode === "game") return input.relative ? "none" : "default";
@@ -1339,7 +1352,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 把本机的手柄插到对方电脑上（开关）。关掉时对方拔掉它们，打开时重新发一遍手柄现在的样子 */
   setGamepadEnabled(v: boolean) {
-    if (this.gamepadEnabled === v) return;
+    if (this.viewOnly || this.gamepadEnabled === v) return;
     this.gamepadEnabled = v;
     if (!v && this.gamepadState !== null) {
       this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
@@ -1358,7 +1371,7 @@ export class RemoteSession implements GamepadTarget {
    * 不再交给它时，GamepadHub 先让对方把按着的手柄放回原位
    */
   private syncGamepads() {
-    const want = this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    const want = !this.viewOnly && this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1384,6 +1397,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 把本机麦克风发给对方（第一次打开时浏览器会问能不能用麦克风） */
   setMicEnabled(v: boolean) {
+    if (this.viewOnly) return;
     this.micEnabled = v;
     if (v) this.micError = null;
     this.syncMic();
@@ -1395,6 +1409,7 @@ export class RemoteSession implements GamepadTarget {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
+    if (this.viewOnly) return;
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
@@ -1482,8 +1497,9 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setInteractive(v: boolean) {
+    // 主画面仍可放大、滚动、增强；仅关闭发往对方的输入。
     this.interactive = v;
-    this.input.interactive = v;
+    this.input.interactive = v && !this.viewOnly;
     if (!v) this.releaseAll();
     this.syncGamepads();
     this.layout();
@@ -1515,7 +1531,7 @@ export class RemoteSession implements GamepadTarget {
     // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
-    if (this.input.mode === "game") s.drawCursor = true;
+    if (this.viewOnly || this.input.mode === "game") s.drawCursor = true;
     if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
     return s;
   }
@@ -1530,7 +1546,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   get extensionUsable(): boolean {
-    return this.extensionState !== null && this.extensionState !== "unavailable" && this.extensionState !== "privacy"
+    return !this.viewOnly && this.extensionState !== null && this.extensionState !== "unavailable" && this.extensionState !== "privacy"
       && !this.popouts.size && !this.opening.size;
   }
 
@@ -1772,6 +1788,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setClipboardSync(v: boolean) {
+    if (this.viewOnly) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
     this.emit();
@@ -1784,7 +1801,7 @@ export class RemoteSession implements GamepadTarget {
    * 返回公告了没有
    */
   offerFiles(files: LocalFiles): boolean {
-    if (this.sid === null || !this.clipboardSync) return false;
+    if (this.viewOnly || this.sid === null || !this.clipboardSync) return false;
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
@@ -1881,6 +1898,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 换鼠标模式（工具栏的鼠标菜单；快捷键 Ctrl+Alt+Shift+M 由 input.ts 处理）。要在点击里调用：游戏模式马上锁定 */
   setMouseMode(mode: MouseMode) {
+    if (this.viewOnly) return;
     this.input.setMode(mode);
     this.focus();
   }

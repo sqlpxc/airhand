@@ -97,6 +97,19 @@ fn signal_and_handshake_layout() {
         },
         "8801625043615785181e190fa0190438f500f480f402",
     );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::ViewOnly,
+        },
+        "8801625043615785181e190fa0190438f500f580f403",
+    );
     // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {

@@ -9,7 +9,11 @@ import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
 import { store, useStore } from "../lib/store";
-import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+
+const MODES = [
+  ["desktop", IconMonitor], ["viewOnly", IconEye], ["application", IconAppWindow], ["terminal", IconTerminal],
+] as const;
 
 export function ConnectCard() {
   const t = useT();
@@ -90,7 +94,7 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), { ...options, application });
+    else void openSession(code, presetSettings(preset, codec), { ...options, mode });
   };
 
   return (
@@ -102,12 +106,11 @@ export function ConnectCard() {
       }}>
         <fieldset className="choices modes" disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
-          {(["desktop", "application", "terminal"] as const).map((value) => (
+          {MODES.map(([value, Icon]) => (
             <label key={value}>
               <input type="radio" name="mode" value={value} checked={mode === value}
                 onChange={() => store.patchDraft({ mode: value, ...(!pairingProblem && { error: null }) })} />
-              <span>{value === "terminal" ? <IconTerminal size={18} /> : value === "application" ? <IconAppWindow size={18} /> : <IconMonitor size={18} />}
-                {t(`connect.${value}`)}</span>
+              <span><Icon size={18} />{t(`connect.${value}`)}</span>
             </label>
           ))}
         </fieldset>
@@ -198,7 +201,7 @@ export function ConnectCard() {
                 </label>
               ))}
             </fieldset>
-            <p className="field-hint">{application ? t("connect.applicationTip") : presetDesc(preset)}</p>
+            <p className="field-hint">{application ? t("connect.applicationTip") : mode === "viewOnly" ? t("connect.viewOnlyTip") : presetDesc(preset)}</p>
           </div>
         )}
 

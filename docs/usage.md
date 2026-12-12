@@ -264,6 +264,10 @@ Uninstall the app in the system: the settings, saved devices and this phone's co
 
 Under **Connect to another device** on Home, choose **Remote desktop**, enter the other device's 6-digit control code (pasting `123 456` works), then click **Connect** or press Enter. For one window on Windows, choose [Remote app](#remote-app). For command-line access only, choose [Terminal](#remote-terminal). In the web console, **Recent connections** clears when you reload or close the page.
 
+**View only**: choose this before entering a code or clicking a saved device. You can watch the screen and remote pointer, listen to audio, change quality, select displays and go fullscreen. The session sends no keyboard, mouse, touch, shortcut or gamepad input. Clipboard and file sharing, microphone forwarding, privacy mode and wireless display extension are unavailable. Separate display windows and reconnects stay view-only.
+
+Both devices need a version that supports this mode. Pairing works as usual. The host rejects control requests in this session, but a paired device can still open a separate control session. To control the device, reconnect using **Remote desktop**.
+
 On desktop, the host keeps running, so this computer can still be controlled while you control others. Closing the main window only disconnects the connections in it, and Airhand keeps running in the tray.
 
 - It works like a browser: **Home** is always on the left, and each connected computer gets a **tab** that you can drag to reorder and close (= disconnect) with × or a middle click. Click **+** (or Ctrl+T) to go Home and enter another control code. With two or more connections a **Multi-screen overview** tab appears
@@ -423,7 +427,7 @@ On Home, select **Terminal**, enter the control code and click **Open terminal**
 - You can open several terminals on the same computer (one per tab). A phone can't be the remote side of a terminal (it has no shell to offer), but it can open one, see below
 - With a lot of output (say, `cat` on a big file) the remote side only sends as much as the console has shown, so nothing piles up and Ctrl+C takes effect right away
 
-**From a phone (Android / iOS)**: on the Remote tab, type the control code and tap **Terminal** (instead of **Connect**), or tap the terminal icon next to a computer in My devices. Whichever of the two you tapped last is the filled one, and it's what a completed control code opens. It's the same terminal as on the desktop (xterm.js), full screen:
+**From a phone (Android / iOS)**: on the Remote tab, tap **Terminal** before entering the control code, or tap the terminal icon next to a computer in My devices. The filled button shows the last connection type you chose, which is used when you complete the code. It's the same terminal as on the desktop (xterm.js), full screen:
 
 - Tap the terminal to bring up the keyboard; Chinese and other input methods work as usual (the text being composed shows above the key bar). The key bar has Esc, Tab, ⇧Tab, Ctrl, Alt, the arrows, ^C, Home / End, PgUp / PgDn, a few symbols and F1–F12; Ctrl and Alt apply to the next key, tap twice to lock (Ctrl then `c` on the keyboard is Ctrl+C). A hardware keyboard works directly
 - The keyboard doesn't resize the terminal: it covers the bottom and the terminal shifts up so the line with the cursor stays visible above it. Programs like claude or codex don't redraw every time the keyboard comes and goes

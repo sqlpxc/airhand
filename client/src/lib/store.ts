@@ -7,7 +7,7 @@ import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
-import type { RemoteSession } from "./session";
+import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
@@ -29,7 +29,7 @@ export interface Draft {
   /** 只与当前控制码关联，不写入设备记录。 */
   pairing: string;
   /** 当前选择的连接方式。 */
-  mode: "desktop" | "application" | "terminal";
+  mode: DesktopMode | "terminal";
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -44,7 +44,7 @@ export interface Recent {
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
-  s.kind === "terminal" ? "terminal" : s.application ? "application" : "desktop";
+  s.kind === "terminal" ? "terminal" : s.mode;
 
 /**
  * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
@@ -309,12 +309,12 @@ export const store = {
     const ok = back === "grid" ? showGrid(state) : state.sessions.some((s) => s.id === back);
     set({ view: ok ? back : "home" });
   },
-  /** 连上了：切到这个会话的标签，主页上的连接清空（画质的选择留着） */
+  /** 连上了：清空控制码，保留画质。连续打开仅观看会话时不能自动切回控制。 */
   add: (s: Session) =>
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset },
+      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.viewOnly ? "viewOnly" : "desktop" },
       recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */

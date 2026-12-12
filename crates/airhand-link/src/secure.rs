@@ -1180,6 +1180,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn view_only_requires_pairing_and_survives_reconnect() {
+        let gate = TestGate::new(Some("482913"));
+        let me = Identity::generate();
+        let viewer = || ControllerIntro {
+            mode: SessionMode::ViewOnly,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, None, viewer()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        assert!(h.is_err());
+        let (c, h) = run_with(&gate, &me, None, Some("482913"), viewer()).await;
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+        let (c, h) = run_with(&gate, &me, Some(c.unwrap().secured.peer), None, viewer()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::ViewOnly);
+    }
+
+    #[tokio::test]
     async fn first_contact_then_known_key() {
         let gate = TestGate::new(None);
         let me = Identity::generate();

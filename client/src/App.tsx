@@ -7,7 +7,7 @@ import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
+import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, syncKeyboardLock } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
@@ -29,12 +29,13 @@ export function App() {
 
 /**
  * 标签页的快捷键（桌面版；网页版里浏览器自己要用这些键）。
- * 正在看一台连着的电脑时一律不处理：键盘归对方（远程画面有焦点时按键根本到不了这里）。
+ * 正在控制对方时键盘归对方；仅观看时保留本机的标签页快捷键。
  */
 function shortcut(e: KeyboardEvent): boolean {
   if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
   const st = store.get();
-  if (st.confirm || st.sessions.find((s) => s.id === st.view)?.state === "live") return false;
+  const active = st.sessions.find((s) => s.id === st.view);
+  if (st.confirm || (active?.state === "live" && !(isDesktop(active) && active.viewOnly))) return false;
   const key = e.key.toLowerCase();
   if (e.key === "Tab" || e.key === "PageDown" || e.key === "PageUp") {
     store.cycle(e.shiftKey || e.key === "PageUp" ? -1 : 1);
@@ -132,8 +133,9 @@ function Main() {
   const wasImmersive = useRef(immersive);
   useEffect(() => {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
+    if (wasImmersive.current && immersive) syncKeyboardLock();
     wasImmersive.current = immersive;
-  }, [immersive]);
+  }, [immersive, view]);
 
   const active = sessions.find((s) => s.id === view);
 

@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test
+    fun viewOnlyIsOptInAndRemembered() {
+        assertFalse(Settings.parse(JSONObject()).preferViewOnly)
+        val viewer = Settings(preferViewOnly = true)
+        assertEquals(viewer, Settings.parse(viewer.toJson()))
+    }
+
     /** 拖动窗口时显示本地光标：默认打开（保存的设置里没有这一项也是打开），关掉之后记得住 */
     @Test
     fun localCursorIsOnByDefaultAndRemembered() {

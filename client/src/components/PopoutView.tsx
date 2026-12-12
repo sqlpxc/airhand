@@ -43,7 +43,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   const host = useSessionTitle(s);
-  const title = s.appWindow ? `${s.appWindow.title} · ${host} — Airhand` : `${host} · ${t("session.display", { n: display + 1 })}`;
+  const title = s.appWindow ? `${s.appWindow.title} · ${host} — Airhand`
+    : `${host} · ${t("session.display", { n: display + 1 })}${s.viewOnly ? ` · ${t("connect.viewOnly")}` : ""}`;
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
@@ -68,7 +69,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           aria-label={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
-          onClick={() => void p.setFullscreen(!fullscreen)}
+          onClick={() => void p.setFullscreen(!fullscreen, !s.viewOnly)}
         >
           {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
         </button>

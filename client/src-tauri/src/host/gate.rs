@@ -101,6 +101,7 @@ impl DesktopGate {
                 safety: Some(a.safety.clone()),
                 terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
                 application: a.mode == airhand_proto::handshake::SessionMode::Application,
+                view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly,
             });
         });
     }

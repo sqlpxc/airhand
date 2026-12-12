@@ -135,8 +135,12 @@
   transition: color .16s, background .16s, box-shadow .16s;
 }
 .modes label > span { min-height: 42px; font-size: .96rem; gap: 5px; line-height: 1.2; }
-@container card (width < 425px) {
+@container card (width < 475px) {
   .modes label > span { flex-direction: column; min-height: 56px; font-size: .9rem; }
+}
+@container card (width < 365px) {
+  .modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modes label > span { flex-direction: row; min-height: 42px; }
 }
 .choices svg { flex: none; }
 .choices input:enabled:hover + span { color: var(--primary); }

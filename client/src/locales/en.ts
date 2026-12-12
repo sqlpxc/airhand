@@ -211,6 +211,8 @@ const en: Record<MsgKey, Msg> = {
   "connect.title": "Connect to another device",
   "connect.mode": "Connection type",
   "connect.desktop": "Remote desktop",
+  "connect.viewOnly": "View only",
+  "connect.viewOnlyTip": "Watch and listen without controlling the remote device or syncing the clipboard.",
   "connect.application": "Remote app",
   "connect.applicationTip": "Choose an open window on a Windows PC without starting a desktop session.",
   "apps.choose": "Choose a remote app",

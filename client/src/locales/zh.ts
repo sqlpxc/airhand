@@ -218,6 +218,8 @@ export default {
   "connect.title": "连接到另一台设备",
   "connect.mode": "连接方式",
   "connect.desktop": "远程桌面",
+  "connect.viewOnly": "仅观看",
+  "connect.viewOnlyTip": "只看画面、听声音，不操作对方设备，也不同步剪贴板。",
   "connect.application": "远程应用",
   "connect.applicationTip": "连接 Windows 电脑后选择一个已打开的窗口，无需先打开远程桌面。",
   "apps.choose": "选择远程应用",

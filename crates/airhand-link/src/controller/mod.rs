@@ -387,6 +387,9 @@ pub struct ConnectOptions {
     pub terminal: bool,
     #[serde(default)]
     pub application: bool,
+    /// 仅观看桌面：握手时确定，不能在会话中开启控制。
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 #[derive(Clone)]
@@ -513,14 +516,15 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy,
+            opts.privacy && !opts.view_only,
         );
         use airhand_proto::handshake::SessionMode;
-        intro.mode = match (opts.terminal, opts.application) {
-            (false, false) => SessionMode::Desktop,
-            (true, false) => SessionMode::Terminal,
-            (false, true) => SessionMode::Application,
-            (true, true) => return Err(Problem::failed("conflicting session modes")),
+        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
+            (false, false, false) => SessionMode::Desktop,
+            (true, false, false) => SessionMode::Terminal,
+            (false, true, false) => SessionMode::Application,
+            (false, false, true) => SessionMode::ViewOnly,
+            _ => return Err(Problem::failed("conflicting session modes")),
         };
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,

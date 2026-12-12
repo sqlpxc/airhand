@@ -134,6 +134,8 @@ data class Settings(
      * （和桌面控制台按回车接着最近一次的连法一样）
      */
     val preferTerminal: Boolean = false,
+    /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
+    val preferViewOnly: Boolean = false,
 ) {
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -171,6 +173,7 @@ data class Settings(
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("preferTerminal", preferTerminal)
+        .put("preferViewOnly", preferViewOnly)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -220,6 +223,7 @@ data class Settings(
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
             )
         }
     }

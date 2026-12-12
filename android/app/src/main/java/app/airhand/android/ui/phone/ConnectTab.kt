@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.core.Code
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -114,8 +115,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
-    // 端到端握手要用户决定的失败（要配对码 / 对方的身份变了）：哪个控制码、什么问题、是不是在开终端
-    var askUser by remember { mutableStateOf<Triple<String, Problem, Boolean>?>(null) }
+    // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
+    var askUser by remember { mutableStateOf<Triple<String, Problem, Mode?>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     // 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
     var replacing by remember { mutableStateOf<String?>(null) }
@@ -128,7 +129,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, false)
+            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, s.mode)
             app.endSession(s)
         }
         // 连上了：这台已经在“我的设备”里，输入框清空
@@ -140,13 +141,13 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (termPhase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, termPhase.reason)
             errorCode = t.code
-            if (termPhase.reason.needsPairing) askUser = Triple(t.code, termPhase.reason, true)
+            if (termPhase.reason.needsPairing) askUser = Triple(t.code, termPhase.reason, null)
             app.endTerminal(t)
         }
         if (termPhase is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
     }
 
-    fun connect(c: String) {
+    fun connect(c: String, mode: Mode) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
@@ -155,10 +156,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
+        if (cur != null && cur.code == parsed && cur.mode == mode && cur.phase.value !is RemoteSession.Phase.Failed && cur.phase.value !is RemoteSession.Phase.Closed) return
         error = null
         errorCode = null
-        app.startSession(parsed, viewOnly = false)
+        app.startSession(parsed, mode)
         focus.clearFocus()
     }
 
@@ -193,16 +194,17 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
     val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
 
-    // 输满控制码、粘贴控制码时怎么连：跟着最近一次点的是"终端"还是"连接"（实心的按钮就是它）
-    val preferTerminal = app.settings.flow.collectAsState().value.preferTerminal
+    // 输满或粘贴控制码时按实心按钮连接。设备列表里的终端仍有单独的按钮。
+    val settings by app.settings.flow.collectAsState()
+    val desktopMode = if (settings.preferViewOnly) Mode.VIEW_ONLY else Mode.CONTROL
+    val selected = if (settings.preferTerminal) null else desktopMode
     val codeFocus = remember { FocusRequester() }
-    fun go(c: String) = if (preferTerminal) openTerminal(c) else connect(c)
+    fun go(c: String, mode: Mode? = selected) = if (mode == null) openTerminal(c) else connect(c, mode)
 
-    /** 点了"终端" / "连接"：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连） */
-    fun choose(terminalMode: Boolean) {
-        if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
+    fun choose(mode: Mode?) {
+        if (selected != mode) app.updateSettings { it.copy(preferTerminal = mode == null, preferViewOnly = mode == Mode.VIEW_ONLY) }
         if (code.length == 6) {
-            if (terminalMode) openTerminal(code) else connect(code)
+            go(code, mode)
         } else {
             runCatching { codeFocus.requestFocus() }
         }
@@ -282,39 +284,25 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                             Text(stringResource(R.string.connect_paste))
                         }
                     }
-                    // 终端（不传画面）和连接（远程画面），和桌面控制台一样并排
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ModeButton(
-                            primary = preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(true) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (termBusyCode != null && termBusyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                            } else {
-                                Icon(Icons.Outlined.Terminal, null, Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.terminal), maxLines = 1)
-                        }
-                        ModeButton(
-                            primary = !preferTerminal,
-                            enabled = busyCode == null && termBusyCode == null,
-                            onClick = { choose(false) },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            if (busyCode != null && busyCode == Code.parse(code)) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                Spacer(Modifier.width(10.dp))
-                                Text(stringResource(R.string.connecting), maxLines = 1)
-                            } else {
-                                Text(stringResource(R.string.connect), maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for ((mode, label) in listOf(null to R.string.terminal, Mode.VIEW_ONLY to R.string.view_only, Mode.CONTROL to R.string.control)) {
+                            val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
+                            ModeButton(
+                                primary = selected == mode,
+                                enabled = busyCode == null && termBusyCode == null,
+                                onClick = { choose(mode) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                if (busy != null && busy == Code.parse(code)) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                                } else {
+                                    Text(stringResource(label))
+                                }
                             }
                         }
                     }
                     Text(
-                        stringResource(R.string.terminal_connect_hint),
+                        stringResource(if (selected == Mode.VIEW_ONLY) R.string.view_only_hint else R.string.terminal_connect_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 10.dp),
@@ -330,6 +318,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
+                    status = stringResource(if (s.viewOnly) R.string.view_only else R.string.session_active),
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
                 )
@@ -368,7 +357,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 error = if (errorCode == d.code && code != d.code) error else null,
                 onClick = {
                     if (waitingCode == d.code || busyCode == d.code) return@DeviceRow
-                    connect(d.code)
+                    connect(d.code, desktopMode)
                 },
                 onTerminal = {
                     if (termWaitingCode == d.code || termBusyCode == d.code) return@DeviceRow
@@ -386,7 +375,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p, term) ->
+    askUser?.let { (c, p, mode) ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
@@ -401,10 +390,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 askUser = null
                 error = null
                 errorCode = null
-                if (term) {
+                if (mode == null) {
                     app.startTerminal(c, pairing = it.filter(Char::isDigit))
                 } else {
-                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                    app.startSession(c, mode, pairing = it.filter(Char::isDigit))
                 }
             },
         )
@@ -495,7 +484,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 }
 
-/** 首页的"终端" / "连接"：输满控制码时用的那种是实心的 */
+/** 首页的连接方式：输满控制码时用的那种是实心的 */
 @Composable
 private fun ModeButton(
     primary: Boolean,
@@ -504,10 +493,11 @@ private fun ModeButton(
     modifier: Modifier,
     content: @Composable RowScope.() -> Unit,
 ) {
+    val padding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
     if (primary) {
-        Button(onClick = onClick, modifier = modifier, enabled = enabled, content = content)
+        Button(onClick = onClick, modifier = modifier, enabled = enabled, contentPadding = padding, content = content)
     } else {
-        OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled, content = content)
+        OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled, contentPadding = padding, content = content)
     }
 }
 

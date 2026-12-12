@@ -25,6 +25,9 @@
     <string name="off">关</string>
     <string name="unknown_device">未知设备</string>
     <string name="connect">连接</string>
+    <string name="control">远程控制</string>
+    <string name="view_only">仅观看</string>
+    <string name="view_only_hint">只看画面、听声音，不操作对方设备，也不同步剪贴板。</string>
     <string name="connecting">连接中…</string>
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>

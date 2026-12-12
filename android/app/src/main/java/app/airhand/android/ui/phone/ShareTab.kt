@@ -246,7 +246,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                                     Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
                                     // 安全码：对方显示的是同一个，不一样就是中间有人
                                     Text(
-                                        "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                        (if (v.viewOnly) stringResource(R.string.view_only) + " · " else "") +
+                                            "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

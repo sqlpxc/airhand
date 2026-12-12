@@ -101,6 +101,8 @@ pub struct Controller {
     pub terminal: bool,
     #[serde(default)]
     pub application: bool,
+    #[serde(default)]
+    pub view_only: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;
@@ -155,6 +157,7 @@ pub struct ControllerView {
     pub safety: Option<String>,
     pub terminal: bool,
     pub application: bool,
+    pub view_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -221,6 +224,7 @@ impl HostView {
                     safety: c.safety.clone(),
                     terminal: c.terminal,
                     application: c.application,
+                    view_only: c.view_only,
                 })
                 .collect(),
             autostart: autostart(st),

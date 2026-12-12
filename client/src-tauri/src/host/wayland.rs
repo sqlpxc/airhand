@@ -64,14 +64,14 @@ impl Portal {
         }
     }
 
-    pub fn confirmed(&mut self) {
+    pub fn confirmed(&mut self, view_only: bool) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.events = Some(rx);
         if let Err(e) = std::thread::Builder::new()
             .name("airhand-portal".into())
             .spawn(move || {
                 let context = glib::MainContext::new();
-                let result = context.block_on(run(&tx));
+                let result = context.block_on(run(&tx, view_only));
                 if let Err(e) = result {
                     tracing::warn!("can't share the Wayland desktop: {e:#}");
                     let _ = tx.send(Event::Failed);
@@ -278,7 +278,7 @@ fn token() -> Variant {
     format!("airhand_{:016x}", rand::random::<u64>()).to_variant()
 }
 
-async fn run(tx: &mpsc::UnboundedSender<Event>) -> Result<()> {
+async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
     gstreamer::init()?;
     ensure!(
         gstreamer::ElementFactory::find("pipewiresrc").is_some(),
@@ -317,7 +317,7 @@ async fn run(tx: &mpsc::UnboundedSender<Event>) -> Result<()> {
         biased;
         _ = tx.closed() => Ok(()),
         _ = end.recv() => { let _ = tx.send(Event::Closed); Ok(()) },
-        r = share(&bus, closed) => match r {
+        r = share(&bus, closed, view_only) => match r {
             Ok(Some(session)) => {
                 let handle = session.handle.clone();
                 let _ = tx.send(Event::Started(Arc::new(session)));
@@ -339,9 +339,16 @@ async fn run(tx: &mpsc::UnboundedSender<Event>) -> Result<()> {
     result
 }
 
-async fn share(bus: &DBusConnection, closed: mpsc::UnboundedSender<()>) -> Result<Option<Session>> {
-    let devices =
-        property(bus, DESKTOP, "AvailableDeviceTypes").unwrap_or(0) & (KEYBOARD | POINTER);
+async fn share(
+    bus: &DBusConnection,
+    closed: mpsc::UnboundedSender<()>,
+    view_only: bool,
+) -> Result<Option<Session>> {
+    let devices = if view_only {
+        0 // 只打开 ScreenCast，不请求键鼠权限。
+    } else {
+        property(bus, DESKTOP, "AvailableDeviceTypes").unwrap_or(0) & (KEYBOARD | POINTER)
+    };
     let interface = if devices == 0 { CAST } else { DESKTOP };
     let embedded = property(bus, CAST, "AvailableCursorModes").unwrap_or(0) & EMBEDDED != 0;
     let create = HashMap::from([("session_handle_token", token()), ("handle_token", token())]);
@@ -460,7 +467,7 @@ mod tests {
     #[ignore]
     async fn wayland_capture() {
         let mut portal = Portal::new(Vec::new(), false);
-        portal.confirmed();
+        portal.confirmed(false);
         let Event::Started(session) = portal.next().await else {
             panic!("no portal session")
         };

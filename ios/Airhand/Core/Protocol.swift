@@ -77,10 +77,11 @@ enum Commands {
     /// `privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，它的屏幕不会在重连的间隙露出来）；
     /// `terminal`：终端会话（不要画面和声音，只开终端，见 TerminalSession.swift）
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, viewOnly: Bool = false) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
+        if viewOnly { c["viewOnly"] = true }
         return c
     }
 

@@ -253,7 +253,7 @@ export class Popout {
   }
 
   /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。要进入时在这个窗口里的点击里调用 */
-  async setFullscreen(on: boolean) {
+  async setFullscreen(on: boolean, lockKeyboard = true) {
     if (!this.ready || this.closed) return;
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
@@ -262,7 +262,7 @@ export class Popout {
     if (WEB_FULLSCREEN && on) {
       // 先进入网页全屏（键盘锁定的前提），再让窗口全屏
       if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
+      if (lockKeyboard) await keyboard?.lock?.().catch(() => {});
     } else if (WEB_FULLSCREEN) {
       keyboard?.unlock?.();
       if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});

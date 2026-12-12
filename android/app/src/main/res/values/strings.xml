@@ -26,6 +26,9 @@
     <string name="off">Off</string>
     <string name="unknown_device">Unknown device</string>
     <string name="connect">Connect</string>
+    <string name="control">Control</string>
+    <string name="view_only">View only</string>
+    <string name="view_only_hint">Watch and listen without controlling the remote device or syncing the clipboard.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>

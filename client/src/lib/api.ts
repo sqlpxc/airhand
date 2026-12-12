@@ -183,6 +183,7 @@ export interface HostController {
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
   application: boolean;
+  viewOnly: boolean;
 }
 
 /**
@@ -369,6 +370,8 @@ export interface ConnectOptions {
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
   application?: boolean;
+  /** 仅观看：从握手开始就不接受任何远程操作。 */
+  viewOnly?: boolean;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */

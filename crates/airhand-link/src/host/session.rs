@@ -26,6 +26,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airhand_proto::handshake::SessionMode;
 use airhand_proto::session::{ByeReason, HostMsg, InputEvent, QualitySettings, StreamView};
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -163,6 +164,16 @@ pub enum Request {
     Extend(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+}
+
+impl Request {
+    /// 仅观看只放行音视频请求。新加的操作默认不允许。
+    fn allowed_for_viewer(&self) -> bool {
+        matches!(
+            self,
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+        )
+    }
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：
@@ -386,7 +397,7 @@ where
         },
     );
     // 终端会话的终端：会话任务被中止时随之放开（算断掉的，留着等控制端接回来）
-    let mut terms = (admitted.mode == airhand_proto::handshake::SessionMode::Terminal)
+    let mut terms = (admitted.mode == SessionMode::Terminal)
         .then(|| platform.terminals())
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
@@ -435,8 +446,9 @@ async fn drive<P: Platform>(
         out.send(&HostMsg::Bye(*kick.borrow_and_update()))?;
         return Ok(());
     }
+    let view_only = admitted.mode == SessionMode::ViewOnly;
     incoming.set_acks(platform.acks());
-    if let Some(mic) = platform.mic() {
+    if !view_only && let Some(mic) = platform.mic() {
         incoming.set_mic(mic);
     }
     // 不等确认就开始（见模块说明）
@@ -445,7 +457,7 @@ async fn drive<P: Platform>(
             settings: admitted.settings,
             audio: admitted.audio,
             view: admitted.view.clone(),
-            privacy: admitted.privacy,
+            privacy: !view_only && admitted.privacy,
         })
         .await?;
     info!(session_id, "session started");
@@ -479,6 +491,7 @@ async fn drive<P: Platform>(
             req = incoming.recv() => {
                 match req {
                     None => return Ok(()),
+                    Some(req) if view_only && !req.allowed_for_viewer() => {}
                     // 终端不到平台（见 super::terminal）
                     Some(Request::Terminal(r)) => match terms {
                         Some(t) => t.handle(r).await,
@@ -633,6 +646,10 @@ mod tests {
 
     /// 还没确认的会话（[`Harness::confirm`]）
     fn unconfirmed(admission: Admission) -> Harness {
+        with_intro(admitted(admission))
+    }
+
+    fn with_intro(intro: Admitted) -> Harness {
         let log = Log::default();
         let (to_host, control_in) = mpsc::channel(16);
         let (events_tx, events) = mpsc::channel(16);
@@ -653,7 +670,7 @@ mod tests {
             let mut writer = Writer(OwnedTask(tokio::spawn(std::future::pending())));
             drive(
                 7,
-                &admitted(admission),
+                &intro,
                 &mut platform,
                 &out,
                 &mut incoming,
@@ -749,6 +766,56 @@ mod tests {
             assert!(h.log.take().is_empty());
             assert!(h.task.await.unwrap().is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn view_only_accepts_media_but_no_control_requests() {
+        let mut h = with_intro(Admitted {
+            mode: SessionMode::ViewOnly,
+            privacy: true, // 即使控制端在握手里要求防窥也不执行。
+            ..admitted(Admission::Known)
+        });
+        h.confirm();
+        h.settle().await;
+        for msg in [
+            ControllerMsg::Input {
+                t: 0,
+                events: click(),
+            },
+            ControllerMsg::Clipboard { text: "hi".into() },
+            ControllerMsg::Privacy { on: true },
+            ControllerMsg::Extend { on: true },
+            ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Application { id: Some(7) },
+            ControllerMsg::SelectDisplay { index: 1 },
+            ControllerMsg::Settings(fast()),
+            ControllerMsg::Audio { enabled: false },
+            ControllerMsg::RequestKeyframe {
+                stream: 0,
+                after: 3,
+            },
+        ] {
+            h.send(msg).await;
+        }
+        h.settle().await;
+        assert_eq!(
+            h.log.take(),
+            [
+                Call::Start(Start {
+                    settings: QualitySettings::default(),
+                    audio: true,
+                    view: Vec::new(),
+                    privacy: false,
+                }),
+                Call::Confirmed,
+                Call::Request(Request::View(vec![StreamView::display(1)])),
+                Call::Request(Request::Settings(fast().sanitized())),
+                Call::Request(Request::Audio(false)),
+                Call::Request(Request::Keyframe(Some((0, 3)))),
+            ]
+        );
+        drop(h.to_host);
+        assert!(h.task.await.unwrap().is_ok());
     }
 
     #[tokio::test]

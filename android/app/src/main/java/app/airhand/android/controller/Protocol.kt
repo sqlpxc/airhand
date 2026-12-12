@@ -120,8 +120,12 @@ object Commands {
         audio: Boolean = false,
         privacy: Boolean = false,
         terminal: Boolean = false,
+        viewOnly: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (terminal) put("terminal", true)
+            if (viewOnly) put("viewOnly", true)
+        }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =

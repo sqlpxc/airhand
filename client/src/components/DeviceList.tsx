@@ -6,10 +6,10 @@ import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices"
 import { getLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
-import type { RemoteSession } from "../lib/session";
+import type { DesktopMode, RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useStore } from "../lib/store";
 import devicesIllustration from "./devices.svg";
-import { IconAppWindow, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { IconAppWindow, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
 
 /** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
 export function DeviceList() {
@@ -19,13 +19,13 @@ export function DeviceList() {
   const sessions = useStore((s) => s.sessions);
   const disabled = useStore((s) => s.draft.busy || s.server.state !== "connected");
   const preset = useStore((s) => s.draft.preset);
-  const application = useStore((s) => s.draft.mode === "application");
+  const mode = useStore((s) => s.draft.mode === "terminal" ? "desktop" : s.draft.mode);
   const codec = bestCodec(useStore((s) => s.decoders));
   const [query, setQuery] = useState("");
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const web = api.kind === "web";
-  const open = new Map(sessions.filter(isDesktop).filter((s) => !s.application).map((s) => [s.code, s]));
+  const open = new Map(sessions.filter(isDesktop).filter((s) => s.mode === mode).map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   useEffect(() => {
@@ -65,10 +65,10 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={d.code} device={d} session={application ? undefined : open.get(d.code)} disabled={disabled}
-              application={application}
-              onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { application })}
-              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { application: true })}
+            <DeviceItem key={d.code} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
+              mode={mode}
+              onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
               onForget={() => {
                 forgetDevice(d.code);
                 setRemoved(d);
@@ -97,11 +97,11 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, application, onOpen, onApp, onForget }: {
+function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }: {
   device: SavedDevice;
   session?: RemoteSession;
   disabled: boolean;
-  application: boolean;
+  mode: DesktopMode;
   onOpen: () => void;
   onApp: () => void;
   onForget: () => void;
@@ -110,6 +110,8 @@ function DeviceItem({ device, session, disabled, application, onOpen, onApp, onF
   useSession(session);
   const [editing, setEditing] = useState(false);
   const title = deviceTitle(device);
+  const action = mode === "application" ? t("apps.choose") : mode === "viewOnly" ? t("connect.viewOnly") : "";
+  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : IconMonitor;
   const preset = device.quality && matchPreset(device.quality);
   const status = session
     ? session.state === "live" ? t("devices.open") : sessionStateText(session)
@@ -146,22 +148,22 @@ function DeviceItem({ device, session, disabled, application, onOpen, onApp, onF
         </div>
       ) : (
         <>
-          <button className="device-open" title={application ? `${t("apps.choose")} · ${detail}` : detail}
+          <button className="device-open" title={action ? `${action} · ${detail}` : detail}
             disabled={disabled && !session} onClick={onOpen}>
-            <span className="avatar">{application ? <IconAppWindow size={19} /> : <IconMonitor size={19} />}</span>
+            <span className="avatar"><Icon size={19} /></span>
             <span className="device-meta">
-              {application && <span className="visually-hidden">{t("apps.choose")} </span>}
+              {action && <span className="visually-hidden">{action} </span>}
               <span className="device-name ellipsis">{title}</span>
               {meta}
             </span>
           </button>
           <div className="device-actions">
-            {!application && /windows/i.test(device.os) && (
+            {mode === "desktop" && /windows/i.test(device.os) && (
               <button className="icon-btn" title={t("apps.choose")} aria-label={`${t("apps.choose")} ${title}`}
                 disabled={disabled} onClick={onApp}><IconAppWindow size={17} /></button>
             )}
-            <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
-              disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>
+            {mode !== "viewOnly" && <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
+              disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>}
             <button className="icon-btn" title={t("devices.rename")} aria-label={`${t("devices.rename")} ${title}`}
               onClick={() => setEditing(true)}><IconPencil size={15} /></button>
             <button className="icon-btn" title={t("devices.forget")} aria-label={`${t("devices.forget")} ${title}`}

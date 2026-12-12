@@ -245,7 +245,13 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                     session_id, senders, slot, identity,
                 )));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                admitted.key,
+                admitted.mode == SessionMode::ViewOnly,
+            );
             desktop.identity = Some(identity);
             #[cfg(windows)]
             let desktop = Either::Left(desktop);
@@ -265,6 +271,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
 /// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
+    /// 仅观看不接入本机输入设备和剪贴板；请求已由 airhand-link 按握手模式过滤。
+    view_only: bool,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
@@ -393,10 +401,12 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
+        view_only: bool,
     ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
+            view_only,
             identity: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
@@ -468,7 +478,8 @@ impl Desktop {
     }
 
     fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
-        if let Some(state) = state
+        if !self.view_only
+            && let Some(state) = state
             && self.extension_sent != Some(state)
         {
             self.out.send(&HostMsg::Extension { state })?;
@@ -548,8 +559,8 @@ impl Desktop {
     /// 第 `stream` 路画面的画质：画质设置，短边上限和这一路按显示的大小要的取较严的
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
-        // 扩展时操作者在电脑前，必须看到电脑上真实的鼠标位置，不是手机上一次触摸的位置
-        s.draw_cursor |= self.extended_view.before.is_some();
+        // 扩展或仅观看时操作者在电脑前，要看到电脑上真实的鼠标位置。
+        s.draw_cursor |= self.view_only || self.extended_view.before.is_some();
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -650,12 +661,18 @@ impl Desktop {
         self.clip = Some(ClipSync::new());
     }
 
+    fn missing_permissions(&self) -> (bool, bool) {
+        let (screen, input) = super::missing_permissions();
+        (screen, input && !self.view_only)
+    }
+
     #[cfg(target_os = "linux")]
     async fn shared(&mut self, session: Arc<wayland::Session>) -> Result<()> {
-        let input_missing = session.devices != (wayland::KEYBOARD | wayland::POINTER);
+        let input_missing =
+            !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
         self.displays = session.displays();
         self.presence.confirmed(self.session_id);
-        if session.devices != 0 {
+        if !self.view_only && session.devices != 0 {
             self.enable_input(InjectorThread::wayland(session.clone()));
             self.gamepads.confirmed();
         }
@@ -774,15 +791,19 @@ impl Platform for Desktop {
         }))?;
         // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
         #[cfg(target_os = "linux")]
-        if wayland::active() {
+        let waiting = wayland::active();
+        #[cfg(not(target_os = "linux"))]
+        let waiting = false;
+        #[cfg(target_os = "linux")]
+        if waiting {
             self.portal = Some(wayland::Portal::new(start.view, start.audio));
-            self.out.send(&notice(permission_notice((true, true))))?;
-        } else {
+            self.out
+                .send(&notice(permission_notice((true, !self.view_only))))?;
+        }
+        if !waiting && !self.view_only {
             self.enable_input(InjectorThread::new());
         }
-        #[cfg(not(target_os = "linux"))]
-        self.enable_input(InjectorThread::new());
-        if self.displays.is_empty() && self.injector.is_some() {
+        if self.displays.is_empty() && !waiting {
             self.out.send(&notice(Notice::NoDisplays))?;
         }
         // Windows 被标记成了 Windows To Go：只能软件编码，告诉控制端为什么、怎么办
@@ -790,15 +811,18 @@ impl Platform for Desktop {
             self.out.send(&notice(n))?;
         }
         // 缺少系统权限（macOS）：告诉控制端为什么没有画面 / 不能操作；之后权限有变化时再发
-        self.missing = super::missing_permissions();
+        self.missing = self.missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
         // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
-        if start.audio && self.injector.is_some() {
+        if start.audio && !waiting {
             self.subscribe_audio()?;
+        }
+        if self.view_only {
+            return Ok(());
         }
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
@@ -820,7 +844,7 @@ impl Platform for Desktop {
         #[cfg(target_os = "linux")]
         if let Some(portal) = &mut self.portal {
             // 还没同意共享不算远程控制：取消授权不能导致锁屏。
-            portal.confirmed();
+            portal.confirmed(self.view_only);
             return;
         }
         self.presence.confirmed(self.session_id);
@@ -829,7 +853,9 @@ impl Platform for Desktop {
             injector.prepare();
         }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
-        self.gamepads.confirmed();
+        if !self.view_only {
+            self.gamepads.confirmed();
+        }
         if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
@@ -967,13 +993,13 @@ impl Platform for Desktop {
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
-            _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if !self.view_only => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
@@ -1027,7 +1053,7 @@ impl Platform for Desktop {
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {
-                let now = super::missing_permissions();
+                let now = self.missing_permissions();
                 if now != self.missing {
                     info!(
                         session_id,
@@ -1197,7 +1223,7 @@ mod tests {
             audio: mpsc::channel(1).0,
             files: None,
         };
-        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32]);
+        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32], false);
         desktop.portal = Some(wayland::Portal::new(Vec::new(), false));
         for request in [
             Request::View(view(&[1])),

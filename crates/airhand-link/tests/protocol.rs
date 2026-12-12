@@ -253,6 +253,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             privacy: true,
             terminal: false,
             application: false,
+            view_only: false,
         },
     )
 }
@@ -461,6 +462,11 @@ fn json_shapes_roundtrip() {
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({"viewOnly":true}))
+            .unwrap()
+            .view_only
     );
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(
