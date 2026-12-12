@@ -66,6 +66,7 @@
 //! 控制端回 [`ControllerMsg::Direct`]（它的），然后两端打洞、建直连（见 crate 说明的"直连"）。这些都在加密的控制通道上：
 //! 中转看不到局域网地址，也换不掉证书的指纹。直连断了被控端可以再发一轮（`round` 加 1），控制端按最新的一轮回答。
 //! 不想建直连的一端不发（被控端）/ 不回答（控制端）就是了。
+//! 建好直连并不表示画面、声音已经换路。被控端通过 [`HostMsg::MediaPath`] 同步媒体选路，静止画面也一样。
 //!
 //! # 关键帧
 //!
@@ -303,6 +304,12 @@ pub enum HostMsg {
         #[n(2)]
         first_seq: u32,
     },
+    /// 画面和声音当前用哪条路。初始走中转，直连接上和每次换路时从可靠控制通道同步。
+    #[n(20)]
+    MediaPath {
+        #[n(0)]
+        direct: bool,
+    },
 }
 
 /// id 仅限本次会话和本次列举，不是系统窗口句柄。
@@ -441,6 +448,10 @@ pub struct DirectOffer {
     /// 本端直连用的 TLS 证书（临时生成的、自签名的）的 SHA-256：对面只认它
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
+    /// 控制端回答时为本轮随机生成。被控端把它附在打洞包里，控制端据此识别端口改变的候选。
+    /// 只用于发现地址，不能代替直连的 TLS 双向认证。
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub punch: Option<[u8; 16]>,
 }
 
 /// [`DirectOffer`] 里最多这么多个地址（多出来的不用）
@@ -461,6 +472,7 @@ impl HostMsg {
             | HostMsg::Cursor { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
+            | HostMsg::MediaPath { .. }
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }

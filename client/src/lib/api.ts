@@ -494,7 +494,7 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
-      /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
     }
   /** 第 stream 路画面的编码器 */

@@ -81,8 +81,12 @@ export interface Stats {
   width: number;
   height: number;
   decodeMs: number;
-  /** 画面是从直连来的（不经过服务器） */
-  direct: boolean;
+  /** 当前媒体选路；本次连接还没收到统计时不显示 */
+  direct: boolean | null;
+}
+
+function initialStats(): Stats {
+  return { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: null };
 }
 
 export interface EncoderState {
@@ -163,7 +167,7 @@ export class RemoteSession implements GamepadTarget {
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
   hostActions: SystemAction[] = [];
   encoder: EncoderState | null = null;
-  stats: Stats = { fps: 0, kbps: 0, rttMs: null, width: 0, height: 0, decodeMs: 0, direct: false };
+  stats = initialStats();
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
   /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
@@ -457,6 +461,7 @@ export class RemoteSession implements GamepadTarget {
       if (this.attempt.accepts(gen)) this.onEvent(ev);
     };
     this.hostPlatform = null;
+    this.stats = initialStats();
     if (this.application) this.clearApplication();
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
     this.cursorSlots.clear();

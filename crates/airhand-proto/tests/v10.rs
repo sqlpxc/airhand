@@ -163,6 +163,7 @@ fn session_messages_layout() {
         "82018218631903e8",
     );
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
+    golden(HostMsg::MediaPath { direct: true }, "821481f5");
     golden(
         HostMsg::Terminal(Some(TermEvent::Output {
             id: 1,

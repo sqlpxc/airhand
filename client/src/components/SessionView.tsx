@@ -297,7 +297,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 <span>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
-                {st.width > 0 && (
+                {st.direct !== null && (
                   <span className="muted" title={t("session.pathTitle")}>
                     {st.direct ? t("session.direct") : t("session.relayed")}
                   </span>
