@@ -64,6 +64,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <button
           className={`tb-btn icon ${fullscreen ? "on" : ""}`}
           title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
+          aria-label={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
           // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
           onClick={() => void p.setFullscreen(!fullscreen)}
         >
@@ -72,6 +73,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <button
           className="tb-btn icon"
           title={t("session.popIn")}
+          aria-label={t("session.popIn")}
           onClick={() => {
             s.dockDisplay(display);
             window.focus();

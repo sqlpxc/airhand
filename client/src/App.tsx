@@ -78,6 +78,14 @@ function Main() {
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      const { view, confirm } = store.get();
+      if (api.kind === "web" && (view === "home" || view === "settings" || view === "grid")) return;
+      if (view === "home" && !confirm && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+        const search = document.querySelector<HTMLInputElement>(".device-search input");
+        search?.focus();
+        search?.select();
+      }
       // 屏蔽 WebView 自带的刷新/查找/打印等快捷键，避免误触
       if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && ["r", "p", "f", "g", "j", "u"].includes(e.key.toLowerCase()))) {
         e.preventDefault();
@@ -87,6 +95,7 @@ function Main() {
     };
     window.addEventListener("keydown", onKey);
     const noMenu = (e: MouseEvent) => {
+      if (api.kind === "web" && ["home", "settings"].includes(store.get().view)) return;
       if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) e.preventDefault();
     };
     window.addEventListener("contextmenu", noMenu);

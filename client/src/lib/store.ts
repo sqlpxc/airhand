@@ -24,11 +24,11 @@ export type SettingsSection = "general" | "host" | "server" | "updates" | "about
 
 /** 主页上"连接"里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
-  digits: string[];
+  code: string;
   preset: PresetId;
-  /** 配对码（对方要求配对时才显示这一栏，见 ConnectView） */
+  /** 只与当前控制码关联，不写入设备记录。 */
   pairing: string;
-  /** 最近一次连的是终端（要配对码时按回车接着开终端） */
+  /** 当前选择的连接方式。 */
   terminal: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
@@ -142,7 +142,7 @@ function saveLocal(key: string, value: string) {
 }
 
 export const emptyDraft = (): Draft => ({
-  digits: Array(6).fill(""),
+  code: "",
   preset: DEFAULT_PRESET,
   pairing: "",
   terminal: false,

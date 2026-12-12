@@ -8,8 +8,9 @@ import type { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
-/** 主页上正在连的会话（点"取消"就放弃） */
-let pending: Session | null = null;
+/** 终端模块还在加载时也允许取消。每次尝试有独立标识，旧结果不能覆盖新草稿。 */
+type Pending = { session?: Session };
+let pending: Pending | null = null;
 
 /**
  * 怎么连：配对码（对方要求配对时；对方的身份变了、用户确认是重装之后也是重新配对，
@@ -36,31 +37,29 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, terminal: false });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
-  const s = new RemoteSession(code, settings, saved, opts.pairing);
-  pending = s;
+  const attempt: Pending = {};
+  pending = attempt;
+  let s: RemoteSession;
   try {
+    s = new RemoteSession(code, settings, saved, opts.pairing);
+    attempt.session = s;
     await s.open();
-    if (pending !== s) {
-      // 等待期间取消了
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改画质也更新
-    if (s.sid !== null) rememberSession(s);
-    s.onConnected = rememberSession;
-    s.onSettingsChange = rememberQuality;
-    s.onInputSettingsChange = rememberInputSettings;
   } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
-  } finally {
-    if (pending === s) pending = null;
+    if (pending === attempt) failConnect(e);
+    return;
   }
+  if (pending !== attempt) return;
+  pending = null;
+  store.add(s);
+  // 等对方上线的会话在连上时再记。
+  if (s.sid !== null) rememberSession(s);
+  s.onConnected = rememberSession;
+  s.onSettingsChange = rememberQuality;
+  s.onInputSettingsChange = rememberInputSettings;
 }
 
 /**
@@ -71,41 +70,44 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const st = store.get();
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, terminal: true });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
   const saved = st.devices.find((d) => d.code === code);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
+  const attempt: Pending = {};
+  pending = attempt;
   let s: TerminalSession;
   try {
     const { TerminalSession } = await import("./terminal");
+    if (pending !== attempt) return;
     s = new TerminalSession(code, saved, opts.pairing);
+    attempt.session = s;
+    await s.open();
   } catch (e) {
-    store.patchDraft({ busy: false, error: toProblem(e) });
+    if (pending === attempt) failConnect(e);
     return;
   }
-  pending = s;
-  try {
-    await s.open();
-    if (pending !== s) {
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    if (s.sid !== null) rememberTerminal(s);
-    s.onConnected = rememberTerminal;
-  } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
-  } finally {
-    if (pending === s) pending = null;
-  }
+  if (pending !== attempt) return;
+  pending = null;
+  store.add(s);
+  if (s.sid !== null) rememberTerminal(s);
+  s.onConnected = rememberTerminal;
+}
+
+function failConnect(e: unknown) {
+  const error = toProblem(e);
+  pending?.session?.dispose();
+  pending = null;
+  store.patchDraft({ busy: false, error, pairing: "" });
 }
 
 /** 放弃主页上正在进行的连接 */
 export function cancelConnect() {
   if (!pending) return;
+  const { session } = pending;
   pending = null;
-  store.patchDraft({ busy: false, error: null });
+  session?.dispose();
+  store.patchDraft({ busy: false, error: null, pairing: "" });
 }
 
 /** 关闭标签：会话标签 = 断开连接（主页、多屏总览不能关） */
@@ -223,9 +225,10 @@ export function focusActive() {
   st.sessions.find((s) => s.id === st.view)?.focus();
 }
 
-/** 主页上的连接：清空输入（画质的选择留着） */
+/** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
-  store.patchDraft({ ...emptyDraft(), preset: store.get().draft.preset });
+  const { preset, terminal } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, terminal });
 }
 
 // ── 关闭窗口 ──
