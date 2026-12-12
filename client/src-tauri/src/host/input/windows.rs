@@ -14,7 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, GetKeyState, SendInput, VK_NUMLOCK,
+    VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -81,6 +82,14 @@ fn key_input(k: Key, down: bool) -> INPUT {
         }
         Key::Vk(vk) => keybd(vk, 0, up),
     }
+}
+
+/// 被控端现在的 NumLock 是不是打开的（切换状态在返回值的低位，见 `GetKeyState` 文档）。
+///
+/// 会话建立时用它决定要不要注入一次 NumLock：Mac 控制端没有 NumLock 键，只有这里能保证
+/// 小键盘数字到 Windows 上不会被当成 Home / 方向键。
+pub(crate) fn numlock_on() -> bool {
+    unsafe { GetKeyState(VK_NUMLOCK.0 as i32) & 1 != 0 }
 }
 
 fn button_flags(b: MouseButton, down: bool) -> (MOUSE_EVENT_FLAGS, u32) {
