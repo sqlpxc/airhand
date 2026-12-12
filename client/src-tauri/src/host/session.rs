@@ -183,7 +183,7 @@ fn notice(n: Notice) -> HostMsg {
 }
 
 /// 列不出显示器时注入输入用的
-fn fallback_display() -> DisplayInfo {
+pub(super) fn fallback_display() -> DisplayInfo {
     DisplayInfo {
         index: 0,
         name: String::new(),
@@ -231,15 +231,24 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         audio::QUEUE,
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            if admitted.terminal {
+            use airhand_proto::handshake::SessionMode;
+            if admitted.mode == SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
+            #[cfg(windows)]
+            if admitted.mode == SessionMode::Application {
+                return Either::Left(Either::Right(super::application::Application::new(
+                    session_id, senders, slot, identity,
+                )));
+            }
             let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
             desktop.identity = Some(identity);
+            #[cfg(windows)]
+            let desktop = Either::Left(desktop);
             Either::Left(desktop)
         },
     )
@@ -925,7 +934,7 @@ impl Platform for Desktop {
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
-            Request::Terminal(_) => {}
+            Request::Terminal(_) | Request::Application(_) => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

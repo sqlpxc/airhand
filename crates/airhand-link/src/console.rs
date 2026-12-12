@@ -654,7 +654,7 @@ impl Console {
                 }
                 // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
+                    Some(new) if !opts.terminal && !opts.application => Frontend::Desktop {
                         clipboard: new(),
                         sync: clipboard,
                     },

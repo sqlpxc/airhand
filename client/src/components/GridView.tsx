@@ -37,7 +37,9 @@ function Tile({ s }: { s: RemoteSession }) {
   return (
     <article className={`tile ${s.state}`}>
       <div className="tile-screen">
-        <CanvasHost s={s} interactive={false} />
+        {s.application && (!s.appWindow || s.isPopped(0)) ? (
+          <div className="tile-overlay">{t(s.appWindow ? "session.inWindow" : "apps.choose")}</div>
+        ) : <CanvasHost s={s} interactive={false} />}
         {s.state !== "live" && (
           <div className="tile-overlay">
             {s.state === "closed" || s.state === "waiting" ? (
@@ -50,7 +52,7 @@ function Tile({ s }: { s: RemoteSession }) {
       </div>
       <div className="tile-bar">
         <span className={`dot ${s.state}`} aria-hidden="true" />
-        <span className="tile-name">{name}</span>
+        <span className="tile-name">{s.appWindow?.title ?? name}</span>
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
       </div>
       <button

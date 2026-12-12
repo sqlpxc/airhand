@@ -96,11 +96,17 @@ flowchart LR
 - **单独的窗口**（`client/src/lib/popout.ts`）：一路画面可以放到主窗口用 `window.open` 打开的同源空白页里（桌面版由控制台窗口的 `on_new_window` 建成 Tauri 窗口，`client/src-tauri/src/popout.rs`）。窗口里的东西都由主窗口建：那一路换一个建在新窗口里的 canvas 交给同一个 Worker（交出去的 canvas 不能挪窗口，Worker 换上新的解码器、自己要关键帧），鼠标键盘是挂在那边的另一个 `RemoteInput`，工具栏由主窗口的 React 用 portal 渲染进去。连接、解码都还是那一份；每一路要的分辨率按它所在窗口的大小和缩放算，主窗口里拼的是剩下的几路
 - Android 被控端只有一块屏幕（`streams` 是 1，控制台不显示“同时显示所有显示器”）；Android 控制端只看一个显示器
 
+### 远程应用
+
+握手的 `ControllerIntro::mode` 区分桌面、终端和应用。桌面省略这一项，终端为 `true`，应用为整数 `2`。只认识终端开关的旧被控端不能把应用请求误当成桌面。没有实现 `Gate::application` 的平台在握手时拒绝。应用会话由独立的 `host/application.rs` 处理，确认后才发送窗口列表（`HostMsg::Applications`），只接受本次列出的临时编号（`ControllerMsg::Application`），不把系统句柄发给控制端。
+
+Windows Graphics Capture 按窗口采集，纹理交给原有 D3D11 编码管线。每次选择使用一个新的采集源；切换时先停旧管线，再用 `Flow::next_seq` 划出新画面的起点，控制台换画布时丢弃旧窗口在途的帧。输入在注入时按 DWM 的可见边界换算物理像素，并检查输入桌面、窗口身份、前台焦点和鼠标命中。它不是独立用户会话，见[使用指南](usage.zh-CN.md#远程应用)。
+
 ### 远程终端
 
 只想跑命令行程序时不传画面（协议见 `crates/airhand-proto/src/terminal.rs`）：
 
-- **终端会话**：控制端在握手的介绍里带上 `terminal`（`ControllerIntro::terminal`）。被控端不提供终端（手机，或者本机用户关掉了“允许远程终端”，`Gate::terminal`）时在握手的决定里拒绝（`Refusal::TerminalUnavailable`），控制端不自动重连。认证和桌面会话完全一样。被控端只发 `Hello`，不采集、不编码；桌面版的平台部分是另一个类型（`host::Either`，`client/src-tauri/src/host/terminal/`），会话期间只要求系统不空闲睡眠
+- **终端会话**：控制端在握手时选择 `SessionMode::Terminal`。被控端不提供终端（手机，或者本机用户关掉了“允许远程终端”，`Gate::terminal`）时在握手的决定里拒绝（`Refusal::TerminalUnavailable`），控制端不自动重连。认证和桌面会话完全一样。被控端只发 `Hello`，不采集、不编码；桌面版的平台部分是另一个类型（`host::Either`，`client/src-tauri/src/host/terminal/`），会话期间只要求系统不空闲睡眠
 - **消息**都在控制通道上（`ControllerMsg::Terminal` / `HostMsg::Terminal`）：开终端、输入、改大小、确认、关掉；输出、开好了、退出了、开不了。一个会话可以开好几个终端，用控制端分配的编号区分。直连通着时控制通道两条路都发，按键和回显走先到的那条
 - **流量控制**：输出按字节编号，被控端发出去、没确认的不超过 128 KiB，再多就不从伪终端读了（终端里的程序写不进去就等着，和 SSH 的通道窗口一样）。控制台的 xterm.js 画完一段才确认（`terminalAck`），所以输出不会在中转、控制端服务、浏览器的队列里越积越多，Ctrl+C 马上起作用
 - **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束

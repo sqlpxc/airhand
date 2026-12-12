@@ -24,9 +24,10 @@ export interface OpenOptions {
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { application?: boolean } = {}): Promise<void> {
   const st = store.get();
-  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
+  // 可以同时打开同一台电脑的不同应用；桌面仍然只有一个标签。
+  const dup = !opts.application && st.sessions.filter(isDesktop).find((s) => !s.application && s.code === code);
   if (dup) {
     store.setView(dup.id);
     if (dup.state === "closed") {
@@ -37,7 +38,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, terminal: false });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode: opts.application ? "application" : "desktop" });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
@@ -45,7 +46,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   pending = attempt;
   let s: RemoteSession;
   try {
-    s = new RemoteSession(code, settings, saved, opts.pairing);
+    s = new RemoteSession(code, settings, saved, opts.pairing, opts.application);
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -70,7 +71,7 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const st = store.get();
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, terminal: true });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode: "terminal" });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
   const saved = st.devices.find((d) => d.code === code);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
@@ -120,7 +121,7 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings) void openSession(r.code, r.settings);
+  if (r.settings) void openSession(r.code, r.settings, { application: r.mode === "application" });
   else void openTerminal(r.code);
 }
 
@@ -182,7 +183,7 @@ export function rememberSession(s: RemoteSession) {
     resume: s.resumeToken,
     quality: s.settings,
     hostKey: s.hostKey,
-    mouse: s.mouseMode,
+    mouse: s.application ? undefined : s.mouseMode,
     swapCtrlCommand: s.swapCtrlCommand,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
@@ -227,8 +228,8 @@ export function focusActive() {
 
 /** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
-  const { preset, terminal } = store.get().draft;
-  store.patchDraft({ ...emptyDraft(), preset, terminal });
+  const { preset, mode } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, mode });
 }
 
 // ── 关闭窗口 ──

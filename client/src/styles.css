@@ -2331,7 +2331,8 @@ label.row-title {
   position: absolute;
   inset: var(--popout-bar-h) 0 0 0;
 }
-.popout.immersive .popout-stage {
+.popout.immersive .popout-stage,
+.popout.application .popout-stage {
   top: 0;
 }
 .popout-ui {
@@ -2343,7 +2344,7 @@ label.row-title {
 .popout-ui > :not(.lock-hint) {
   pointer-events: auto;
 }
-.popout:not(.immersive) .popout-ui .stage-overlay {
+.popout:not(.immersive):not(.application) .popout-ui .stage-overlay {
   top: var(--popout-bar-h);
 }
 .popout-bar {
@@ -2376,7 +2377,8 @@ label.row-title {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
 }
-.popout.immersive .popout-bar {
+.popout.immersive .popout-bar,
+.popout.application .popout-bar {
   top: 8px;
   left: 50%;
   right: auto;
@@ -2388,8 +2390,98 @@ label.row-title {
   transform: translate(-50%, calc(-100% - 16px));
   transition: transform 0.2s var(--ease);
 }
-.popout.immersive .popout-bar.revealed {
+.popout.immersive .popout-bar.revealed,
+.popout.application .popout-bar.revealed,
+.popout .popout-bar:focus-within {
   transform: translate(-50%, 0);
+}
+
+/* 远程应用：仅在选择时显示远端的窗口标题，不显示桌面缩略图。 */
+.app-picker {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  padding: clamp(12px, 4vw, 40px);
+  overflow: auto;
+  background: var(--bg);
+}
+.app-chooser {
+  margin: auto;
+  padding: clamp(14px, 3vw, 26px);
+  width: min(100%, 620px);
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.app-chooser header, .app-chooser h2, .app-filter, .app-location {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.app-chooser header { justify-content: space-between; flex-wrap: wrap; }
+.app-chooser h2 { font-size: 1.25rem; }
+.app-chooser h2 svg, .app-list svg { color: var(--primary); }
+.app-chooser p { margin: 8px 0 18px; line-height: 1.6; }
+.app-filter {
+  padding-inline: 12px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-md);
+  color: var(--text-2);
+}
+.app-filter:focus-within { outline: 2px solid var(--primary); outline-offset: 1px; }
+.app-filter input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  color: var(--text);
+  font: inherit;
+}
+.app-result:not(:empty) {
+  margin-top: 14px;
+  border-radius: var(--r);
+  background: var(--sunken);
+  padding: 12px 14px;
+  line-height: 1.55;
+}
+.app-list {
+  margin: 14px 0 0;
+  padding: 2px;
+  list-style: none;
+  max-height: min(44vh, 420px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.app-list button {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  min-height: 48px;
+  text-align: start;
+  border-radius: var(--r-md);
+  font-variant-numeric: tabular-nums;
+}
+.app-list button:hover, .app-list button:focus-visible { background: var(--accent-soft); }
+.app-list button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.app-location {
+  width: fit-content;
+  min-height: 36px;
+  margin-top: 14px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.app-activate { cursor: pointer; }
+@media (max-width: 500px) {
+  .app-list button { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .app-list .small { display: none; }
 }
 
 /* ───────── 画质面板 ─────────

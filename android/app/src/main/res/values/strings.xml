@@ -615,6 +615,7 @@
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand on this phone</string>
     <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand</string>
+    <string name="problem_application_unavailable">The other device does not support remote applications.</string>
     <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand\'s Settings → This device), or it can\'t (phones)</string>
     <string name="problem_host_ended">The other side ended the session</string>
     <string name="problem_host_unresponsive">The other device stopped responding</string>

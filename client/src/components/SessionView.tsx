@@ -9,7 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -20,6 +20,8 @@ import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession } from "../lib/session";
 import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
+  IconAppWindow,
+  IconArrowLeft,
   IconChevron,
   IconClipboard,
   IconController,
@@ -47,6 +49,7 @@ import {
 import { Popover } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -243,6 +246,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const detachedApp = s.application && s.isPopped(0);
+  useEffect(() => {
+    if (s.appPopupBlocked) setToast(t("apps.blocked"));
+  }, [s.appPopupBlocked]);
   const MouseIcon = MOUSE_ICONS[s.mouseMode];
   // 同时看着好几个显示器（多屏）
   const showingAll = s.allDisplays && s.shown.length > 1;
@@ -273,7 +280,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ) : (
             <div className="addr-title">
               <span className={`dot ${s.state}`} />
-              <h1 className="host">{title}</h1>
+              <h1 className="host">{s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title}</h1>
             </div>
           )}
           <span
@@ -284,7 +291,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </span>
 
           <div className="addr-stats">
-            {live ? (
+            {live && s.application && !s.appWindow ? null : live ? (
               <>
                 <span>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
@@ -320,6 +327,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
         </div>
 
         <div className="tb-right">
+          {live && !s.application && s.hostPlatform === "windows" && (
+            <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
+              onClick={() => void openSession(s.code, s.settings, { application: true })}>
+              <IconAppWindow size={18} />
+            </button>
+          )}
+          {live && s.appWindow && (
+            <>
+              <button className="tb-btn" title={t("apps.switch")} aria-label={t("apps.switch")} onClick={() => s.listApplications()}>
+                <IconArrowLeft size={17} /><span>{t("apps.switch")}</span>
+              </button>
+              {!detachedApp && (
+                <button className="tb-btn icon" title={t("session.popOut")} aria-label={t("session.popOut")}
+                  onClick={() => { if (!s.popOut(0)) setToast(t("apps.blocked")); }}>
+                  <IconPopOut size={17} />
+                </button>
+              )}
+            </>
+          )}
           {(s.displays.length > 1 || s.extensionState !== null) && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
@@ -419,7 +445,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
 
-          <div className="menu-anchor">
+          {!s.application && <div className="menu-anchor">
             <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
               aria-label={t("session.shortcuts")} onClick={() => toggleMenu("keys")}>
               <IconKeyboard size={17} />
@@ -474,9 +500,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 )}
               </Dropdown>
             )}
-          </div>
+          </div>}
 
-          <div className="menu-anchor">
+          {!s.application && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "clipboard"}
               title={t("session.clipboard")}
@@ -519,8 +545,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </button>
               </Dropdown>
             )}
-          </div>
-          <div className="menu-anchor">
+          </div>}
+          {!s.application && <div className="menu-anchor">
             <button
               className="tb-btn icon" aria-expanded={menu === "audio"}
               title={s.audioEnabled ? t("session.sound") : t("session.soundMuted")}
@@ -564,7 +590,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </label>
               </Dropdown>
             )}
-          </div>
+          </div>}
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
@@ -682,7 +708,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+          {!s.application && s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
             // 鼠标：自动 / 桌面 / 游戏（见 input.ts），还有画面里有光标时显不显示本机光标。手机是点触屏的，没有这些
             <div className="menu-anchor">
               <button
@@ -696,7 +722,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
-          <div className="menu-anchor">
+          {(!s.application || (s.appWindow && !detachedApp)) && <div className="menu-anchor">
             <button
               className={`tb-btn icon ${s.scaleMode === "native" ? "on" : ""}`} aria-expanded={menu === "scale"}
               title={t("scale.title")}
@@ -706,7 +732,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               <IconFit size={17} />
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
-          </div>
+          </div>}
           <button
             className={`tb-btn icon ${immersive ? "on" : ""}`}
             title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
@@ -731,7 +757,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         className={`stage ${dropping ? "dropping" : ""}`}
         // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (s.application || api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = "copy";
           if (!dropping) setDropping(true);
@@ -747,7 +773,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        <CanvasHost s={s} interactive={s.state === "live"} />
+        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+          !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
+            <>
+              <CanvasHost s={s} interactive={s.appInteractive} />
+              <ApplicationStatus s={s} />
+            </>
+          )
+        )}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}

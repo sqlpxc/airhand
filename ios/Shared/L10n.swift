@@ -221,6 +221,7 @@ enum L {
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
+        "problem_application_unavailable": "对方设备不支持远程应用。",
         "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持",
         // 远程终端（不传画面，见 Terminal/）
         "terminal": "终端", "terminal_open": "打开终端（不传画面）",
@@ -444,6 +445,7 @@ enum L {
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
+        "problem_application_unavailable": "The remote device does not support remote applications.",
         "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand's Settings → This device), or it can't (phones)",
         // Remote terminal (no screen, see Terminal/)
         "terminal": "Terminal", "terminal_open": "Open a terminal (no screen)",
@@ -506,6 +508,7 @@ enum Messages {
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
+        case "applicationUnavailable": return L.t("problem_application_unavailable")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")

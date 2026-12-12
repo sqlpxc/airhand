@@ -267,6 +267,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::Keyframe(Some((stream, after)))
         }
         ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
+        ControllerMsg::Application { id } => Request::Application(id),
         ControllerMsg::View { mut streams } => {
             // 太长的不要（平台再按自己有几个显示器、能发几路去掉不要的，见 resolve_view）
             streams.truncate(MAX_STREAMS as usize);
@@ -338,8 +339,7 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
-    /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
-    pub terminal: bool,
+    pub mode: airhand_proto::handshake::SessionMode,
 }
 
 impl HostStreams {
@@ -382,7 +382,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
-            terminal: r.intro.terminal,
+            mode: r.intro.mode,
         };
         info!(
             session_id,

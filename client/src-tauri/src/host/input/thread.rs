@@ -87,6 +87,11 @@ impl InjectorThread {
         Self::spawn(Injector::new)
     }
 
+    #[cfg(windows)]
+    pub fn window(target: Arc<crate::host::capture::window::Target>) -> Self {
+        Self::spawn(move || super::windows::WindowInput::new(target))
+    }
+
     #[cfg(target_os = "linux")]
     pub fn wayland(session: Arc<crate::host::wayland::Session>) -> Self {
         Self::spawn(move || super::wayland::WaylandInjector::new(session))

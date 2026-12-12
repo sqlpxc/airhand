@@ -29,7 +29,7 @@ export interface Draft {
   /** 只与当前控制码关联，不写入设备记录。 */
   pairing: string;
   /** 当前选择的连接方式。 */
-  terminal: boolean;
+  mode: "desktop" | "application" | "terminal";
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -40,7 +40,11 @@ export interface Recent {
   code: string;
   name: string;
   settings: QualitySettings | null;
+  mode: Draft["mode"];
 }
+
+const sessionMode = (s: Session): Draft["mode"] =>
+  s.kind === "terminal" ? "terminal" : s.application ? "application" : "desktop";
 
 /**
  * 等用户确认的操作：关闭窗口会断开所有会话；更换控制码、忘掉配对过的设备、退出 Airhand 都收不回来
@@ -145,7 +149,7 @@ export const emptyDraft = (): Draft => ({
   code: "",
   preset: DEFAULT_PRESET,
   pairing: "",
-  terminal: false,
+  mode: "desktop",
   busy: false,
   error: null,
 });
@@ -311,7 +315,7 @@ export const store = {
       sessions: [...state.sessions, s],
       view: s.id,
       draft: { ...emptyDraft(), preset: state.draft.preset },
-      recent: state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (s.kind === "terminal")),
+      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
@@ -321,9 +325,10 @@ export const store = {
     s.dispose();
     const sessions = state.sessions.filter((x) => x.id !== id);
     const settings = isDesktop(s) ? s.settings : null;
+    const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings },
-      ...state.recent.filter((r) => r.code !== s.code || (r.settings === null) !== (settings === null)),
+      { code: s.code, name: s.hostName, settings, mode },
+      ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;
     if (view === id || (view === "grid" && !sessions.some(isDesktop))) {

@@ -4,6 +4,8 @@
 //! USB 或 SendInput，不再另排一个取消不了的输入队列。按下时选定路径，松开时仍走原路。
 
 mod usb;
+mod window;
+pub(super) use window::WindowInput;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak, mpsc};

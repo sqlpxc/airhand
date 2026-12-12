@@ -292,6 +292,42 @@ pub enum HostMsg {
         #[n(0)]
         state: ExtensionState,
     },
+    /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
+    /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
+    #[n(19)]
+    Applications {
+        #[n(0)]
+        state: ApplicationState,
+        #[n(1)]
+        windows: Vec<AppWindow>,
+        #[n(2)]
+        first_seq: u32,
+    },
+}
+
+/// id 仅限本次会话和本次列举，不是系统窗口句柄。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AppWindow {
+    #[n(0)]
+    pub id: u32,
+    #[n(1)]
+    pub title: String,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+}
+
+open_enum! {
+    pub enum ApplicationState {
+        Choose = 0 => "choose",
+        Closed = 1 => "closed",
+        Locked = 2 => "locked",
+        Active = 3 => "active",
+        Inactive = 4 => "inactive",
+        Minimized = 5 => "minimized",
+        Failed = 6 => "failed",
+    }
 }
 
 open_enum! {
@@ -418,6 +454,7 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::Applications { .. }
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
             | HostMsg::Encoder(_)
@@ -814,6 +851,12 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 只适用于应用会话。None 停止采集并重新列举；再次选择当前窗口将其还原、激活。
+    #[n(16)]
+    Application {
+        #[n(0)]
+        id: Option<u32>,
+    },
 }
 
 impl ControllerMsg {
@@ -827,6 +870,7 @@ impl ControllerMsg {
             | Self::RequestKeyframe { .. }
             | Self::SelectDisplay { .. }
             | Self::View { .. }
+            | Self::Application { .. }
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }

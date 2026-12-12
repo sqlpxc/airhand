@@ -146,6 +146,8 @@ pub enum Request {
     /// 看哪几个显示器：第 `i` 项是第 `i` 路画面（见 `airhand_proto::session` 的"多屏"）。显示器的序号、有几项都没检查过
     /// （[`resolve_view`]）。只看一个显示器（`ControllerMsg::SelectDisplay`）也是它
     View(Vec<StreamView>),
+    /// 应用会话：选择窗口，或返回窗口列表。
+    Application(Option<u32>),
     /// 控制端复制了文本（不会超过 [`airhand_proto::session::MAX_CLIPBOARD_TEXT`]）
     Clipboard(String),
     /// 控制端复制了文件（见 [`crate::files`]）：放进本机剪贴板，本机有程序粘贴时才去取内容。
@@ -384,8 +386,7 @@ where
         },
     );
     // 终端会话的终端：会话任务被中止时随之放开（算断掉的，留着等控制端接回来）
-    let mut terms = admitted
-        .terminal
+    let mut terms = (admitted.mode == airhand_proto::handshake::SessionMode::Terminal)
         .then(|| platform.terminals())
         .flatten()
         .map(|host| host.session(admitted.key, session_id, out.clone()));
@@ -619,7 +620,7 @@ mod tests {
             audio: true,
             view: Vec::new(),
             privacy: false,
-            terminal: false,
+            mode: Default::default(),
         }
     }
 

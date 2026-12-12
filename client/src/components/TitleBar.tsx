@@ -29,6 +29,7 @@ import {
   IconPlus,
   IconSettings,
   IconTerminal,
+  IconAppWindow,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -194,7 +195,10 @@ function SessionTab({
   useSession(s);
   const name = useSessionTitle(s);
   const terminal = s.kind === "terminal";
-  const label = `${name} · ${t(terminal ? "terminal.label" : "connect.desktop")} · ${fmtCode(s.code)}`;
+  const app = !terminal && s.application;
+  const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
+  const mode = t(terminal ? "terminal.label" : app ? "connect.application" : "connect.desktop");
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
   const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
@@ -224,11 +228,13 @@ function SessionTab({
           ) : terminal ? (
             // 终端标签：用终端的图标，和同一台电脑的桌面标签区分开
             <IconTerminal size={15} className={`tab-term ${s.state}`} />
+          ) : app ? (
+            <IconAppWindow size={16} className={`tab-term ${s.state}`} />
           ) : (
             <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
           )}
         </span>
-        <span className="tab-title">{name}</span>
+        <span className="tab-title">{tabName}</span>
       </button>
       <button
         type="button"

@@ -262,7 +262,7 @@ Uninstall the app in the system: the settings, saved devices and this phone's co
 
 ## Controller
 
-Under **Connect to another device** on Home, choose **Remote desktop**, enter the other device's 6-digit control code (pasting `123 456` works), then click **Connect** or press Enter. For command-line access only, choose [Terminal](#remote-terminal). In the web console, **Recent connections** clears when you reload or close the page.
+Under **Connect to another device** on Home, choose **Remote desktop**, enter the other device's 6-digit control code (pasting `123 456` works), then click **Connect** or press Enter. For one window on Windows, choose [Remote app](#remote-app). For command-line access only, choose [Terminal](#remote-terminal). In the web console, **Recent connections** clears when you reload or close the page.
 
 On desktop, the host keeps running, so this computer can still be controlled while you control others. Closing the main window only disconnects the connections in it, and Airhand keeps running in the tray.
 
@@ -399,6 +399,18 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
 - **iPhone / iPad**: menu → **Gamepads**
 - **On-screen gamepad** (Android, iPhone / iPad): game keys can have gamepad buttons and sticks (the Gamepad (Xbox) template is a whole Xbox 360 controller). They count as one more gamepad of the phone: plugged in with its own number the first time you press one, unplugged when you turn game keys off or switch to a layout without them. When a game makes it vibrate, the phone vibrates (not if Vibrate on press is off in the layout). The switch above covers it too. See [Android → Game keys](android.md#game-keys)
 - Up to four gamepads per controller. Buttons map by position (A at the bottom, as on an Xbox pad), whatever the labels on yours. When a gamepad is unplugged here, the remote one is unplugged too. If the connection drops, the remote gamepads stay plugged for 30 seconds so a reconnect doesn't make the game see them disconnect; disconnecting unplugs them right away
+
+### Remote app
+
+From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support.
+
+1. On Home, choose **Remote app**, enter the control code and pairing code if prompted, and select **Choose a remote app**. You can also use the window icon next to a saved Windows device. The window icon in a desktop session starts a **separate** app session, leaving that desktop connected.
+2. Search by window title and click a result, or press Enter for a single match. Open an app on the host and click **Refresh** if needed. By default the app opens in a separate local window. Turn off **Open in a new window** to use the tab instead. Blocked popups also fall back to the tab.
+3. Move or minimize the local window using its title bar, or resize it to scale the picture. Closing the local window returns the picture to the tab; closing the tab disconnects. The close button **inside the picture** closes the actual remote window. Use **Switch app** in the tab to choose another window, or open more app sessions for the same host.
+
+An app session starts without streaming the desktop. It sends the list of window titles and sizes, then captures only the selected window, even if covered. You can restore a minimized remote window. Closing it, locking Windows or reconnecting requires a fresh selection, never a fallback to the desktop. Separate menus, dialogs and new windows aren't part of the picture; try selecting a titled dialog separately. Capture-protected windows may be unavailable or black.
+
+**This is a viewing mode, not an access restriction.** The app still runs on the remote PC and shares its mouse, keyboard and foreground focus. If Windows denies activation, ask the host user to bring the window forward. System audio, clipboard sync and virtual peripherals are off for app sessions. Only pair with controllers you trust to access the whole device.
 
 ### Remote terminal
 

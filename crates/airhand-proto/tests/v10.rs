@@ -1,6 +1,6 @@
 //! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal,
+    Confirm, ControllerIntro, HandshakeInit, HostVerdict, Pattern, Refusal, SessionMode,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
@@ -66,7 +66,7 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: false,
-            terminal: false,
+            mode: SessionMode::Desktop,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -80,9 +80,22 @@ fn signal_and_handshake_layout() {
             audio: false,
             view: vec![],
             privacy: false,
-            terminal: true,
+            mode: SessionMode::Terminal,
         },
         "8801625043615785181e190fa0190438f500f480f4f5",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: false,
+            view: vec![],
+            privacy: false,
+            mode: SessionMode::Application,
+        },
+        "8801625043615785181e190fa0190438f500f480f402",
     );
     // 防窥模式：开着才写，数组多一项
     golden(
@@ -94,7 +107,7 @@ fn signal_and_handshake_layout() {
             audio: true,
             view: vec![],
             privacy: true,
-            terminal: false,
+            mode: SessionMode::Desktop,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );
@@ -406,6 +419,25 @@ fn multi_display_formats_keep_their_wire_encoding() {
     assert_eq!(
         hex(&framing::to_vec(&mv)),
         "8201820081820083fa3f000000fa3e80000001"
+    );
+}
+
+#[test]
+fn application_session_messages() {
+    golden(ControllerMsg::Application { id: None }, "821080");
+    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        HostMsg::Applications {
+            state: ApplicationState::Active,
+            windows: vec![AppWindow {
+                id: 7,
+                title: "Test".into(),
+                width: 800,
+                height: 600,
+            }],
+            first_seq: 12,
+        },
+        "8213830381840764546573741903201902580c",
     );
 }
 

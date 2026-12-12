@@ -9,11 +9,13 @@ import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
 import { store, useStore } from "../lib/store";
-import { IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
 
 export function ConnectCard() {
   const t = useT();
-  const { code, preset, terminal, pairing, busy, error } = useStore((s) => s.draft);
+  const { code, preset, mode, pairing, busy, error } = useStore((s) => s.draft);
+  const terminal = mode === "terminal";
+  const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
   const online = useStore((s) => s.server.state === "connected");
   const serverProblem = useStore((s) => s.serverProblem);
@@ -88,7 +90,7 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), options);
+    else void openSession(code, presetSettings(preset, codec), { ...options, application });
   };
 
   return (
@@ -100,12 +102,12 @@ export function ConnectCard() {
       }}>
         <fieldset className="choices modes" disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
-          {[false, true].map((term) => (
-            <label key={String(term)} title={term ? t("connect.terminalTip") : undefined}>
-              <input type="radio" name="mode" value={term ? "terminal" : "desktop"} checked={terminal === term}
-                onChange={() => store.patchDraft({ terminal: term })} />
-              <span>{term ? <IconTerminal size={18} /> : <IconMonitor size={18} />}
-                {t(term ? "connect.terminal" : "connect.desktop")}</span>
+          {(["desktop", "application", "terminal"] as const).map((value) => (
+            <label key={value}>
+              <input type="radio" name="mode" value={value} checked={mode === value}
+                onChange={() => store.patchDraft({ mode: value, ...(!pairingProblem && { error: null }) })} />
+              <span>{value === "terminal" ? <IconTerminal size={18} /> : value === "application" ? <IconAppWindow size={18} /> : <IconMonitor size={18} />}
+                {t(`connect.${value}`)}</span>
             </label>
           ))}
         </fieldset>
@@ -196,14 +198,14 @@ export function ConnectCard() {
                 </label>
               ))}
             </fieldset>
-            <p className="field-hint">{presetDesc(preset)}</p>
+            <p className="field-hint">{application ? t("connect.applicationTip") : presetDesc(preset)}</p>
           </div>
         )}
 
         <div className="card-actions">
           <button type="submit" className="primary-btn large" disabled={busy || !online}>
             {busy && <span className="spinner" />}
-            <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : "connect.go")}</span>
+            <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
             {!busy && <IconArrowRight size={18} />}
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}

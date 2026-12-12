@@ -99,6 +99,8 @@ pub struct Controller {
     /// 开的是远程终端（不看画面，见 `host::terminal`）
     #[serde(default)]
     pub terminal: bool,
+    #[serde(default)]
+    pub application: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;
@@ -152,6 +154,7 @@ pub struct ControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    pub application: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -217,6 +220,7 @@ impl HostView {
                     ip: c.peer.ip.to_string(),
                     safety: c.safety.clone(),
                     terminal: c.terminal,
+                    application: c.application,
                 })
                 .collect(),
             autostart: autostart(st),

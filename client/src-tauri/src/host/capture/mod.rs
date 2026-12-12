@@ -21,6 +21,8 @@
 
 #[cfg(windows)]
 mod dxgi;
+#[cfg(windows)]
+pub(crate) mod window;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
@@ -458,6 +460,8 @@ trait Capturer {
 #[derive(Clone)]
 pub(super) enum Source {
     Display(u8),
+    #[cfg(windows)]
+    Window(Arc<window::Target>),
     #[cfg(target_os = "linux")]
     Wayland(Arc<super::wayland::Session>, u8),
 }
@@ -549,6 +553,8 @@ impl Source {
         match self {
             Self::Display(i) if cfg!(target_os = "macos") => (*i, max_short, draw, 0),
             Self::Display(i) => (*i, 0, false, 0),
+            #[cfg(windows)]
+            Self::Window(target) => (0, 0, false, target.source),
             #[cfg(target_os = "linux")]
             Self::Wayland(session, i) => (*i, 0, false, session.id),
         }
@@ -557,6 +563,8 @@ impl Source {
     fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
+            #[cfg(windows)]
+            Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
             #[cfg(target_os = "linux")]
             Self::Wayland(session, i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
@@ -624,6 +632,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     cap.insert(c)
                 }
                 Err(e) => {
+                    #[cfg(windows)]
+                    if let Source::Window(target) = &source {
+                        warn!("can't capture the selected window: {e:#}");
+                        target.fail();
+                        break;
+                    }
                     failures += 1;
                     if failures == 1 || failures.is_multiple_of(20) {
                         warn!(screen = index, "can't open capture: {e:#}");
@@ -672,6 +686,13 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }
             Err(e) => {
+                #[cfg(windows)]
+                if let Source::Window(target) = &source {
+                    // 不按句柄重新打开：这个窗口可能已经销毁、句柄被另一个窗口复用了。
+                    warn!("window capture interrupted: {e:#}");
+                    target.fail();
+                    break;
+                }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
                 cap = None;

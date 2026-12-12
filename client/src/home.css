@@ -134,7 +134,10 @@
   border-radius: 10px;
   transition: color .16s, background .16s, box-shadow .16s;
 }
-.modes label > span { min-height: 40px; font-size: 1rem; }
+.modes label > span { min-height: 42px; font-size: .96rem; gap: 5px; line-height: 1.2; }
+@container card (width < 425px) {
+  .modes label > span { flex-direction: column; min-height: 56px; font-size: .9rem; }
+}
 .choices svg { flex: none; }
 .choices input:enabled:hover + span { color: var(--primary); }
 .choices input:checked + span {

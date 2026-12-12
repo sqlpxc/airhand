@@ -99,7 +99,8 @@ impl DesktopGate {
                     ip,
                 },
                 safety: Some(a.safety.clone()),
-                terminal: a.terminal,
+                terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
+                application: a.mode == airhand_proto::handshake::SessionMode::Application,
             });
         });
     }
@@ -121,6 +122,11 @@ impl Gate for DesktopGate {
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
+    }
+
+    #[cfg(windows)]
+    fn application(&self) -> bool {
+        super::capture::window::supported()
     }
 }
 
