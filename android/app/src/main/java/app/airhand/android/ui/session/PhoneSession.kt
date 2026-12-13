@@ -755,6 +755,7 @@ private fun MainMenu(
     val video by session.videoSize.collectAsState()
     val encoder by session.encoder.collectAsState()
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
@@ -848,6 +849,14 @@ private fun MainMenu(
         }
     }
     if (privacy != null) Privacy(session, session.os)
+    hostMute?.let {
+        ToggleRow(
+            title = stringResource(R.string.host_mute),
+            desc = stringResource(if (it.failed) R.string.host_mute_failed else R.string.host_mute_desc),
+            checked = it.on,
+            onChange = session::setHostMute,
+        )
+    }
     ToggleRow(
         title = stringResource(R.string.av_sync),
         desc = stringResource(R.string.av_sync_desc),

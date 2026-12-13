@@ -27,6 +27,9 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # audio loopback capture (needs an audio output device; plays a 1.5 s test tone at -60 dBFS, barely audible)
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# Temporarily mute the default output. Run separately: restore after the last session; capture a tone while muted (Windows 11 / Linux)
+cargo test --lib mute_until_last_session_leaves -- --ignored
+cargo test --lib muted_output_still_captures_tone -- --ignored --nocapture
 # Windows: two sessions share one USB keyboard and mouse through usbip-win2 until the last one ends (sends no input)
 cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows: the controller's microphone into a USB microphone plugged through airhand-dock (needs usbip-win2), recorded back

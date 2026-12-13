@@ -138,6 +138,10 @@ fn commands() -> Vec<(Value, Command)> {
             },
         ),
         (
+            json!({ "cmd": "hostMute", "sid": 3, "on": true }),
+            Command::HostMute { sid: 3, on: true },
+        ),
+        (
             json!({ "cmd": "mic", "sid": 3, "enabled": true }),
             Command::Mic {
                 sid: 3,

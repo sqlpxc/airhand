@@ -309,6 +309,7 @@ struct Desktop {
     #[cfg(target_os = "linux")]
     portal: Option<wayland::Portal>,
     sound: Option<AudioSubscription>,
+    host_mute: Option<audio::mute::Lease>,
     /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
     clip: Option<ClipSync>,
     clip_tick: Interval,
@@ -386,6 +387,7 @@ enum Tick {
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
     Audio(Option<String>),
+    HostMute(bool),
     Permissions,
     Displays,
     #[cfg(target_os = "linux")]
@@ -438,6 +440,7 @@ impl Desktop {
             #[cfg(target_os = "linux")]
             portal: None,
             sound: None,
+            host_mute: None,
             clip: None,
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
@@ -715,6 +718,7 @@ impl Desktop {
         if audio {
             self.subscribe_audio()?;
         }
+        self.offer_host_mute()?;
         Ok(())
     }
 
@@ -739,6 +743,17 @@ impl Desktop {
             self.out.send(&notice(Notice::AudioFailed { detail }))?;
         }
         self.sound = Some(s);
+        Ok(())
+    }
+
+    fn offer_host_mute(&self) -> Result<()> {
+        // 仅观看、Wayland 只有屏幕授权时都不能改变本机输出。
+        if self.injector.is_some() && audio::mute::supported() {
+            self.out.send(&HostMsg::HostMute {
+                on: false,
+                failed: false,
+            })?;
+        }
         Ok(())
     }
 }
@@ -856,6 +871,7 @@ impl Platform for Desktop {
         if self.view_only {
             return Ok(());
         }
+        self.offer_host_mute()?;
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         if self.extension.is_none() {
@@ -986,6 +1002,26 @@ impl Platform for Desktop {
                     self.subscribe_audio()?;
                 }
             }
+            Request::HostMute(on) => {
+                if self.view_only || self.injector.is_none() || !audio::mute::supported() {
+                    return Ok(());
+                }
+                if !on {
+                    self.host_mute = None;
+                    self.offer_host_mute()?;
+                } else if self.host_mute.is_none() {
+                    match audio::mute::Lease::acquire() {
+                        Ok(lease) => self.host_mute = Some(lease),
+                        Err(e) => {
+                            warn!("can't start muting the audio output: {e:#}");
+                            self.out.send(&HostMsg::HostMute {
+                                on: false,
+                                failed: true,
+                            })?;
+                        }
+                    }
+                }
+            }
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
@@ -1028,6 +1064,7 @@ impl Platform for Desktop {
             _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
+            muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
@@ -1089,6 +1126,12 @@ impl Platform for Desktop {
                     Some(detail) => Notice::AudioFailed { detail },
                     None => Notice::AudioRecovered,
                 }))?;
+            }
+            Tick::HostMute(muted) => {
+                self.out.send(&HostMsg::HostMute {
+                    on: true,
+                    failed: !muted,
+                })?;
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {

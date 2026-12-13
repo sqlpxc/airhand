@@ -401,8 +401,9 @@ export default {
   "session.filesOffered": "已放进对方的剪贴板，到对方那里粘贴即可",
   "session.dropFiles": "松开鼠标，放进对方的剪贴板",
   "session.sound": "声音",
-  "session.soundMuted": "声音（已静音）",
+  "session.soundMuted": "声音（本机不播放）",
   "session.playSound": "播放远程声音",
+  "session.hostMute": "被控端静音",
   "session.avSync": "音画同步",
   "session.avSyncHint": "画面等声音对齐，适合看视频；操作会变慢",
   "session.mic": "麦克风",
@@ -485,7 +486,9 @@ export default {
   "terminal.error.spawnFailed": "启动 shell 失败：{detail}",
 
   // 声音 / 音画同步提示
-  "audio.muted": "已静音，被控端停止采集声音",
+  "audio.muted": "本机不播放远程声音",
+  "audio.hostMuteHint": "只静音对方的默认输出，不关闭声音传输。断开后自动恢复",
+  "audio.hostMuteFailed": "未能静音，请检查对方的默认输出设备",
   "audio.jitter": "抖动缓冲 {ms} ms",
   "audio.remote": "对方电脑正在播放的声音",
   "sync.needSound": "需要先打开声音",

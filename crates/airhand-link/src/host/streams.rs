@@ -279,6 +279,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
+        ControllerMsg::HostMute { on } => Request::HostMute(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),
@@ -809,6 +810,10 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Privacy { on: false }),
             Some(Request::Privacy(false))
+        );
+        assert_eq!(
+            request(ControllerMsg::HostMute { on: true }),
+            Some(Request::HostMute(true))
         );
         assert_eq!(
             request(ControllerMsg::Extend { on: true }),

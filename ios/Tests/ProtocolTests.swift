@@ -97,6 +97,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.keyframe(3), find("keyframe")))
         XCTAssertTrue(same(Commands.display(3, 1), find("display")))
         XCTAssertTrue(same(Commands.audio(3, true), find("audio")))
+        XCTAssertTrue(same(Commands.hostMute(3, true), find("hostMute")))
         XCTAssertTrue(same(Commands.mic(3, true), find("mic")))
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))

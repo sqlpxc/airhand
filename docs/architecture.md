@@ -260,6 +260,8 @@ The desktop and web consoles' Worker checks Opus decoding and microphone encodin
 
 Only the session you are looking at plays audio (none do in the multi-screen overview); the other hosts are told to stop capturing.
 
+**Mute host speakers** is independent of audio subscriptions. The last session to release its request restores the default output’s original mute state. While muted, Windows uses WASAPI process loopback, excluding Airhand’s process tree. This mix can include apps routed to other devices and bypasses master volume. On PulseAudio, Airhand mixes individual playback streams on the default sink because software mute also silences the sink monitor. PipeWire and macOS keep using the regular monitor and ScreenCaptureKit respectively.
+
 When the host can't capture sound (no audio output device, or no PulseAudio / PipeWire running on Linux, for example), the controller shows a message, the speaker in the toolbar gets a yellow dot and the sound menu gives the reason. The host retries every 2 seconds, and the message goes away once it recovers.
 
 ### Microphone

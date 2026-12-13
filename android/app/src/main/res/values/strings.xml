@@ -216,6 +216,9 @@
     <string name="play_audio">Play the remote sound</string>
     <string name="play_audio_desc">Turn on sound when connected</string>
     <string name="av_sync">A/V sync</string>
+    <string name="host_mute">Mute host speakers</string>
+    <string name="host_mute_desc">Mute the host’s default output without stopping audio streaming. Restored on disconnect.</string>
+    <string name="host_mute_failed">Couldn’t mute the host. Check its default output device.</string>
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
     <string name="show_stats">Show stats overlay</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>

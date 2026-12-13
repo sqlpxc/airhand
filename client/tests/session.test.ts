@@ -74,7 +74,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
-          : c.cmd === "privacy" || c.cmd === "extend" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
@@ -533,6 +533,9 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   s.setGamepadEnabled(true);
   s.gamepadInput([{ type: "gamepad", pad: 0, buttons: 1 }], true);
   h.event({ type: "privacy", state: "on" });
+  h.event({ type: "hostMute", on: false, failed: false });
+  s.setHostMute(true);
+  assert.equal(s.hostMute, null);
   h.event({ type: "extension", state: "off" });
   h.event({ type: "mic", state: "ready" });
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
@@ -992,6 +995,49 @@ test("扩展屏独立握手，保留分辨率，不能开启防窥或切回主�
     assert.equal(opts.privacy, false);
   }
   assert.equal(h.calls.some((c) => ["view", "privacy", "extend"].includes(c[0])), false);
+});
+
+test("被控端静音和声音播放独立；只在对方支持时发送，重连等待新会话确认支持", async () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  const report = (on: boolean, failed = false) => h.event({ type: "hostMute", on, failed });
+  let connecting = s.start();
+  h.resolve();
+  await connecting;
+  s.setHostMute(true);
+  assert.deepEqual(sent(), []);
+  report(false);
+  assert.deepEqual(sent(), []);
+  s.setHostMute(true);
+  assert.deepEqual(sent(), [["hostMute", 7, true]]);
+  report(true, true);
+  assert.equal(s.hostMuteFailed, true);
+  report(true);
+  assert.equal(s.hostMuteFailed, false);
+  s.setAudioEnabled(false);
+  s.setAudioEnabled(true);
+  assert.equal(s.hostMute, true);
+  assert.equal(sent().length, 1);
+
+  // 能力通知可以在 connect 返回前或后到达。两种顺序都只补发一次。
+  for (const early of [true, false]) {
+    const before = sent().length;
+    s.sid = null;
+    connecting = s.start();
+    assert.equal(s.hostMute, null);
+    if (early) report(false);
+    assert.equal(sent().length, before);
+    h.resolve();
+    await connecting;
+    if (!early) report(false);
+    report(true);
+    assert.deepEqual(sent().slice(before), [["hostMute", 7, true]]);
+  }
+  s.setHostMute(false);
+  report(false);
+  assert.deepEqual(sent().at(-1), ["hostMute", 7, false]);
+  assert.equal(s.audioEnabled, true);
 });
 
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {

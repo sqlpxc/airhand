@@ -186,6 +186,10 @@ export class RemoteSession implements GamepadTarget {
   clipboardSync = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled = true;
+  /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
+  hostMute: boolean | null = null;
+  hostMuteFailed = false;
+  private hostMuteWanted = false;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
   avSync = false;
   /** 对方能不能接本机的麦克风（hello 之后对方会说）；对方的版本旧、还没说时为 null：不显示麦克风 */
@@ -479,6 +483,8 @@ export class RemoteSession implements GamepadTarget {
     // 在连接之前清掉旧提示：被控端紧跟在 Hello 后面发的提示可能比 connect 的返回值先到
     this.notice = null;
     this.audioError = null;
+    this.hostMute = null;
+    this.hostMuteFailed = false;
     // 新的会话：对方在 hello 之后重新说它能不能接麦克风，打开了的话那时再告诉它
     this.micState = null;
     this.micDetail = null;
@@ -555,6 +561,8 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
+    // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
+    if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
     this.emit();
     this.onConnected?.(this);
   }
@@ -752,6 +760,15 @@ export class RemoteSession implements GamepadTarget {
         if ((ev.stream ?? 0) !== 0) return;
         this.encoder = { codec: ev.codec, name: ev.name, hardware: ev.hardware, width: ev.width, height: ev.height };
         break;
+      case "hostMute": {
+        if (this.viewOnly || this.application) return;
+        const first = this.hostMute === null;
+        this.hostMute = ev.on;
+        this.hostMuteFailed = ev.failed;
+        if (first && this.hostMuteWanted && !ev.on) this.setHostMute(true);
+        else this.hostMuteWanted = ev.on;
+        break;
+      }
       case "mic":
         if (this.viewOnly) return;
         this.micState = ev.state;
@@ -1468,6 +1485,12 @@ export class RemoteSession implements GamepadTarget {
     if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
     this.emit();
+  }
+
+  setHostMute(on: boolean) {
+    if (this.viewOnly || this.application || this.hostMute === null || this.disposed) return;
+    this.hostMuteWanted = on;
+    if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
   }
 
   /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */

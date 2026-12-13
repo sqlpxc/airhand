@@ -234,10 +234,15 @@ pub enum Command {
         sid: u32,
         streams: Vec<StreamView>,
     },
-    /// 开启 / 关闭被控端的声音
+    /// 开启 / 关闭声音传输
     Audio {
         sid: u32,
         enabled: bool,
+    },
+    /// 只静音被控端的默认输出，和本机要不要播放声音无关
+    HostMute {
+        sid: u32,
+        on: bool,
     },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
@@ -339,6 +344,7 @@ impl Command {
             | Command::Application { sid, .. }
             | Command::View { sid, .. }
             | Command::Audio { sid, .. }
+            | Command::HostMute { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
@@ -794,6 +800,7 @@ impl ControllerService {
                 (sid, ControllerMsg::View { streams })
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
+            Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::Mic { sid, enabled } => {

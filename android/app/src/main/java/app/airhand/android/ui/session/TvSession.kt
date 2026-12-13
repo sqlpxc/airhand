@@ -318,6 +318,7 @@ private fun TvMenu(
     onDisconnect: () -> Unit,
 ) {
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
@@ -348,6 +349,13 @@ private fun TvMenu(
             stringResource(if (audioOn) R.string.on else R.string.off),
             Modifier.focusRequester(first),
         ) { session.setAudio(!audioOn) }
+        hostMute?.let { mute ->
+            TvMenuItem(
+                Icons.AutoMirrored.Outlined.VolumeOff,
+                stringResource(R.string.host_mute),
+                stringResource(if (mute.failed) R.string.host_mute_failed else if (mute.on) R.string.on else R.string.off),
+            ) { session.setHostMute(!mute.on) }
+        }
         TvMenuItem(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(if (avSyncOn) R.string.on else R.string.off)) {
             session.setAvSync(!avSyncOn)
         }

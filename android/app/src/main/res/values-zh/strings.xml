@@ -211,6 +211,9 @@
     <string name="play_audio">播放对方的声音</string>
     <string name="play_audio_desc">连接后自动打开声音</string>
     <string name="av_sync">音画同步</string>
+    <string name="host_mute">被控端静音</string>
+    <string name="host_mute_desc">只静音对方的默认输出，不关闭声音传输。断开后自动恢复</string>
+    <string name="host_mute_failed">未能静音，请检查对方的默认输出设备</string>
     <string name="av_sync_desc">看视频时让画面与声音对齐，会增加操作延迟；播放声音时生效</string>
     <string name="show_stats">顶部显示状态信息</string>
     <string name="show_stats_desc">在远程画面上方显示走的路、编码格式、帧率、分辨率、码率、解码器、延迟和卡顿帧</string>

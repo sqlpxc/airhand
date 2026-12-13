@@ -367,6 +367,12 @@ While clipboard sync is on (the clipboard button in the toolbar, on by default),
 
 See [Known limitations](limitations.md) for the details.
 
+### Mute host speakers
+
+Choose **Sound → Mute host speakers** in the controller toolbar, or use the session menu on a phone or TV. Leave **Play remote sound** on to listen on your device only. Turning off playback or switching tabs won’t turn the host’s speakers back on.
+
+Off by default. Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in view-only or application sessions or on mobile hosts. It mutes the default output without changing the volume. If several controllers request mute, the original mute state is restored when the last one turns it off or disconnects. Reconnecting requests mute again; sound may play briefly in between. [Device limitations](limitations.md#general)
+
 ### Microphone
 
 Send this computer's microphone to the remote computer: programs there (meetings, voice typing, voice messages) hear you when they record from its virtual microphone. Off by default and turned on per connection (the microphone button in the toolbar → **Send this computer's microphone**); it's only sent while you're viewing that connection. The browser asks for microphone access the first time (the desktop console doesn't).

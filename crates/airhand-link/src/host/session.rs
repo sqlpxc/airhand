@@ -158,6 +158,8 @@ pub enum Request {
     ClipboardFiles(crate::files::RemoteOffer),
     /// 打开 / 关闭声音
     Audio(bool),
+    /// 让被控端的默认输出静音，不改变声音订阅。仅观看不能使用。
+    HostMute(bool),
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
@@ -890,6 +892,7 @@ mod tests {
             },
             ControllerMsg::Clipboard { text: "hi".into() },
             ControllerMsg::Privacy { on: true },
+            ControllerMsg::HostMute { on: true },
             ControllerMsg::Extend { on: true },
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Application { id: Some(7) },

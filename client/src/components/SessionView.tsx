@@ -2,6 +2,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -133,6 +134,7 @@ type Menu =
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
 export function SessionView({ s }: { s: RemoteSession }) {
+  const hostMuteId = useId();
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
@@ -500,7 +502,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               onClick={() => toggleMenu("audio")}
             >
               {s.audioEnabled ? <IconVolume size={17} /> : <IconVolumeOff size={17} />}
-              {s.audioEnabled && s.audioError !== null ? (
+              {(s.audioEnabled && s.audioError !== null) || s.hostMuteFailed ? (
                 <span className="tb-dot warn" />
               ) : (
                 s.audioEnabled && s.avSync && <span className="tb-dot" />
@@ -520,6 +522,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setAudioEnabled(e.target.checked)}
                   />
                 </label>
+                {s.hostMute !== null && (
+                  <label className="dd-item toggle" htmlFor={hostMuteId}>
+                    <span>
+                      <span id={`${hostMuteId}-label`}>{t("session.hostMute")}</span>
+                      <span id={`${hostMuteId}-hint`} className="muted small block" aria-live="polite">
+                        {t(s.hostMuteFailed ? "audio.hostMuteFailed" : "audio.hostMuteHint")}
+                      </span>
+                    </span>
+                    <input
+                      id={hostMuteId}
+                      aria-labelledby={`${hostMuteId}-label`}
+                      aria-describedby={`${hostMuteId}-hint`}
+                      type="checkbox"
+                      className="switch"
+                      checked={s.hostMute}
+                      onChange={(e) => s.setHostMute(e.target.checked)}
+                    />
+                  </label>
+                )}
                 <label className={`dd-item toggle ${s.audioEnabled ? "" : "disabled"}`}>
                   <span>
                     {t("session.avSync")}
