@@ -52,12 +52,12 @@ enum class TouchMode(val id: String) {
     }
 }
 
-/** 电视上画面怎样放进屏幕：完整显示（比例不同时有黑边）/ 铺满（保持比例，裁掉超出的部分）/ 拉伸（填满，不保持比例） */
+/** 电视上画面怎样放进屏幕：自动裁黑边 / 完整显示 / 铺满（保持比例，裁掉超出的部分）/ 拉伸 */
 enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -92,7 +92,7 @@ data class Settings(
     /** 视频编码格式：空字符串表示自动（双方都支持的压缩率最高的格式），否则是 `Codec.wire` */
     val codec: String = "",
     /** 电视上画面的缩放方式 */
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     /** 控制手机时显示返回 / 主页 / 最近任务按钮 */
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */

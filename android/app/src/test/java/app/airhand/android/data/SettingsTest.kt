@@ -38,6 +38,17 @@ class SettingsTest {
         assertEquals(viewer, Settings.parse(viewer.toJson()))
     }
 
+    @Test
+    fun tvDefaultsToAutoCropAndKeepsSavedModes() {
+        assertEquals(ScaleMode.AUTO, Settings().tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject()).tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject().put("tvScale", "unknown")).tvScale)
+        assertEquals(ScaleMode.FIT, Settings.parse(JSONObject().put("tvScale", "fit")).tvScale)
+        for (mode in ScaleMode.entries) {
+            assertEquals(mode, Settings.parse(Settings(tvScale = mode).toJson()).tvScale)
+        }
+    }
+
     /** 拖动窗口时显示本地光标：默认打开（保存的设置里没有这一项也是打开），关掉之后记得住 */
     @Test
     fun localCursorIsOnByDefaultAndRemembered() {

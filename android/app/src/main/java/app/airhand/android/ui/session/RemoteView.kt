@@ -37,6 +37,8 @@ import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.data.WheelMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -200,13 +202,18 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     // ───────────────────────────── 画面 ─────────────────────────────
 
+    private val _videoSurface = MutableStateFlow<Surface?>(null)
+    internal val videoSurface = _videoSurface.asStateFlow()
+
     override fun surfaceCreated(holder: SurfaceHolder) {
         host.onSurface(holder.surface)
+        _videoSurface.value = holder.surface
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        _videoSurface.value = null
         host.onSurface(null)
     }
 
@@ -222,21 +229,24 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         if (keep) zoomAround(cx, cy) else fit()
     }
 
-    /**
-     * 画面怎样放进视图（电视用）：完整显示 / 铺满（裁掉超出的部分）/ 拉伸。
-     * 只有完整显示时才能双指放大（手机一直是完整显示）
-     */
-    var scaleMode = ScaleMode.FIT
-        set(v) {
-            if (field == v) return
-            field = v
-            fit()
-        }
+    /** 手机一直是完整显示，在此基础上双指放大；电视由菜单和画面里的黑边决定。 */
+    private var scaleMode = ScaleMode.FIT
+    private var tvCrop = TvCrop.FULL
+
+    internal fun setTvScale(mode: ScaleMode, crop: TvCrop = TvCrop.FULL) {
+        if (scaleMode == mode && tvCrop == crop) return
+        scaleMode = mode
+        tvCrop = crop
+        fit()
+    }
 
     /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
         if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
-        if (scaleMode == ScaleMode.STRETCH) {
+        if (scaleMode == ScaleMode.AUTO) {
+            val frame = tvCrop.frame(videoW, videoH, width, height)
+            content.set(frame.left, frame.top, frame.left + frame.width, frame.top + frame.height)
+        } else if (scaleMode == ScaleMode.STRETCH) {
             content.set(0f, 0f, width.toFloat(), height.toFloat())
         } else {
             val sx = width.toFloat() / videoW
@@ -247,7 +257,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             content.set((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)
         }
         rel = 1f
-        clamp()
+        // 两边的黑边可能不等宽，自动裁剪居中的是有效画面，不是整个 Surface。
+        if (scaleMode != ScaleMode.AUTO) clamp()
         apply()
     }
 

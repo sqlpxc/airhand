@@ -691,6 +691,7 @@
     <string name="tv_info">Connection info</string>
     <string name="tv_device_delete_hint">To remove a device, use the delete button next to it, or hold OK / press Menu on it</string>
     <string name="tv_scale">Picture size</string>
+    <string name="tv_scale_auto">Auto crop</string>
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>
