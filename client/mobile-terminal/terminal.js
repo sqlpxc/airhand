@@ -86,12 +86,13 @@
     return Math.min(FONT_MAX, Math.max(FONT_MIN, px));
   }
 
+  var android = !!window.AirhandAndroid;
   var fontSize = clampFont(new URLSearchParams(location.search).get("font") || FONT_DEFAULT);
 
   var term = new Terminal({
     allowProposedApi: true,
-    cursorBlink: false,
-    // 终端一直没有键盘焦点（键盘在原生那边）：光标照样画成实心的方块，不画成空心的
+    cursorBlink: android,
+    // 没有焦点时也画实心方块，不画成空心的
     cursorInactiveStyle: "block",
     fontFamily:
       'ui-monospace, Menlo, "SF Mono", "Roboto Mono", "Droid Sans Mono", "Noto Sans Mono", "Cascadia Mono", monospace',
@@ -110,6 +111,8 @@
     term.textarea.setAttribute("inputmode", "none");
     term.textarea.readOnly = true;
     term.textarea.tabIndex = -1;
+    // xterm.js 首次获焦才初始化光标，获焦时才闪烁。只通知 xterm，不调用 focus() 抢原生输入框的焦点。
+    if (android) term.textarea.dispatchEvent(new FocusEvent("focus"));
   }
   var screen = term.element.querySelector(".xterm-screen") || term.element;
 
@@ -208,7 +211,7 @@
   term.onResize(updateShift);
 
   // 只在离开 / 回到末尾时跨一次桥。全屏程序的滚动由程序处理。
-  if (window.AirhandAndroid) {
+  if (android) {
     var scrolled = false;
     function reportScroll() {
       var b = term.buffer.active;
@@ -453,6 +456,8 @@
     /** 清掉一切（开一个新的终端之前） */
     reset: function () {
       term.reset();
+      // xterm.reset() 会保留上个程序关闭闪烁或隐藏光标的设置。只在新开终端时恢复，不干扰断线重连。
+      if (android) term.write("\x1b[?12;25h");
     },
     /** 快捷键栏 / 外接键盘的特殊键（见 keys.js） */
     key: function (name, mods) {
