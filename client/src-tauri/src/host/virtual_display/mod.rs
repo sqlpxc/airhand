@@ -23,6 +23,8 @@
 //! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
+//! * 自动开启只在每一轮普通远程桌面的第一个会话确认握手时尝试。之后加入、断线重连的会话
+//!   接着持有已经打开的防窥；本轮手动关过、打开失败，都不会擅自再开。自动开启不抢占扩展屏；
 //! * 打开它的控制端都走了：接着开着，远程控制结束了才关掉（[`release_privacy`]，见 `host::ending`）——
 //!   控制端断开了马上关（一个会话都不剩的话先锁屏），断线了等它重连一会儿（重连时在介绍里带着它，接着开着，
 //!   本机屏幕不会在重连的间隙里露出来）。控制端断线之后本机有人按键、点鼠标（或者按了之后不久控制端
@@ -61,6 +63,8 @@ mod manager;
 mod plan;
 #[cfg(windows)]
 pub(crate) mod saver;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod settings;
 #[cfg(windows)]
 mod topology;
 
@@ -71,6 +75,9 @@ use std::time::{Duration, Instant};
 use airhand_proto::handshake::ExtensionResolution;
 use airhand_proto::session::{ExtensionState, PrivacyState};
 use tokio::sync::watch;
+
+use crate::config::PrivacyPolicy;
+use crate::host::ending;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
 const HAS_PRIVACY: bool = cfg!(any(windows, target_os = "macos"));
@@ -126,6 +133,8 @@ struct Wanted {
     extensions: HashMap<u64, Extension>,
     /// 第一个使用者决定共享屏的尺寸，直到最后一个使用者离开。旧控制端没有指定尺寸。
     extension_size: Option<ExtensionResolution>,
+    /// 本机的连接策略，与当前是否正在防窥分开。
+    policy: PrivacyPolicy,
     /// 打开了防窥的会话
     holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
@@ -168,6 +177,81 @@ enum Extension {
 impl Wanted {
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn set_policy(&mut self, policy: PrivacyPolicy) {
+        self.policy = policy;
+        // 手动和自动之间切换不改变本次开关。禁止则马上撤销，包括等待重连的防窥。
+        if policy == PrivacyPolicy::Disabled {
+            self.holders.clear();
+            self.linger = None;
+            self.failed = None;
+        }
+    }
+
+    /// `requested` 是控制端握手里带的重连状态，不是用户刚刚操作了开关。
+    fn start_privacy(&mut self, id: u64, first: bool, requested: bool, now: Instant) {
+        if first {
+            self.failed = None;
+        }
+        let want = match self.policy {
+            PrivacyPolicy::Disabled => false,
+            PrivacyPolicy::Manual => requested,
+            // 这一轮的实际状态优先于重连时可能过期的开关。
+            PrivacyPolicy::Automatic => first || self.privacy(now),
+        };
+        if !want {
+            return;
+        }
+        if self.extending() {
+            self.failed = Some("a wireless display is in use; disconnect it first".into());
+            return;
+        }
+        if !self.privacy_possible(now) {
+            self.failed = Some("the selected privacy method is unavailable".into());
+            return;
+        }
+        self.set_privacy(id, true, now);
+    }
+
+    fn set_privacy(&mut self, id: u64, on: bool, now: Instant) {
+        if self.policy == PrivacyPolicy::Disabled
+            || !self.sessions.contains(&id)
+            || (on && !self.privacy_possible(now))
+        {
+            return;
+        }
+        #[cfg(windows)]
+        if on {
+            self.active_saver = self.use_saver(now);
+            if self.active_saver && self.extending() {
+                self.failed =
+                    Some("disconnect the wireless display before using the privacy screen".into());
+                return;
+            }
+        }
+        self.failed = None;
+        self.linger = None;
+        if on {
+            self.extensions.clear();
+            self.holders.insert(id);
+        } else {
+            self.holders.clear();
+        }
+        tracing::info!(session_id = id, on, "privacy mode requested");
+    }
+
+    fn leave(&mut self, id: u64, now: Instant) {
+        self.sessions.remove(&id);
+        self.extensions.remove(&id);
+        if self.holders.remove(&id) && self.holders.is_empty() {
+            // 等 host::ending 先锁屏，或者给断线的控制端重连的时间。
+            self.linger = Some(now + PRIVACY_HOLD_MAX);
+        }
+        if self.sessions.is_empty() {
+            self.idle_since = Some(now);
+        }
     }
 
     fn set_usable(&mut self, usable: bool) {
@@ -294,6 +378,7 @@ impl Wanted {
 
 static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     wants: Mutex::new(Wanted {
+        policy: crate::config::settings().privacy_policy,
         #[cfg(windows)]
         saver: crate::config::settings().privacy_saver,
         ..Default::default()
@@ -306,18 +391,11 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
     displays: watch::Sender::new(0),
 });
 
-/// 被控端的设置允许防窥模式
-fn allowed() -> bool {
-    crate::config::settings().privacy_mode
-}
-
-/// 按现在想要的、管理线程报告的，更新发给控制端的状态
-fn publish(w: &Wanted) {
-    let now = Instant::now();
-    let (state, detail) = if !w.privacy_possible(now) {
-        (PrivacyState::Unavailable, None)
-    } else if !allowed() {
+fn privacy_status(w: &Wanted, now: Instant) -> Privacy {
+    let (state, detail) = if w.policy == PrivacyPolicy::Disabled {
         (PrivacyState::NotAllowed, None)
+    } else if !w.privacy_possible(now) {
+        (PrivacyState::Unavailable, w.failed.clone())
     } else if w.privacy(now) {
         (
             if w.on {
@@ -332,7 +410,12 @@ fn publish(w: &Wanted) {
     } else {
         (PrivacyState::Off, None)
     };
-    let p = Privacy { state, detail };
+    Privacy { state, detail }
+}
+
+/// 按现在想要的、管理线程报告的，更新发给控制端的状态
+fn publish(w: &Wanted) {
+    let p = privacy_status(w, Instant::now());
     let changed = HUB.privacy.send_if_modified(|old| {
         let changed = *old != p;
         *old = p;
@@ -420,38 +503,30 @@ pub fn join(session_id: u64) -> Lease {
 }
 
 impl Lease {
-    /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
+    /// Windows 在确认握手之前不要先唤醒可能要隔离或遮住的显示器。
+    pub(super) fn defer_wake(&self, requested: bool) -> bool {
+        match HUB.wants.lock().unwrap().policy {
+            PrivacyPolicy::Disabled => false,
+            PrivacyPolicy::Manual => requested,
+            PrivacyPolicy::Automatic => true,
+        }
+    }
+
+    /// 登记确认和应用默认值在同一把锁内：同时连上的第二个桌面一定能看到第一个的决定。
+    pub(super) fn confirm_desktop(&self, presence: &ending::Slot, requested: bool) {
+        let mut w = HUB.wants.lock().unwrap();
+        let first = presence.confirmed(self.session_id, true);
+        if HAS_PRIVACY {
+            w.start_privacy(self.session_id, first, requested, Instant::now());
+            publish(&w);
+            w.poke();
+        }
+    }
+
+    /// 控制端手动打开 / 关闭防窥模式。
     pub fn set_privacy(&self, on: bool) {
         let mut w = HUB.wants.lock().unwrap();
-        let now = Instant::now();
-        if !w.privacy_possible(now) || !allowed() || !w.sessions.contains(&self.session_id) {
-            return;
-        }
-        #[cfg(windows)]
-        if on {
-            w.active_saver = w.use_saver(now);
-            if w.active_saver && w.extending() {
-                // 结束扩展本身就会改变显示拓扑，不能悄悄撤掉正在使用的屏。
-                failed(
-                    &mut w,
-                    "disconnect the wireless display before using the privacy screen".into(),
-                );
-                return;
-            }
-        }
-        w.failed = None;
-        w.linger = None;
-        if on {
-            w.extensions.clear();
-            w.holders.insert(self.session_id);
-        } else {
-            w.holders.clear();
-        }
-        tracing::info!(
-            session_id = self.session_id,
-            on,
-            "the controller switched privacy mode"
-        );
+        w.set_privacy(self.session_id, on, Instant::now());
         publish(&w);
         w.poke();
     }
@@ -497,17 +572,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
-        w.sessions.remove(&self.session_id);
-        w.extensions.remove(&self.session_id);
-        if w.holders.remove(&self.session_id) && w.holders.is_empty() {
-            // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
-            w.linger = Some(now + PRIVACY_HOLD_MAX);
-        }
-        if w.sessions.is_empty() {
-            w.idle_since = Some(now);
-        }
+        w.leave(self.session_id, Instant::now());
         publish(&w);
         w.poke();
     }
@@ -651,6 +717,106 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只模拟管理线程的状态，测试不能真的关屏、挡住键盘鼠标。
+    #[cfg(any(windows, target_os = "macos"))]
+    fn desktop(policy: PrivacyPolicy) -> Wanted {
+        Wanted {
+            running: true,
+            usable: true,
+            #[cfg(target_os = "macos")]
+            curtain: true,
+            sessions: HashSet::from([1, 2, 3, 4]),
+            policy,
+            ..Default::default()
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn automatic_privacy_is_shared_and_respects_a_manual_stop() {
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Automatic);
+        w.start_privacy(1, true, false, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.on = true;
+        w.start_privacy(2, false, false, now);
+        w.leave(1, now);
+        assert_eq!(w.holders, HashSet::from([2]));
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.leave(2, now);
+        assert!(w.linger.is_some());
+        // 断线回来，哪怕控制端没来得及收到 on，也不能露出本机画面。
+        w.start_privacy(3, false, false, now);
+        assert!(w.linger.is_none());
+        assert_eq!(w.holders, HashSet::from([3]));
+        w.set_privacy(3, false, now);
+        w.on = false;
+        w.leave(3, now);
+        w.start_privacy(4, false, true, now); // 过期的重连状态
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Off);
+        w.leave(4, now);
+        w.sessions.insert(5);
+        w.start_privacy(5, true, false, now);
+        assert_eq!(w.holders, HashSet::from([5]));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn privacy_policy_changes_do_not_start_privacy_or_bypass_a_denial() {
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Manual);
+        w.start_privacy(1, true, false, now);
+        w.set_policy(PrivacyPolicy::Automatic);
+        w.start_privacy(2, false, false, now);
+        assert!(!w.privacy(now));
+        w.set_privacy(1, true, now);
+        w.set_policy(PrivacyPolicy::Manual);
+        assert!(w.privacy(now));
+        w.leave(1, now);
+        w.start_privacy(3, false, true, now); // 手动模式仍按握手重连
+        assert_eq!(w.holders, HashSet::from([3]));
+        w.set_policy(PrivacyPolicy::Disabled);
+        assert!(!w.privacy(now));
+        w.start_privacy(4, true, true, now);
+        w.set_privacy(4, true, now);
+        assert!(!w.privacy(now));
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::NotAllowed);
+        w.set_policy(PrivacyPolicy::Manual);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Off);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn automatic_privacy_never_takes_an_extension_or_retries_behind_the_user() {
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Automatic);
+        w.set_extension(1, true, None, now);
+        w.start_privacy(2, true, false, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Failed);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        w.leave(1, now);
+        w.start_privacy(3, false, false, now);
+        assert!(!w.privacy(now));
+        w.set_privacy(3, true, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+    }
+
+    #[test]
+    fn unavailable_privacy_only_warns_after_an_attempt() {
+        let now = Instant::now();
+        let mut w = Wanted {
+            sessions: HashSet::from([1]),
+            policy: PrivacyPolicy::Automatic,
+            ..Default::default()
+        };
+        assert!(privacy_status(&w, now).detail.is_none());
+        w.start_privacy(1, true, false, now);
+        let status = privacy_status(&w, now);
+        assert_eq!(status.state, PrivacyState::Unavailable);
+        assert!(status.detail.is_some());
+        assert!(!w.privacy(now));
+    }
 
     #[cfg(windows)]
     #[test]

@@ -1074,8 +1074,33 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   h.event({ type: "privacy", state: "failed", detail: "the virtual display didn't show up" });
   assert.equal(s.privacyWanted, false);
   assert.equal(s.privacyDetail, "the virtual display didn't show up");
+  assert.equal(s.privacyWarning, true);
   await s.start();
   assert.equal(opts.privacy, false);
+  assert.equal(s.privacyWarning, false);
+});
+
+test("防窥策略由对方执行：自动开启只同步状态，失败提示不覆盖其他提示", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.session;
+  await s.start();
+  h.event({ type: "privacy", state: "starting", detail: null });
+  h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWanted, true);
+  assert.equal(h.calls.some((c) => c[0] === "privacy"), false);
+  h.event({ type: "privacy", state: "unavailable", detail: null });
+  assert.equal(s.privacyWarning, false);
+  s.notice = { kind: "noDisplays" };
+  h.event({ type: "privacy", state: "unavailable", detail: "missing driver" });
+  assert.equal(s.privacyWarning, true);
+  s.dismissNotice();
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.notice.kind, "noDisplays");
+  h.event({ type: "privacy", state: "failed", detail: "wireless display in use" });
+  assert.equal(s.privacyWarning, true);
+  h.event({ type: "privacy", state: "notAllowed", detail: null });
+  assert.equal(s.privacyWarning, false);
+  assert.equal(s.privacyWanted, false);
 });
 
 test("stale completion cannot finish a newer attempt", () => {

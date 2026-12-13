@@ -205,9 +205,9 @@ impl HostService {
             virtual_display::available().then(virtual_display::gpu::preference);
         #[cfg(not(windows))]
         let virtual_display_gpu = None;
-        #[cfg(windows)]
-        let privacy_settings = virtual_display::saver::settings();
-        #[cfg(not(windows))]
+        #[cfg(any(windows, target_os = "macos"))]
+        let privacy_settings = Some(virtual_display::settings::current());
+        #[cfg(not(any(windows, target_os = "macos")))]
         let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end

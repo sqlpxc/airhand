@@ -188,6 +188,9 @@ export interface HostController {
   viewOnly: boolean;
 }
 
+export type PrivacyPolicy = "disabled" | "manual" | "automatic";
+export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { image: string | null };
+
 /**
  * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
  * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
@@ -212,8 +215,8 @@ export interface HostState {
   remoteTerminal: boolean | null;
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
-  /** Windows：下次打开防窥时用哪种方式，有没有自定义图片。图片只保存在本机。 */
-  privacySettings: { saver: boolean; image: boolean; revision: number; failed: boolean } | null;
+  /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
+  privacySettings: { policy: PrivacyPolicy | null; saver: boolean | null; image: boolean; revision: number; failed: boolean } | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -237,7 +240,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
-  | { cmd: "setPrivacySettings"; change: { saver: boolean } | { image: string | null } }
+  | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }

@@ -24,6 +24,8 @@ After a network drop the host reconnects automatically with exponential backoff 
 
 **Pairing**: the relay server assigns control codes, so it knows all of them; the control code alone therefore doesn't get anyone in (otherwise the server could connect by itself). The first time a controller connects to this computer it has to enter the 6-digit **pairing code** from this computer's Home page; the pairing code never goes through the server. After that this computer remembers the controller and the control code is enough. After 5 wrong pairing codes in a row pairing is paused (Home and the tray menu say so) until you pick a new pairing code. There's no way to turn pairing off. See [Security → End-to-end encryption](security.md#end-to-end-encryption).
 
+**[Privacy mode](#privacy-mode)** (Windows and macOS): in Settings → This device, choose manual activation (default), automatic activation when remote desktop starts, or disallow it. Set this once on the host for connections from phones, computers and the web.
+
 **Lock the screen when remote control ends** (off by default): turn this on in Settings → This device to lock this computer as soon as the last controller disconnects. If the connection drops, Airhand waits 30 seconds for the controller to reconnect before locking. Disconnecting all controllers or quitting Airhand while a controller is connected locks it too. In [privacy mode](#privacy-mode), the screen locks before the monitors come back. Changes take effect right away (saved as `lock_on_end` in `config.toml`, see [Configuration file](#configuration-file)).
 
 > **Linux Wayland**: run Airhand in a logged-in desktop session. After each controller authenticates, use the system dialog on the host to select the monitors to share and allow keyboard and mouse access if offered. Cancelling or stopping sharing from the desktop disconnects that controller. Reconnecting requires fresh approval. Desktops with only a ScreenCast portal are view-only. If no dialog appears or sharing fails, check the [runtime dependencies](building.md#requirements). Remote terminals do not request screen sharing.
@@ -133,7 +135,8 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[server_trust]` | Written by Airhand: the relay's certificate fingerprint remembered on the first connection (when no fingerprint is set). Delete it if the relay really gets a new certificate, or enter the new certificate's fingerprint in Settings → Server |
 | `autostart` | Windows: start with Windows, or when you sign in when installed just for you (also in Settings → This device). macOS: a record of Open at login; System Settings is what counts, so editing only this line has no effect. Without it, Open at login hasn't been turned on by default yet (see above) |
 | `language` | UI language, `"zh"` or `"en"`: written when you pick one in Settings (see [Language](#language)). Without it, the system language. On Windows installed for all users it applies to every account on the computer (the file is shared) |
-| `privacy_mode` | Windows, macOS: whether controllers may turn on [privacy mode](#privacy-mode), `true` by default. It isn't in the file by default: add `privacy_mode = false` to keep others from turning it on |
+| `privacy_mode` | Windows, macOS: allow [privacy mode](#privacy-mode), `true` by default. `false` blocks both manual and automatic activation, overriding `privacy_on_start` |
+| `privacy_on_start` | Windows, macOS: try to enable privacy mode when remote desktop control begins, `false` by default. Set together with `privacy_mode` in Settings → This device → Privacy mode |
 | `privacy_saver` | Windows: `false` (default) for physical display isolation, `true` for the privacy screen. Changing this in Settings → This device doesn't change the `privacy_mode` permission |
 | `virtual_display_gpu` | Windows: the GPU that renders the [virtual display](#virtual-display), selected in Settings → This device. Omit or leave blank for automatic selection. When editing by hand, put the full DXGI name (case-insensitive) before the first table (such as `[code]`), e.g. `virtual_display_gpu = "NVIDIA GeForce RTX 4080"`. Set it to `"default"` to let the driver choose. If the name doesn't match, Airhand logs a warning and lets the driver choose |
 | `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"`, written when you switch it in Settings → General. Without it, the system's |
@@ -153,7 +156,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[[device]]` | **My devices** on the Home page: computers you've connected to (control code, their name, the name you gave them, last quality settings, last connected, their public key `host_key`). Saved automatically on connect, up to 50. To add one by hand, write the 6 digits as `code` |
 
 - Restart Airhand after editing settings by hand (Quit, then open it again); settings changed in the main window's Settings take effect right away. Airhand keeps your edits and comments when it saves the code or devices
-- **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. This computer's control code, the server address and fingerprint, the autostart setting (on macOS, the record of Open at login), the UI language, the end-to-end identities, the paired controllers and My devices carry over from before the deletion, so nothing is lost; other settings go back to their defaults
+- **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. If the running app has a copy of the previous configuration, it restores settings including this computer's control code, the server address and fingerprint, autostart (on macOS, the record of Open at login), the UI language, privacy policy and method, end-to-end identities, paired controllers and My devices
 - A control code is enough to control its computer, so treat it like a key. On macOS / Linux only your account can read and write the file (mode 600, directory 700). On Windows the file is in the install directory, readable by every account on the computer when installed for all users: this computer's secret is encrypted with DPAPI for the SYSTEM account (your account when installed just for you), and the codes in My devices with the Windows account that saved them, so other accounts and other computers can't read them (each account on the same computer only sees its own devices)
 - Windows removes it when uninstalling; on macOS / Linux it stays after the program is removed (as is customary there), so remove it too, see [Uninstalling](#uninstalling)
 
@@ -385,7 +388,15 @@ Send this computer's microphone to the remote computer: programs there (meetings
 
 ### Privacy mode
 
-On the controller, choose the toolbar shield → **Privacy mode**, or on a phone, the round button on the edge of the picture → **Privacy mode**. Wait until the switch reports that it's on. This hides the desktop locally and blocks the host keyboard and mouse while you keep controlling the computer. Linux and mobile hosts don't offer this switch.
+Privacy mode hides the desktop locally and blocks the host keyboard and mouse while you keep controlling the computer. Linux and mobile hosts don't offer this switch.
+
+On the **Windows or Mac host**, go to **Settings → This device → Privacy mode**:
+
+- **Turn on manually** (default): on the controller, choose the toolbar shield → **Privacy mode**, or on a phone, the round button on the edge of the picture → **Privacy mode**.
+- **Turn on when remote desktop starts**: the host tries once when the first remote desktop controller confirms the connection. If you turn it off, joining from another device or reconnecting within the 30-second grace period won't turn it back on. Disconnect all remote desktop sessions normally and the next connection will try again.
+- **Disallow**: turns privacy mode off immediately and prevents controllers from turning it on. Switching between manual and automatic leaves the current state unchanged.
+
+View only, wireless display, remote app and remote terminal sessions don't trigger automatic activation. It won't disconnect an existing wireless display. **Automatic activation can fail**: a missing driver, missing permission or the desktop state may leave the screen visible without preventing the connection. Wait until the controller reports that privacy mode is on before doing anything sensitive.
 
 On the **Windows host**, choose **Settings → This device → Privacy method**. Changes apply the next time you turn privacy mode on, without restarting Airhand:
 
@@ -401,7 +412,6 @@ On the **Windows host**, choose **Settings → This device → Privacy method**.
 - **Turns off by itself** when the remote control ends (right away when you disconnect; after 30 seconds if your connection dropped and didn't come back). By default the remote monitors come back without Airhand locking the screen. If **Lock the screen when remote control ends** is on at the remote computer, Airhand locks the screen first (see [Host](#host-default)). When a connection drops and comes back, the console asks for privacy mode as part of reconnecting, so the remote screen doesn't show in between
 - If the controller goes away without disconnecting (Airhand swiped away on the phone, for example), the remote computer notices the connection is gone after about 10 seconds. Then a key press or a click at the remote computer ends it right away instead of after 30 seconds; a press before it noticed counts too
 - Someone at the remote computer can end it by disconnecting that computer from the network and pressing a key once the session has dropped, or by restarting it (on Windows Airhand restores the monitors when it starts; on a Mac they come back as soon as Airhand quits)
-- To keep others from turning it on for a computer, add `privacy_mode = false` to its `config.toml` (see [Configuration file](#configuration-file))
 
 ### Gamepads
 

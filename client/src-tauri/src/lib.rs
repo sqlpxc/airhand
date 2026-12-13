@@ -468,9 +468,9 @@ enum Action {
     SetVirtualDisplayGpu {
         gpu: String,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     SetPrivacySettings {
-        change: host::virtual_display::saver::Change,
+        change: host::virtual_display::settings::Change,
     },
     /// macOS：不自动睡眠
     SetPreventSleep {
@@ -554,15 +554,16 @@ fn do_action(app: &AppHandle, action: Action) {
             }
             None => {}
         },
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Action::SetPrivacySettings { change } => match &state.services.lock().unwrap().host {
+            #[cfg(windows)]
             Some(Hosting::Service(link)) => {
                 link.send(winsvc::ipc::ToAgent::SetPrivacySettings { change });
             }
             Some(Hosting::InProcess(_)) => {
                 let hub = state.hub.clone();
                 tauri::async_runtime::spawn_blocking(move || {
-                    host::virtual_display::saver::set(&hub, change)
+                    host::virtual_display::settings::set(&hub, change)
                 });
             }
             None => {}

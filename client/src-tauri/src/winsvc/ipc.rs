@@ -112,7 +112,7 @@ pub enum ToAgent {
         gpu: String,
     },
     SetPrivacySettings {
-        change: crate::host::virtual_display::saver::Change,
+        change: crate::host::virtual_display::settings::Change,
     },
     /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
@@ -335,7 +335,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
         ToAgent::SetPrivacySettings { change } => {
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
-                crate::host::virtual_display::saver::set(&hub, change)
+                crate::host::virtual_display::settings::set(&hub, change)
             })
             .await;
         }
@@ -631,14 +631,20 @@ mod tests {
         assert!(crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(false);
 
-        // 托盘和服务只交换方式、有没有图片和保存结果，状态中没有图片内容。
-        let privacy = status::PrivacySettings::default();
+        // 托盘和服务只交换策略、方式、有没有图片和保存结果，状态中没有图片内容。
+        use crate::config::PrivacyPolicy;
+        use crate::host::virtual_display::settings::Change;
+        let privacy = status::PrivacySettings {
+            policy: Some(PrivacyPolicy::Manual),
+            saver: Some(false),
+            ..Default::default()
+        };
         hub.send_modify(|s| s.host.privacy_settings = Some(privacy));
         assert_eq!(next().await.host.privacy_settings, Some(privacy));
         send_line(
             &mut w,
             &ToAgent::SetPrivacySettings {
-                change: crate::host::virtual_display::saver::Change::Image(Some("invalid".into())),
+                change: Change::Image(Some("invalid".into())),
             },
         )
         .await
@@ -646,6 +652,20 @@ mod tests {
         let saved = next().await.host.privacy_settings.unwrap();
         assert!(saved.failed && !saved.image);
         assert_eq!(saved.revision, 1);
+        for policy in [PrivacyPolicy::Automatic, PrivacyPolicy::Manual] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: Change::Policy(policy),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.policy, Some(policy));
+            assert_eq!(saved.saver, privacy.saver);
+        }
 
         // 模拟装好了虚拟显示器。管道里发来的任意字符串不能写进配置；切回自动也要通知托盘。
         hub.send_modify(|s| s.host.virtual_display_gpu = Some(String::new()));

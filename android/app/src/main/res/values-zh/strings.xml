@@ -438,10 +438,10 @@
     <string name="privacy_starting">等待防窥生效。锁屏或 UAC 界面上隐私屏保不生效</string>
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">防窥已打开，对方键盘鼠标已停用。断开后自动恢复，断线时等待重连 30 秒</string>
-    <string name="privacy_failed">防窥模式没能打开（%1$s），对方的屏幕已经恢复。可以再试一次</string>
+    <string name="privacy_failed">防窥模式未开启，对方的屏幕可能仍然可见（%1$s）</string>
     <string name="privacy_unavailable">对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保</string>
-    <string name="privacy_unavailable_mac">对方 Mac 用不了：要先在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand（挡住它的键盘鼠标要用到）</string>
-    <string name="privacy_not_allowed">对方电脑的设置不允许防窥模式（config.toml 里的 privacy_mode）</string>
+    <string name="privacy_unavailable_mac">对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand</string>
+    <string name="privacy_not_allowed">对方电脑已禁止使用防窥模式</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->

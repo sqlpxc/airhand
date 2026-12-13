@@ -136,6 +136,28 @@ impl HwEncoderPref {
     }
 }
 
+/// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPolicy {
+    Disabled,
+    #[default]
+    Manual,
+    Automatic,
+}
+
+impl PrivacyPolicy {
+    fn from_doc(doc: &DocumentMut) -> Self {
+        if doc.get("privacy_mode").and_then(Item::as_bool) == Some(false) {
+            Self::Disabled
+        } else if doc.get("privacy_on_start").and_then(Item::as_bool) == Some(true) {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -149,9 +171,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
-    /// 允许控制端打开防窥模式（`privacy_mode`，见 `host::virtual_display`）。
-    /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
-    pub privacy_mode: bool,
+    /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
+    pub privacy_policy: PrivacyPolicy,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
     #[cfg(windows)]
     pub privacy_saver: bool,
@@ -197,7 +218,7 @@ impl Default for Settings {
             autostart: true,
             language: None,
             theme: crate::theme::Theme::System,
-            privacy_mode: true,
+            privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
             privacy_saver: false,
             #[cfg(windows)]
@@ -320,9 +341,7 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
-    if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
-        s.privacy_mode = v;
-    }
+    s.privacy_policy = PrivacyPolicy::from_doc(&doc);
     #[cfg(windows)]
     if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
         s.privacy_saver = v;
@@ -807,8 +826,8 @@ fn last() -> MutexGuard<'static, Option<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、
+/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：
+/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、防窥策略、结束远程后锁屏、不自动睡眠、
 /// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
@@ -852,6 +871,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
+    }
+    if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
+        put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
     }
     #[cfg(windows)]
     if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
@@ -1187,6 +1209,32 @@ fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
             )
         });
     }
+}
+
+/// 同一次写入更新权限和自动开启，改防窥方式不经过这里。
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    edit(|doc| {
+        put_privacy_policy(doc, policy);
+        Ok(())
+    })
+}
+
+fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
+    let allowed = policy != PrivacyPolicy::Disabled;
+    let automatic = policy == PrivacyPolicy::Automatic;
+    put_setting(doc, "privacy_mode", toml_edit::value(allowed), || {
+        tr!(
+            "# 允许防窥模式（设置 → 本机）。false 同时禁止手动和自动开启\n",
+            "# Allow privacy mode (Settings → This device). false blocks both manual and automatic activation\n"
+        )
+    });
+    put_setting(doc, "privacy_on_start", toml_edit::value(automatic), || {
+        tr!(
+            "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
+            "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
 }
 
 #[cfg(windows)]
@@ -1986,6 +2034,33 @@ mod tests {
         assert_eq!(doc.to_string(), template());
     }
 
+    #[test]
+    fn privacy_policy_preserves_the_old_permission_and_defaults_to_manual() {
+        use PrivacyPolicy::*;
+        let policy = |s: &str| parse(s).unwrap().privacy_policy;
+        assert_eq!(policy(&template()), Manual);
+        assert_eq!(policy("privacy_mode = true"), Manual);
+        assert_eq!(policy("privacy_mode = false"), Disabled);
+        assert_eq!(policy("privacy_on_start = true"), Automatic);
+        assert_eq!(policy("privacy_on_start = 'true'"), Manual);
+        let conflict = "privacy_mode = false\nprivacy_on_start = true\n[code]\n";
+        assert_eq!(policy(conflict), Disabled);
+        assert_eq!(
+            policy(&regenerate(Some(conflict)).unwrap().to_string()),
+            Disabled
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        for p in [Automatic, Disabled, Manual] {
+            put_privacy_policy(&mut doc, p);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_mode = ").count(), 1);
+            assert_eq!(text.matches("privacy_on_start = ").count(), 1);
+            assert_eq!(policy(&text), p);
+            assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn privacy_method_does_not_grant_permission() {
@@ -1994,13 +2069,14 @@ mod tests {
         put_privacy_saver(&mut doc, true);
         let text = doc.to_string();
         let settings = parse(&text).unwrap();
-        assert!(!settings.privacy_mode);
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
         assert!(settings.privacy_saver);
         let again = regenerate(Some(&text)).unwrap();
         assert!(parse(&again.to_string()).unwrap().privacy_saver);
         put_privacy_saver(&mut doc, false);
         let settings = parse(&doc.to_string()).unwrap();
-        assert!(!settings.privacy_mode && !settings.privacy_saver);
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(!settings.privacy_saver);
     }
 
     /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；

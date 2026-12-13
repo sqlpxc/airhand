@@ -7,7 +7,7 @@
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type PrivacyChange, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -466,6 +466,7 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
   const [reading, setReading] = useState(false);
   const [message, setMessage] = useState<MsgKey | null>(null);
   const busy = reading || pending !== null;
+  const showMethod = value.saver != null && value.policy !== "disabled";
   useEffect(() => {
     if (pending === null) return;
     if (value.revision !== pending) {
@@ -479,7 +480,7 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
     }, 15000);
     return () => clearTimeout(timer);
   }, [pending, value.revision, value.failed]);
-  const save = (change: { saver: boolean } | { image: string | null }) => {
+  const save = (change: PrivacyChange) => {
     setMessage(null);
     setPending(value.revision);
     void api.host!.run({ cmd: "setPrivacySettings", change }).catch(() => {
@@ -500,24 +501,45 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
   };
   return (
     <div className="row stack" aria-busy={busy}>
-      <div className="row-text">
-        <div className="row-title" id={id}>{t("privacySettings.title")}</div>
-        <div className="row-desc" id={`${id}-hint`}>
-          {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
-        </div>
-      </div>
-      <div className="row-control privacy-choices" role="radiogroup" aria-labelledby={id} aria-describedby={`${id}-hint`}>
-        {[false, true].map((saver) => (
-          <label key={String(saver)} htmlFor={`${id}-${saver}`}>
-            <input
-              id={`${id}-${saver}`} type="radio" name="privacy_saver" checked={value.saver === saver}
-              aria-disabled={busy} onChange={() => { if (!busy) save({ saver }); }}
-            />
-            {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
-          </label>
-        ))}
-      </div>
-      {value.saver && (
+      {value.policy != null && (
+        <fieldset className="privacy-options" aria-describedby={`${id}-policy-hint`}>
+          <legend className="row-title">{t("privacy.toggle")}</legend>
+          <div className="row-desc" id={`${id}-policy-hint`}>{t("privacySettings.policyHint")}</div>
+          <div className="row-control privacy-choices">
+            {(["disabled", "manual", "automatic"] as const).map((policy) => (
+              <label key={policy} htmlFor={`${id}-${policy}`}>
+                <input
+                  id={`${id}-${policy}`} type="radio" name="privacy_policy" value={policy}
+                  checked={value.policy === policy} aria-disabled={busy}
+                  onChange={() => { if (!busy) save({ policy }); }}
+                />
+                {t(`privacySettings.${policy}`)}
+              </label>
+            ))}
+          </div>
+          {value.policy === "automatic" && <div className="row-desc">{t("privacySettings.automaticHint")}</div>}
+        </fieldset>
+      )}
+      {showMethod && (
+        <fieldset className="privacy-options" aria-describedby={`${id}-hint`}>
+          <legend className="row-title">{t("privacySettings.title")}</legend>
+          <div className="row-desc" id={`${id}-hint`}>
+            {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
+          </div>
+          <div className="row-control privacy-choices">
+            {[false, true].map((saver) => (
+              <label key={String(saver)} htmlFor={`${id}-${saver}`}>
+                <input
+                  id={`${id}-${saver}`} type="radio" name="privacy_saver" checked={value.saver === saver}
+                  aria-disabled={busy} onChange={() => { if (!busy) save({ saver }); }}
+                />
+                {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+      {showMethod && value.saver && (
         <div className="row-control privacy-choices">
           <span className="row-desc">{t(value.image ? "privacySettings.custom" : "privacySettings.black")}</span>
           <input
@@ -539,7 +561,7 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
         </div>
       )}
       <div className="row-desc" role="status">
-        {busy ? t("privacySettings.saving") : message ? t(message) : t("privacySettings.next")}
+        {busy ? t("privacySettings.saving") : message ? t(message) : showMethod && t("privacySettings.next")}
       </div>
     </div>
   );

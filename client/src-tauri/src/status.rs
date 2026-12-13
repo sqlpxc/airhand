@@ -61,14 +61,18 @@ pub struct HostStatus {
     /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
     #[serde(default)]
     pub virtual_display_gpu: Option<String>,
-    /// Windows：被控端选择的防窥方式。旧版、不支持屏保或禁止防窥时没有这一项。
+    /// Windows、macOS：被控端的防窥策略，Windows 还可选择防窥方式。
     #[serde(default)]
     pub privacy_settings: Option<PrivacySettings>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrivacySettings {
-    pub saver: bool,
+    /// 旧版 Windows 服务只支持更换防窥方式。
+    #[serde(default)]
+    pub policy: Option<crate::config::PrivacyPolicy>,
+    /// `None`：这个系统不能选择隐私屏保。
+    pub saver: Option<bool>,
     pub image: bool,
     /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
     pub revision: u32,

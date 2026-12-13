@@ -503,12 +503,17 @@ final class RemoteSession {
             let detail = e.str("detail")
             main {
                 let was = self.privacyState
+                let previousDetail = self.privacyDetail
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 self.privacyWanted = state.active
                 self.privacyState = state
                 self.privacyDetail = detail
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
+                // 自动开启或重连时尝试过才带原因，单纯缺权限或驱动不打扰。
+                if state == .unavailable, detail != nil, was != state || previousDetail != detail {
+                    self.app?.show(L.t(self.os == .mac ? "privacy_unavailable_mac" : "privacy_unavailable"))
+                }
             }
         case "gamepad":
             guard !requestedViewOnly else { return }

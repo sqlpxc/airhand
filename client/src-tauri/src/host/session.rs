@@ -27,7 +27,7 @@ use airhand_proto::MAX_STREAMS;
 use airhand_proto::handshake::{ExtensionResolution, SessionMode};
 use airhand_proto::session::{
     ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
-    QualitySettings, StreamView, stricter_short,
+    PrivacyState, QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -329,8 +329,10 @@ struct Desktop {
     privacy_sent: Option<Privacy>,
     extension_sent: Option<ExtensionState>,
     extended_view: ExtendedView,
-    /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
+    /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
+    /// Windows：确认握手后才能确定本轮是否已手动关闭防窥。
+    wake_deferred: bool,
     /// 会话期间不熄屏、不睡眠
     _awake: Option<Awake>,
     /// macOS：远程控制期间暂停 AWDL（见 `crate::awdl`），控制端确认了握手才拿
@@ -463,6 +465,7 @@ impl Desktop {
             extension_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: false,
+            wake_deferred: false,
             _awake: None,
             #[cfg(target_os = "macos")]
             _wifi: None,
@@ -702,7 +705,8 @@ impl Desktop {
         let input_missing =
             !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
         self.displays = session.displays();
-        self.presence.confirmed(self.session_id);
+        self.presence
+            .confirmed(self.session_id, !self.view_only && self.extension.is_none());
         if !self.view_only && session.devices != 0 {
             self.enable_input(InjectorThread::wayland(session.clone()));
             self.gamepads.confirmed();
@@ -779,9 +783,12 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的先不叫：隔离会撤屏，屏保盖好后自己叫；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy && self.extension.is_none();
-        let dark = self.privacy_at_start && cfg!(windows);
-        if !dark {
+        self.privacy_at_start = start.privacy;
+        self.wake_deferred = cfg!(windows)
+            && !self.view_only
+            && self.extension.is_none()
+            && self.screens.defer_wake(start.privacy);
+        if !self.wake_deferred {
             power::wake_display();
         }
         let (mut displays, codecs, encoder_notice) = tokio::task::spawn_blocking(|| {
@@ -875,7 +882,6 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         if self.extension.is_none() {
-            self.send_privacy()?;
             self.send_extension(self.screens.extension(false))?;
         }
         let status = tokio::task::spawn_blocking(gamepad::probe)
@@ -886,7 +892,7 @@ impl Platform for Desktop {
     }
 
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
-    /// 打开它在握手里要的防窥模式（断线重连时接着开着，见 [`virtual_display`]）
+    /// 应用本机的防窥策略和控制端的重连状态（见 [`virtual_display`]）
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
@@ -897,7 +903,23 @@ impl Platform for Desktop {
             portal.confirmed(self.view_only);
             return;
         }
-        self.presence.confirmed(self.session_id);
+        if self.view_only || self.extension.is_some() {
+            self.presence.confirmed(self.session_id, false);
+        } else {
+            self.screens
+                .confirm_desktop(&self.presence, self.privacy_at_start);
+            // 本轮手动关过防窥，或者握手期间改为禁止：像普通连接一样唤醒。
+            // 尝试防窥但失败时不主动点亮本机屏幕。
+            if self.wake_deferred
+                && self.screens.privacy().is_some_and(|p| {
+                    matches!(p.state, PrivacyState::Off | PrivacyState::NotAllowed)
+                })
+            {
+                power::wake_display();
+            }
+            // 这时才发初始状态，不先发一个 off 把控制端的重连开关清掉。
+            self.privacy_changes.mark_changed();
+        }
         #[cfg(windows)]
         if let Some(injector) = &mut self.injector {
             injector.prepare();
@@ -908,8 +930,6 @@ impl Platform for Desktop {
         }
         if let Some(size) = self.extension {
             self.screens.set_extension(true, Some(size));
-        } else if self.privacy_at_start {
-            self.screens.set_privacy(true);
         }
         #[cfg(target_os = "macos")]
         {
@@ -1025,7 +1045,8 @@ impl Platform for Desktop {
             Request::Privacy(on) => {
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
-                self.presence.confirmed(self.session_id);
+                self.presence.confirmed(self.session_id, true);
+                self.privacy_at_start = false; // 手动操作比握手里的状态新
                 self.screens.set_privacy(on);
             }
             Request::Extend(on) => {
@@ -1071,7 +1092,7 @@ impl Platform for Desktop {
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed(), if !self.view_only && self.extension.is_none() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if self.identity.is_none() && !self.view_only && self.extension.is_none() => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,

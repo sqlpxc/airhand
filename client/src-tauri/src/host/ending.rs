@@ -26,7 +26,7 @@
 //! 没人登录、已经锁着时什么也不做）；macOS 是"锁定屏幕"（`SACLockScreenImmediate`，等会话信息里说锁上了；
 //! 已经锁着时什么也不做）；Linux 是 `loginctl lock-session`，不行再试 `xdg-screensaver lock`。
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -44,10 +44,12 @@ const PRESENT: Duration = Duration::from_secs(30);
 /// 远程控制在不在、断线的在不在等（见模块说明）。纯逻辑，执行在 [`run`]
 #[derive(Debug, Default)]
 struct State {
-    /// 确认了握手、还没结束的会话
-    live: HashSet<u64>,
+    /// 确认了握手、还没结束的会话。值为 true 的是普通远程桌面，只有它们触发自动防窥。
+    live: HashMap<u64, bool>,
     /// 有断线的会话在等重连
     waiting: bool,
+    /// 等重连的包括普通远程桌面：重连延续这一轮，不重新应用防窥默认值。
+    waiting_desktop: bool,
     /// 每次开始等、不再等都加一：过时的等待到期时什么也不做
     epoch: u64,
     /// 被控端要停下来了（[`shutdown`] 之后什么也不做）
@@ -69,8 +71,11 @@ enum Action {
 }
 
 impl State {
-    fn join(&mut self, session_id: u64) {
-        self.live.insert(session_id);
+    /// 返回是否开始了新一轮桌面控制。仅观看、扩展屏、远程应用不占用这次机会。
+    fn join(&mut self, session_id: u64, desktop: bool) -> bool {
+        let first = desktop && !self.waiting_desktop && !self.live.values().any(|&d| d);
+        self.live.insert(session_id, desktop);
+        first && !self.stopping
     }
 
     /// 会话结束了：`clean` 是正常结束（见模块说明）
@@ -79,7 +84,10 @@ impl State {
     }
 
     fn leave_at(&mut self, session_id: u64, clean: bool, now: Instant) -> Action {
-        if !self.live.remove(&session_id) || self.stopping {
+        let Some(desktop) = self.live.remove(&session_id) else {
+            return Action::Nothing;
+        };
+        if self.stopping {
             return Action::Nothing;
         }
         if !clean {
@@ -92,6 +100,7 @@ impl State {
             }
             self.epoch += 1;
             self.waiting = true;
+            self.waiting_desktop |= desktop;
             return Action::Wait(self.epoch);
         }
         if !self.live.is_empty() {
@@ -103,10 +112,7 @@ impl State {
             };
         }
         // 最后一个正常结束了：不用再等断线的了
-        self.epoch += 1;
-        self.waiting = false;
-        self.local = None;
-        Action::End
+        self.stop_waiting()
     }
 
     /// 第 `epoch` 轮等待到期了
@@ -114,13 +120,7 @@ impl State {
         if epoch != self.epoch || !self.waiting || self.stopping {
             return Action::Nothing;
         }
-        self.waiting = false;
-        if self.live.is_empty() {
-            self.local = None;
-            Action::End
-        } else {
-            Action::Release
-        }
+        self.stop_waiting()
     }
 
     /// 防窥挡住了本机的人按键、点鼠标（见 [`local_input`]）
@@ -141,10 +141,11 @@ impl State {
             .is_some_and(|t| now.saturating_duration_since(t) < PRESENT)
     }
 
-    /// 不再等断线的控制端重连：一个会话都不剩了就结束，不然只退出防窥（和等待到期一样）
+    /// 不再等断线的控制端重连：一个会话都不剩了就结束，不然只退出防窥
     fn stop_waiting(&mut self) -> Action {
         self.epoch += 1;
         self.waiting = false;
+        self.waiting_desktop = false;
         self.local = None;
         if self.live.is_empty() {
             Action::End
@@ -197,16 +198,18 @@ impl Drop for Presence {
 pub struct Slot(Arc<Mutex<Option<Presence>>>);
 
 impl Slot {
-    /// 控制端确认了握手（重复调用没关系）
-    pub fn confirmed(&self, session_id: u64) {
+    /// 控制端确认了握手。只有新一轮的第一个普通桌面返回 true，重复调用不会再次触发。
+    pub fn confirmed(&self, session_id: u64, desktop: bool) -> bool {
         let mut p = self.0.lock().unwrap();
-        if p.is_none() {
-            state().join(session_id);
-            *p = Some(Presence {
-                session_id,
-                ended: false,
-            });
+        if p.is_some() {
+            return false;
         }
+        let first = state().join(session_id, desktop);
+        *p = Some(Presence {
+            session_id,
+            ended: false,
+        });
+        first
     }
 
     /// 会话结束了：`clean` 是正常结束（控制端断开、本机断开了它），不是的话等它重连（见模块说明）
@@ -430,38 +433,40 @@ mod tests {
     fn a_clean_end_ends_now() {
         let mut s = State::default();
         assert_eq!(s.leave(1, true), Action::Nothing);
-        s.join(1);
+        assert!(s.join(1, true));
         assert_eq!(s.leave(1, true), Action::End);
         assert_eq!(s.leave(1, true), Action::Nothing);
+        assert!(s.join(2, true));
     }
 
     /// 断线了：等它重连，没回来才结束；过时的等待什么也不做
     #[test]
     fn a_dropped_session_gets_time_to_come_back() {
         let mut s = State::default();
-        s.join(1);
+        assert!(s.join(1, true));
         let Action::Wait(first) = s.leave(1, false) else {
             panic!()
         };
         // 回来了，又断了：从这时重新等
-        s.join(2);
+        assert!(!s.join(2, true));
         let Action::Wait(second) = s.leave(2, false) else {
             panic!()
         };
         assert_eq!(s.expire(first), Action::Nothing);
         assert_eq!(s.expire(second), Action::End);
         assert_eq!(s.expire(second), Action::Nothing);
+        assert!(s.join(3, true));
     }
 
     /// 重连上了：等待到期时还有人在控制，不锁屏（只退出防窥，它要的话重连时又打开了）；它正常断开时才结束
     #[test]
     fn a_reconnected_session_keeps_it_going() {
         let mut s = State::default();
-        s.join(1);
+        assert!(s.join(1, true));
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
-        s.join(2);
+        assert!(!s.join(2, true));
         assert_eq!(s.expire(e), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
     }
@@ -470,19 +475,36 @@ mod tests {
     #[test]
     fn the_last_one_ends_it() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        assert!(s.join(1, true));
+        assert!(!s.join(2, true));
         assert_eq!(s.leave(1, true), Action::Release);
         assert_eq!(s.leave(2, true), Action::End);
+    }
+
+    #[test]
+    fn non_desktop_sessions_do_not_start_or_extend_a_desktop_round() {
+        let mut s = State::default();
+        assert!(!s.join(1, false));
+        assert!(s.join(2, true));
+        assert_eq!(s.leave(2, true), Action::Release);
+        assert!(s.join(3, true)); // 仅观看还在，不影响下一次
+        let Action::Wait(epoch) = s.leave(3, false) else {
+            panic!()
+        };
+        assert_eq!(s.expire(epoch), Action::Release);
+        assert!(s.join(4, true)); // 过了重连期
+        assert_eq!(s.leave(4, true), Action::Release);
+        assert!(matches!(s.leave(1, false), Action::Wait(_)));
+        assert!(s.join(5, true)); // 只有非桌面会话在等重连
     }
 
     /// 有断线的在等：别人正常断开时不退出防窥（等断线的），最后一个正常断开了就不等了
     #[test]
     fn a_clean_end_while_one_is_waiting() {
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
-        s.join(3);
+        s.join(1, true);
+        s.join(2, true);
+        s.join(3, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -498,13 +520,13 @@ mod tests {
         assert!(!s.stop());
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert!(s.stop());
         assert!(!s.stop());
         assert_eq!(s.leave(1, false), Action::Nothing);
 
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave(1, false) else {
             panic!()
         };
@@ -517,14 +539,14 @@ mod tests {
     fn someone_at_the_computer_stops_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };
         assert_eq!(s.local_input(t0), Action::End);
         assert_eq!(s.expire(e), Action::Nothing);
         // 用过了：下一次断线照样等
-        s.join(2);
+        assert!(s.join(2, true));
         assert!(matches!(s.leave_at(2, false, t0), Action::Wait(_)));
     }
 
@@ -533,7 +555,7 @@ mod tests {
     fn a_recent_press_skips_the_wait() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         assert_eq!(s.local_input(t0), Action::Nothing);
         assert_eq!(
             s.leave_at(1, false, t0 + Duration::from_secs(10)),
@@ -542,7 +564,7 @@ mod tests {
 
         // 很久以前按的不算
         let mut s = State::default();
-        s.join(1);
+        s.join(1, true);
         s.local_input(t0);
         assert!(matches!(
             s.leave_at(1, false, t0 + PRESENT),
@@ -555,8 +577,8 @@ mod tests {
     fn others_still_connected() {
         let t0 = Instant::now();
         let mut s = State::default();
-        s.join(1);
-        s.join(2);
+        s.join(1, true);
+        s.join(2, true);
         let Action::Wait(e) = s.leave_at(1, false, t0) else {
             panic!()
         };

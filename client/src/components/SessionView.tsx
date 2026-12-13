@@ -191,6 +191,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
@@ -751,10 +752,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
         {!live && <SessionOverlay key={s.state} s={s} />}
 
-        {s.notice && (
+        {notice && (
           <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>
             <IconWarn size={16} />
-            <span>{noticeText(s.notice, s.hostPlatform)}</span>
+            <span role={s.privacyWarning ? "alert" : undefined}>{notice}</span>
           </button>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}

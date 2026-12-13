@@ -6,19 +6,15 @@ mod cover;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use airhand_proto::files::MAX_CLIPBOARD_PNG;
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::{Deserialize, Serialize};
-use tracing::warn;
 
 use super::{HUB, block::Blocker, manager, publish};
 use crate::host::{desktop, power};
-use crate::status::{PrivacySettings, StatusHub};
 use crate::{clipboard, config};
 
 /// 更早的系统会把 WDA_EXCLUDEFROMCAPTURE 当成 WDA_MONITOR，控制端也会黑屏。
@@ -30,59 +26,12 @@ fn image_path() -> Option<PathBuf> {
     Some(config::path()?.with_file_name("airhand-privacy.png"))
 }
 
-pub(crate) fn settings() -> Option<PrivacySettings> {
-    (supported() && super::allowed()).then(|| PrivacySettings {
-        saver: HUB.wants.lock().unwrap().saver,
-        image: image_path().is_some_and(|path| path.is_file()),
-        ..Default::default()
-    })
+pub(super) fn has_image() -> bool {
+    image_path().is_some_and(|path| path.is_file())
 }
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Change {
-    Saver(bool),
-    Image(Option<String>),
-}
-
-// app_action 会写日志，不能把用户的图片也写进去。
-impl std::fmt::Debug for Change {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Saver(on) => write!(f, "Saver({on})"),
-            Self::Image(data) => write!(f, "Image({})", data.is_some()),
-        }
-    }
-}
-
-pub(crate) fn set(hub: &StatusHub, change: Change) {
-    // 多个托盘可能同时修改，保存和通知按同一顺序进行。不要拿着管理线程的锁解码或写文件。
-    static SAVE: Mutex<()> = Mutex::new(());
-    let _guard = SAVE.lock().unwrap();
-    let Some(mut settings) = hub.borrow().host.privacy_settings else {
-        return;
-    };
-    let result = match change {
-        Change::Saver(on) => config::save_privacy_saver(on).map(|()| {
-            settings.saver = on;
-            let mut w = HUB.wants.lock().unwrap();
-            w.saver = on;
-            if !w.privacy(Instant::now()) {
-                w.failed = None;
-            }
-            publish(&w);
-        }),
-        Change::Image(data) => image_path()
-            .context("no configuration directory")
-            .and_then(|path| save_image(&path, data.as_deref()))
-            .map(|()| settings.image = data.is_some()),
-    };
-    settings.revision = settings.revision.wrapping_add(1);
-    settings.failed = result.is_err();
-    if let Err(e) = result {
-        warn!("can't save the privacy screen setting: {e:#}");
-    }
-    hub.send_modify(|s| s.host.privacy_settings = Some(settings));
+pub(super) fn set_image(data: Option<&str>) -> Result<()> {
+    save_image(&image_path().context("no configuration directory")?, data)
 }
 
 fn save_image(path: &Path, data: Option<&str>) -> Result<()> {
@@ -175,6 +124,7 @@ pub(super) fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::virtual_display::settings::Change;
 
     #[test]
     fn image_is_local_validated_and_replaceable() {
