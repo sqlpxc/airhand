@@ -93,10 +93,13 @@ use crate::tasks::OwnedTask;
 use crate::wire::{read_msg, write_msg};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
-use airhand_proto::handshake::SEAL_OVERHEAD;
+use airhand_proto::handshake::{
+    ControllerIntro, DeviceAction, PublicKey, SEAL_OVERHEAD, SessionMode,
+};
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
+    StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -522,7 +525,6 @@ impl ControllerService {
             opts.view,
             opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
-        use airhand_proto::handshake::SessionMode;
         intro.mode = match (
             opts.terminal,
             opts.application,
@@ -541,15 +543,62 @@ impl ControllerService {
             }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
+        let (live, grant, link) = self
+            .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
+            .await?;
+        self.start_session(code, live, grant, link, ui, frontend)
+    }
+
+    /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
+    pub async fn device_action(
+        &self,
+        code: &str,
+        host_key: &str,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
+    ) -> Result<DeviceActionStatus, Problem> {
+        let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        let key = secure::unhex32(host_key).ok_or(Problem::PairingRequired)?;
+        let mut intro = secure::controller_intro(
+            &self.inner.cfg.name,
+            &self.inner.cfg.os,
+            QualitySettings::default(),
+            false,
+            Vec::new(),
+            false,
+        );
+        intro.mode = SessionMode::DeviceAction(action);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            let (_, _, mut link) = self
+                .open_link(code, Some(key), None, resume, &intro)
+                .await?;
+            match link.receiver.recv().await {
+                Ok(FromHost::Control(HostMsg::DeviceAction(status))) => Ok(status),
+                Ok(FromHost::Control(HostMsg::Bye(reason))) => Err(reason.into()),
+                _ => Err(Problem::HostEnded),
+            }
+        })
+        .await
+        .unwrap_or(Err(Problem::HostUnresponsive))
+    }
+
+    /// 普通会话和一次性设备操作使用相同的中转授权、公钥校验和端到端握手。
+    async fn open_link(
+        &self,
+        code: u32,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+        resume: Option<ResumeToken>,
+        intro: &ControllerIntro,
+    ) -> Result<(Live, SessionGrant, Established), Problem> {
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
             host_key,
-            pairing: pairing.as_deref(),
-            intro: &intro,
+            pairing,
+            intro,
         })
         .map_err(Problem::failed)?;
-        let resume = opts.resume;
         let live = self
             .inner
             .live
@@ -596,6 +645,18 @@ impl ControllerService {
         let link = establish(&live.router, &live.conn, grant.session_id, initiator)
             .await
             .map_err(|e| Problem::from_error(e, Problem::failed))?;
+        Ok((live, grant, link))
+    }
+
+    fn start_session(
+        &self,
+        code: u32,
+        live: Live,
+        grant: SessionGrant,
+        link: Established,
+        ui: Arc<dyn SessionUi>,
+        frontend: Frontend,
+    ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 

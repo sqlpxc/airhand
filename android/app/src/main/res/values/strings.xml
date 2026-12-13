@@ -77,6 +77,16 @@
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
     <string name="device_deleted">Removed</string>
+    <string name="action_restart">Restart</string>
+    <string name="action_shutdown">Shut down</string>
+    <string name="device_lock_confirm">Lock the screen on “%1$s”? You may need to unlock it in person.</string>
+    <string name="device_restart_confirm">Restart “%1$s”? Connections will drop and unsaved work may be lost.</string>
+    <string name="device_shutdown_confirm">Shut down “%1$s”? Unsaved work may be lost. You cannot reconnect until it is turned back on.</string>
+    <string name="device_power_menu_confirm">Show the system power menu on “%1$s”? This won’t restart or shut down the device.</string>
+    <string name="device_action_received">“%1$s” received the request: %2$s</string>
+    <string name="device_action_unavailable">The remote device doesn’t support this action or remote input is off.</string>
+    <string name="device_action_failed">The remote system couldn’t perform this action. Check its permissions and device state.</string>
+    <string name="device_action_unknown">No confirmation received. Check the remote device and its Airhand version. The request won’t be retried.</string>
 
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
@@ -305,7 +315,7 @@
 
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
-    <string name="terminal_open">Open a terminal (no screen)</string>
+    <string name="terminal_open">Open terminal</string>
     <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal × %1$d · tap to return</string>

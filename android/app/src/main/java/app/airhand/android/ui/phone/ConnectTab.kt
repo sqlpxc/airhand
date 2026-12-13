@@ -24,21 +24,26 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
-import androidx.compose.material.icons.outlined.Computer
-import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -63,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
@@ -79,6 +85,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.DeviceAction
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.controller.TerminalSession
@@ -103,6 +110,16 @@ import kotlinx.coroutines.launch
 
 private data class PairingPrompt(val code: String, val problem: Problem, val mode: Mode?, val extension: ExtensionResolution? = null)
 
+private val DeviceAction.label get() = when (this) {
+    DeviceAction.LOCK_SCREEN -> R.string.action_lock_screen
+    DeviceAction.RESTART -> R.string.action_restart
+    DeviceAction.SHUTDOWN -> R.string.action_shutdown
+    DeviceAction.POWER_MENU -> R.string.action_power_menu
+}
+
+private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
+private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsKind.IOS
+
 /** Display.Mode 按设备的自然方向报告物理像素，旋转 90/270 度时交换宽高。 */
 @Composable
 private fun screenResolution(): ExtensionResolution {
@@ -124,7 +141,7 @@ private fun screenResolution(): ExtensionResolution {
  * 连接的过程留在这一页（按钮 / 设备上转圈），连上了才进入远程画面；连不上就在原地说明原因。
  * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
  *
- * "终端"（连接方式、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
+ * "终端"（连接方式、设备的“更多”菜单）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
  * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
  */
 @Composable
@@ -134,6 +151,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val server by app.controller.server.collectAsState()
+    val pendingActions by app.controller.pendingActions.collectAsState()
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
@@ -145,6 +163,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var errorCode by remember { mutableStateOf<String?>(null) }
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
+    var confirming by remember { mutableStateOf<Pair<SavedDevice, DeviceAction>?>(null) }
     // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
     var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
     var matchScreen by rememberSaveable { mutableStateOf(true) }
@@ -181,6 +200,15 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
     }
 
+    // 输满、粘贴和点设备行都按同一模式连接。“更多”里的选择只用一次，不改首页偏好。
+    val settings by app.settings.flow.collectAsState()
+    val selected = when {
+        settings.preferTerminal -> null
+        settings.preferViewOnly -> Mode.VIEW_ONLY
+        settings.preferExtension -> Mode.EXTENSION
+        else -> Mode.CONTROL
+    }
+
     fun connect(c: String, mode: Mode) {
         val parsed = Code.parse(c)
         if (parsed == null) {
@@ -189,7 +217,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             return
         }
         val resolution = if (mode == Mode.EXTENSION) {
-            val size = if (matchScreen) screen else ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+            // 从其他模式的菜单打开扩展屏时，不能使用当前看不见的自定义输入。
+            val size = if (selected != Mode.EXTENSION || matchScreen) screen else {
+                ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+            }
             if (!size.valid) {
                 sizeError = true
                 return
@@ -247,14 +278,6 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     // 仅首次连接显示“取消等待”。已经开过的终端离线时仍可通过卡片查看，关闭要确认。
     val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
 
-    // 输满、粘贴和点设备行都按同一模式连接。切到终端时保留原来的仅观看偏好。
-    val settings by app.settings.flow.collectAsState()
-    val desktopMode = when {
-        settings.preferViewOnly -> Mode.VIEW_ONLY
-        settings.preferExtension -> Mode.EXTENSION
-        else -> Mode.CONTROL
-    }
-    val selected = if (settings.preferTerminal) null else desktopMode
     fun go(c: String, mode: Mode? = selected) = if (mode == null) openTerminal(c) else connect(c, mode)
 
     fun choose(mode: Mode?) {
@@ -455,22 +478,20 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             item { EmptyDevices() }
         }
         items(devices, key = { it.code }) { d ->
-            val canOpenTerminal = OsKind.of(d.hostOs) !in listOf(OsKind.ANDROID, OsKind.IOS)
+            val os = OsKind.of(d.hostOs)
             DeviceRow(
                 d,
+                os = os,
                 primary = selected,
-                terminalAvailable = canOpenTerminal,
-                connecting = busyCode == d.code || termBusyCode == d.code,
+                connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
-                onClick = {
-                    if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals) return@DeviceRow
-                    if (selected == null && !canOpenTerminal) {
+                onConnect = { mode ->
+                    if (mode == null && !os.canOpenTerminal) {
                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
-                    } else go(d.code)
+                    } else go(d.code, mode)
                 },
-                onDesktop = { connect(d.code, it) },
-                onTerminal = { openTerminal(d.code) },
+                onAction = { confirming = d to it },
                 onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -480,6 +501,39 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 onDelete = { deleting = d },
             )
         }
+    }
+
+    confirming?.let { (device, action) ->
+        val name = listOf(device.title(), Code.format(device.code)).filter { it.isNotBlank() }.joinToString(" · ")
+        val label = stringResource(action.label)
+        val message = when (action) {
+            DeviceAction.LOCK_SCREEN -> R.string.device_lock_confirm
+            DeviceAction.RESTART -> R.string.device_restart_confirm
+            DeviceAction.SHUTDOWN -> R.string.device_shutdown_confirm
+            DeviceAction.POWER_MENU -> R.string.device_power_menu_confirm
+        }
+        ConfirmDialog(
+            title = label,
+            text = stringResource(message, name),
+            confirm = label,
+            destructive = action.destructive,
+            onDismiss = { confirming = null },
+            onConfirm = {
+                if (confirming == null) return@ConfirmDialog
+                confirming = null
+                if (errorCode == device.code) {
+                    error = null
+                    errorCode = null
+                }
+                scope.launch {
+                    val problem = app.controller.deviceAction(device, action)
+                    val result = if (problem == null) {
+                        ctx.getString(R.string.device_action_received, name, label)
+                    } else "$name · ${Messages.problem(ctx, problem)}"
+                    snackbar.showSnackbar(result)
+                }
+            },
+        )
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
@@ -666,27 +720,27 @@ private fun EmptyDevices() {
 @Composable
 private fun DeviceRow(
     d: SavedDevice,
+    os: OsKind,
     primary: Mode?,
-    terminalAvailable: Boolean,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
-    onClick: () -> Unit,
-    onDesktop: (Mode) -> Unit,
-    onTerminal: () -> Unit,
+    onConnect: (Mode?) -> Unit,
+    onAction: (DeviceAction) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val title = d.title().ifBlank { Code.format(d.code) }
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = !connecting && !waiting) { onConnect(primary) }
             .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -694,13 +748,13 @@ private fun DeviceRow(
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                d.title().ifBlank { Code.format(d.code) },
+                title,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             val action = stringResource(when (primary) {
-                null -> if (terminalAvailable) R.string.terminal else R.string.terminal_computer_only
+                null -> if (os.canOpenTerminal) R.string.terminal else R.string.terminal_computer_only
                 Mode.VIEW_ONLY -> R.string.view_only
                 Mode.EXTENSION -> R.string.extension_mode
                 else -> R.string.control
@@ -723,37 +777,43 @@ private fun DeviceRow(
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             }
             waiting -> TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
-            else -> Row {
-                if (primary == null) {
-                    IconButton(onClick = { onDesktop(Mode.CONTROL) }) { Icon(Icons.Outlined.Computer, stringResource(R.string.control)) }
-                } else if (terminalAvailable) {
-                    IconButton(onClick = onTerminal) { Icon(Icons.Outlined.Terminal, stringResource(R.string.terminal_open)) }
+            else -> Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Outlined.MoreVert, "$title · ${stringResource(R.string.more)}")
                 }
-                Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.more)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    val other = if (primary == Mode.VIEW_ONLY) Mode.CONTROL else Mode.VIEW_ONLY
-                    DropdownMenuItem(
-                        text = { Text(stringResource(if (other == Mode.CONTROL) R.string.control else R.string.view_only)) },
-                        leadingIcon = { Icon(if (other == Mode.CONTROL) Icons.Outlined.Computer else Icons.Outlined.Visibility, null) },
-                        onClick = { menu = false; onDesktop(other) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.device_rename)) },
-                        leadingIcon = { Icon(Icons.Outlined.Edit, null) },
-                        onClick = { menu = false; onRename() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.copy_code)) },
-                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                        onClick = { menu = false; onCopy() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.delete)) },
-                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null) },
-                        onClick = { menu = false; onDelete() },
-                    )
-                }
+                    @Composable
+                    fun item(label: Int, icon: ImageVector, destructive: Boolean = false, click: () -> Unit) {
+                        val color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                        DropdownMenuItem(
+                            text = { Text(stringResource(label), color = color) },
+                            leadingIcon = { Icon(icon, null, tint = color) },
+                            onClick = { menu = false; click() },
+                        )
+                    }
+
+                    if (os != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onConnect(Mode.CONTROL) }
+                    item(R.string.view_only, Icons.Outlined.Visibility) { onConnect(Mode.VIEW_ONLY) }
+                    if (os.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
+                    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                        item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
+                    }
+
+                    val actions = DeviceAction.forHost(os)
+                    if (actions.isNotEmpty()) HorizontalDivider()
+                    for (action in actions) {
+                        val icon = when (action) {
+                            DeviceAction.LOCK_SCREEN -> Icons.Outlined.Lock
+                            DeviceAction.RESTART -> Icons.Outlined.RestartAlt
+                            DeviceAction.SHUTDOWN, DeviceAction.POWER_MENU -> Icons.Outlined.PowerSettingsNew
+                        }
+                        item(action.label, icon, action.destructive) { onAction(action) }
+                    }
+
+                    HorizontalDivider()
+                    item(R.string.device_rename, Icons.Outlined.Edit, click = onRename)
+                    item(R.string.copy_code, Icons.Outlined.ContentCopy, click = onCopy)
+                    item(R.string.delete, Icons.Outlined.DeleteOutline, destructive = true, click = onDelete)
                 }
             }
         }

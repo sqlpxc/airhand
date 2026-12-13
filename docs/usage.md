@@ -424,7 +424,7 @@ On Home, select **Terminal**, enter the control code and click **Open terminal**
 - You can open several terminals on the same computer (one per tab). A phone can't be the remote side of a terminal (it has no shell to offer), but it can open one, see below
 - With a lot of output (say, `cat` on a big file) the remote side only sends as much as the console has shown, so nothing piles up and Ctrl+C takes effect right away
 
-**From a phone (Android / iOS)**: on the Remote tab, tap **Terminal** before entering the control code, or tap the terminal icon next to a computer in My devices. The filled button shows the last connection type you chose, which is used when you complete the code. The terminal opens in a native full-screen view:
+**From a phone (Android / iOS)**: on the Remote tab, tap **Terminal** before entering the control code. In My devices, you can also tap **⋮ More → Open terminal** (Android) or the terminal icon (iOS) next to a computer. The filled button shows the last connection type you chose, which is used when you complete the code. The terminal opens in a native full-screen view:
 
 - Tap **+** to open an independent shell (up to 8 per computer). Tap a tab to switch, hold it to rename, or use Ctrl+Tab / Ctrl+Shift+Tab on a physical keyboard. A green dot means new output. Switching keeps each tab's running programs and scroll position
 - Tap the terminal to bring up the keyboard; Chinese and other input methods work as usual (the text being composed shows above the key bar). The key bar has Esc, Tab, ⇧Tab, Ctrl, Alt, the arrows, ^C, Home / End, PgUp / PgDn, a few symbols and F1–F12; Ctrl and Alt apply to the next key, tap twice to lock (Ctrl then `c` on the keyboard is Ctrl+C). A hardware keyboard works directly

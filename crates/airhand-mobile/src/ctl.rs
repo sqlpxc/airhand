@@ -20,6 +20,8 @@ use airhand_link::controller::{
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::signal::ResumeToken;
 use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
@@ -127,6 +129,13 @@ pub enum Cmd {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    /// 已保存设备的一次性请求。必须指定对方公钥，不能在这里配对。
+    DeviceAction {
+        code: String,
+        host_key: String,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
+    },
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给被控端，它粘贴时才来取（见 crate::files）
@@ -208,6 +217,18 @@ impl Ctl {
         };
         let r = match cmd {
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::DeviceAction {
+                code,
+                host_key,
+                resume,
+                action,
+            } => {
+                return match rt().block_on(self.svc.device_action(&code, &host_key, resume, action))
+                {
+                    Ok(status) => json!({ "ok": status }).to_string(),
+                    Err(p) => err(p),
+                };
+            }
             Cmd::OpenScreen {
                 sid,
                 term,
@@ -323,6 +344,26 @@ mod tests {
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+    }
+
+    #[test]
+    fn device_actions_are_typed_and_require_a_host_key() {
+        let mut cmd = json!({
+            "cmd": "deviceAction", "code": "123456", "hostKey": "ab".repeat(32), "action": "lockScreen",
+        });
+        assert!(matches!(
+            serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::DeviceAction {
+                action: DeviceAction::LockScreen,
+                resume: None,
+                ..
+            }
+        ));
+        cmd["action"] = json!("unknown");
+        assert!(serde_json::from_value::<Cmd>(cmd.clone()).is_err());
+        cmd["action"] = json!("shutdown");
+        cmd["hostKey"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
     }
 
     #[test]

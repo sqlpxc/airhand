@@ -843,6 +843,8 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的文件消息：跳过
                 HostMsg::Files(None) => {}
+                // 只有独立的设备操作会话才接收结果，普通会话不处理。
+                HostMsg::DeviceAction(_) => {}
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(

@@ -13,7 +13,10 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{ByeReason, HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::session::{
+    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -32,6 +35,10 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         &*shared,
         video::QUEUE,
         audio::QUEUE,
+        |admitted, action| {
+            shared.admitted(id, ip, admitted);
+            std::future::ready(device_action(&shared, action))
+        },
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
             let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
@@ -41,6 +48,27 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         },
     )
     .await
+}
+
+/// 只提交 Android 无障碍服务已经声明可用的操作。手机不能直接重启、关机。
+fn device_action(shared: &Shared, action: DeviceAction) -> DeviceActionStatus {
+    use airhand_proto::session::Platform;
+    let action = match action {
+        DeviceAction::LockScreen => SystemAction::LockScreen,
+        DeviceAction::PowerMenu => SystemAction::PowerMenu,
+        DeviceAction::Restart | DeviceAction::Shutdown => return DeviceActionStatus::Unavailable,
+    };
+    let info = shared.info.lock().unwrap();
+    if info.platform != Platform::Android || !info.input || !info.actions.contains(&action) {
+        return DeviceActionStatus::Unavailable;
+    }
+    drop(info);
+    let event = json!({ "type": "input", "events": [InputEvent::System { action }] });
+    if shared.events.push(event.to_string()) {
+        DeviceActionStatus::Accepted
+    } else {
+        DeviceActionStatus::Failed
+    }
 }
 
 /// 手机上的一个会话
@@ -275,6 +303,46 @@ mod tests {
     use crate::host::{Host, HostConfig};
     use airhand_link::host::queue;
     use std::time::Duration;
+
+    #[test]
+    fn phone_actions_require_input_permission_and_platform_support() {
+        let cfg: HostConfig = serde_json::from_value(json!({
+            "server": "127.0.0.1:1", "version": "test", "displays": [], "codecs": [],
+            "input": false, "actions": ["lockScreen"]
+        }))
+        .unwrap();
+        let host = Host::start(cfg).unwrap();
+        let sh = &host.shared;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        sh.info.lock().unwrap().input = true;
+        for action in [
+            DeviceAction::Restart,
+            DeviceAction::Shutdown,
+            DeviceAction::PowerMenu,
+        ] {
+            assert_eq!(device_action(sh, action), DeviceActionStatus::Unavailable);
+        }
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Accepted
+        );
+        sh.info.lock().unwrap().platform = airhand_proto::session::Platform::Ios;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        let input: Vec<_> = std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+            .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
+            .filter(|e| e["type"] == "input")
+            .collect();
+        assert_eq!(
+            input,
+            [json!({"type": "input", "events": [{"type":"system", "action":"lockScreen"}]})]
+        );
+    }
 
     #[tokio::test]
     async fn cancellation_releases_subscriptions() {

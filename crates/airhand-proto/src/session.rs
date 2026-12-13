@@ -311,6 +311,18 @@ pub enum HostMsg {
         #[n(0)]
         direct: bool,
     },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
 }
 
 /// id 仅限本次会话和本次列举，不是系统窗口句柄。
@@ -466,6 +478,7 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::DeviceAction(_)
             | HostMsg::Applications { .. }
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)

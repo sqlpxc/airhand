@@ -4,9 +4,11 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.ExtensionResolution
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -145,6 +147,39 @@ class ProtocolTest {
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
+    }
+
+    @Test
+    fun deviceActionsAreOneShotAndPlatformSpecific() {
+        for (os in listOf(OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX)) {
+            assertEquals(listOf("lockScreen", "restart", "shutdown"), DeviceAction.forHost(os).map { it.wire })
+        }
+        assertEquals(listOf("lockScreen", "powerMenu"), DeviceAction.forHost(OsKind.ANDROID).map { it.wire })
+        assertTrue(DeviceAction.forHost(OsKind.IOS).isEmpty())
+        assertTrue(DeviceAction.forHost(OsKind.UNKNOWN).isEmpty())
+
+        val device = SavedDevice("123456", hostKey = "ab".repeat(32), resume = "01".repeat(16))
+        val cmd = Commands.deviceAction(device, DeviceAction.RESTART)
+        assertEquals("deviceAction", cmd.getString("cmd"))
+        assertEquals("restart", cmd.getString("action"))
+        assertEquals(device.code, cmd.getString("code"))
+        assertEquals(device.hostKey, cmd.getString("hostKey"))
+        assertEquals(device.resume, Resume.fromJson(cmd.getJSONArray("resume")))
+        assertFalse(cmd.has("sid") || cmd.has("pairing"))
+        assertTrue(runCatching { Commands.deviceAction(device.copy(hostKey = null), DeviceAction.SHUTDOWN) }.isFailure)
+    }
+
+    @Test
+    fun deviceActionsNeedExplicitAcknowledgement() {
+        fun reply(status: String) = DeviceAction.problem(JSONObject().put("ok", status))
+        assertNull(reply("accepted"))
+        assertEquals("deviceActionUnavailable", reply("unavailable")?.kind)
+        assertEquals("deviceActionFailed", reply("failed")?.kind)
+        assertEquals("deviceActionUnknown", reply("somethingNew")?.kind)
+        assertEquals("deviceActionUnknown", DeviceAction.problem(null)?.kind)
+        for (kind in listOf("hostOffline", "hostKeyChanged", "pairingRequired", "kicked")) {
+            assertEquals(kind, DeviceAction.problem(JSONObject().put("err", JSONObject().put("kind", kind)))?.kind)
+        }
     }
 
     /** 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面 */

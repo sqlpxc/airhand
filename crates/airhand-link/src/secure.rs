@@ -925,7 +925,10 @@ where
     };
     let refused = if !compatible {
         Some(Refusal::Incompatible)
-    } else if admission.is_none() {
+    } else if admission.is_none()
+        || (matches!(intro.mode, SessionMode::DeviceAction(_)) && pattern != Pattern::Known)
+    {
+        // 设备操作要求双方都已经记住对方，不能顺带配对或重新信任另一台设备。
         Some(Refusal::PairingRequired)
     } else {
         None
@@ -1214,6 +1217,28 @@ mod tests {
         let (c, h) = run_with(&gate, &me, None, None, intro.clone()).await;
         assert!(c.is_ok());
         assert_eq!(h.unwrap().intro, intro);
+    }
+
+    #[tokio::test]
+    async fn device_actions_require_mutual_prior_pairing() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let key = Some(*gate.me.public());
+        let intro = || ControllerIntro {
+            mode: SessionMode::DeviceAction(handshake::DeviceAction::Restart),
+            ..test_intro()
+        };
+        for (host, pairing) in [(key, None), (None, Some("123456"))] {
+            let (c, h) = run_with(&gate, &me, host, pairing, intro()).await;
+            assert_eq!(problem(c), Problem::PairingRequired);
+            assert!(h.is_err() && !gate.is_known(me.public()));
+        }
+        gate.known.lock().unwrap().insert(*me.public());
+        let (c, _) = run_with(&gate, &me, None, None, intro()).await;
+        assert_eq!(problem(c), Problem::PairingRequired);
+        let (c, h) = run_with(&gate, &me, key, None, intro()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, intro().mode);
     }
 
     #[tokio::test]

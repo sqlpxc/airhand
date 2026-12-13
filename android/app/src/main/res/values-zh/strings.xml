@@ -76,6 +76,16 @@
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
     <string name="device_deleted">已删除</string>
+    <string name="action_restart">重启</string>
+    <string name="action_shutdown">关机</string>
+    <string name="device_lock_confirm">确定锁定“%1$s”的屏幕？你可能需要在设备上解锁。</string>
+    <string name="device_restart_confirm">确定重启“%1$s”？连接会中断，未保存的工作可能会丢失。</string>
+    <string name="device_shutdown_confirm">确定关闭“%1$s”？未保存的工作可能会丢失，重新开机前无法连接。</string>
+    <string name="device_power_menu_confirm">在“%1$s”上显示系统电源菜单？这不会直接重启或关机。</string>
+    <string name="device_action_received">“%1$s”已收到%2$s请求</string>
+    <string name="device_action_unavailable">对方设备不支持此操作，或尚未开启远程操作权限。</string>
+    <string name="device_action_failed">对方系统未能执行此操作，请检查权限和设备状态。</string>
+    <string name="device_action_unknown">未收到操作确认。请检查对方设备的状态和 Airhand 版本，不会自动重试。</string>
 
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
@@ -298,7 +308,7 @@
 
     <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
-    <string name="terminal_open">打开终端（不传画面）</string>
+    <string name="terminal_open">打开终端</string>
     <string name="terminal_computer_only">只有电脑支持终端</string>
     <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
     <string name="terminal_active">终端 × %1$d · 点按返回</string>

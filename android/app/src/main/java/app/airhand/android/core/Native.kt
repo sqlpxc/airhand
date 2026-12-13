@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
  *
  * * 句柄：`ctlStart` / `hostStart` 返回，之后的调用都带着它，`ctlStop` / `hostStop` 之后作废；
  * * 命令和事件是 JSON 字符串（格式见 Rust 端的 `ctl::Cmd`、`host::Op` 和各个事件）；
- * * `poll*` 会阻塞（最多 `timeoutMs`），只能在后台线程调用；`ctlCall` 的 connect 也会阻塞到有结果。
+ * * `poll*` 会阻塞（最多 `timeoutMs`），只能在后台线程调用；`ctlCall` 的 connect、deviceAction 也会阻塞到有结果。
  */
 object Native {
     init {

@@ -656,6 +656,55 @@ async fn controller_service_waits_for_the_host() {
     assert!(connect(token).await.is_ok());
 }
 
+/// 设备操作走正常的加密中转，控制端等待明确的回执而不是把握手成功当作操作成功。
+#[tokio::test]
+async fn device_action_waits_for_the_host_result() {
+    use airhand_proto::handshake::{DeviceAction, SessionMode};
+    use airhand_proto::session::{DeviceActionStatus, HostMsg};
+
+    let (broker, cfg) = start().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let (router, _router) = Router::start(&host.conn);
+    let gate = KnownGate(Identity::generate());
+    let key = secure::hex(gate.0.public());
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let connected = ready.clone();
+    let svc = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(move |s| {
+            if matches!(s, airhand_link::ServerState::Connected) {
+                connected.notify_one();
+            }
+        }),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .unwrap();
+    let code = id.code.to_string();
+    let request = svc.device_action(&code, &key, None, DeviceAction::LockScreen);
+    let reply = async {
+        let msg = next(&mut host).await;
+        let (inc, _kick) = incoming(&host, &router, id.code, msg);
+        let (mut io, admitted) = HostStreams::open(&inc, 1, 1, &gate).await.unwrap();
+        assert_eq!(
+            admitted.mode,
+            SessionMode::DeviceAction(DeviceAction::LockScreen)
+        );
+        assert!(io.files.is_none());
+        io.incoming.confirmation().await.unwrap();
+        io.out
+            .send(&HostMsg::DeviceAction(DeviceActionStatus::Unavailable))
+            .unwrap();
+        io.close(inc.session_id, Ok(())).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(request, reply);
+    assert_eq!(result, Ok(DeviceActionStatus::Unavailable));
+    wait_until("one-shot session closed", || broker.stats().sessions == 0).await;
+}
+
 /// 未知视频编码仍经过真实控制端会话转发给界面并确认；后面的已知帧继续接收。
 #[tokio::test]
 async fn unknown_video_codec_does_not_end_the_controller_session() {
