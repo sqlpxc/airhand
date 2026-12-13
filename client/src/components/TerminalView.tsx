@@ -8,8 +8,8 @@ import { sessionStateText } from "../lib/messages";
 import { OS } from "../lib/platform";
 import { useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
-import { IconExpand, IconInfo, IconPower, IconRefresh, IconShrink, IconTerminal, IconWarn } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { IconInfo, IconPower, IconRefresh, IconTerminal, IconWarn } from "./Icons";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SessionOverlay } from "./SessionOverlay";
 
 /** 把终端挂到当前位置（同一时刻只会挂在一个地方） */
@@ -27,8 +27,6 @@ export function TerminalView({ s }: { s: TerminalSession }) {
   useSession(s);
   const immersive = useStore((st) => st.immersive);
   const title = useSessionTitle(s);
-  const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
 
   // 程序退出了、开不了终端：卡片里的按钮拿走了键盘，回来时还给终端
   const termDone = s.state === "live" && (s.termState === "exited" || s.termState === "failed");
@@ -48,13 +46,12 @@ export function TerminalView({ s }: { s: TerminalSession }) {
 
   return (
     <div className={`session-view terminal-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={immersive}>
         <div className="addr">
           <div className="addr-title">
             <span className={`dot ${s.state}`} />
             <IconTerminal size={15} className="addr-kind" />
-            <h1 className="host">{title}</h1>
+            <h1 className="host" title={title}>{title}</h1>
           </div>
           <span
             className="addr-code"
@@ -98,20 +95,13 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           >
             A<sup>+</sup>
           </button>
-          <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
-            title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onClick={() => void fullscreen()}
-          >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
+          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
           <span className="tb-sep" />
           <button className="tb-btn icon danger" title={t("session.disconnect")} aria-label={t("session.disconnect")} onClick={() => closeTab(s.id)}>
             <IconPower size={17} />
           </button>
         </div>
-      </header>
+      </SessionToolbar>
 
       <div className="stage term-stage">
         <TermHost s={s} />

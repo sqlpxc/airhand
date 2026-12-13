@@ -1177,6 +1177,32 @@ kbd {
   left: 0;
   right: auto;
 }
+.floating-bar[data-edge="top"] .popover {
+  top: calc(100% + 14px);
+}
+.floating-bar[data-edge="bottom"] .popover {
+  top: auto;
+  bottom: calc(100% + 14px);
+}
+/* 侧栏里的菜单以整条工具栏为定位基准，不被按钮区的滚动容器裁掉。 */
+.side-bar .menu-anchor {
+  position: static;
+}
+.side-bar .popover {
+  top: var(--pop-top, 0);
+  right: auto;
+  left: calc(100% + 8px);
+}
+.side-bar[data-edge="right"] .popover {
+  left: auto;
+  right: calc(100% + 8px);
+}
+.toolbar-position {
+  padding: 12px;
+}
+.toolbar-position .pop-title {
+  margin-bottom: 10px;
+}
 @keyframes pop {
   from {
     opacity: 0;
@@ -2022,7 +2048,8 @@ label.row-title {
 .tag.hw {
   color: var(--good);
 }
-.tb-right {
+.tb-right,
+.fullscreen-controls {
   flex: none;
   display: flex;
   align-items: center;
@@ -2286,35 +2313,9 @@ label.row-title {
   }
 }
 
-/* 全屏（沉浸模式）：标签栏隐藏，工具栏悬浮，鼠标移到屏幕顶端时出现（显示 / 收起见 SessionView 的 useToolbarReveal） */
-.session-view.immersive .toolbar {
-  position: absolute;
-  top: 8px;
-  left: 50%;
-  width: min(1100px, calc(100% - 40px));
-  transform: translate(-50%, calc(-100% - 16px));
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  box-shadow: var(--shadow-lg);
-  transition: transform 0.2s var(--ease);
-}
-/* 顶端热区：挡住远程画面，免得点到远端 */
-.hot-edge {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 6px;
-  z-index: 6;
-}
-.session-view.immersive .toolbar.revealed,
-.session-view.immersive:has(.popover) .toolbar {
-  transform: translate(-50%, 0);
-}
-
 /* ───────── 弹出窗口（对方的一个显示器放在单独的窗口里，见 lib/popout.ts、components/PopoutView.tsx） ─────────
  * 画面铺满窗口（平时让出顶上的工具栏），工具栏和提示在上面一层（.popout-ui，不挡画面上的鼠标）。
- * 全屏时和主窗口一样：工具栏悬浮在顶端，鼠标碰到顶端时出现。弹出窗口总是深色的（见 popout.ts） */
+ * 弹出窗口总是深色的（见 popout.ts） */
 .popout {
   --popout-bar-h: 40px;
   position: fixed;
@@ -2377,23 +2378,134 @@ label.row-title {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
 }
-.popout.immersive .popout-bar,
-.popout.application .popout-bar {
-  top: 8px;
-  left: 50%;
-  right: auto;
-  width: min(620px, calc(100% - 40px));
-  height: 44px;
+
+/* ───────── 全屏悬浮条（SessionToolbar）：只挡住所选边缘的热区，避免点到远端 ───────── */
+.hot-edge {
+  position: absolute;
+  z-index: 6;
+}
+.hot-edge[data-edge="top"]    { inset: 0 0 auto; height: 6px; }
+.hot-edge[data-edge="bottom"] { inset: auto 0 0; height: 6px; }
+.hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: 6px; }
+.hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: 6px; }
+.floating-bar {
+  position: absolute;
+  margin: auto;
+  width: min(1100px, calc(100% - 40px));
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-lg);
-  transform: translate(-50%, calc(-100% - 16px));
-  transition: transform 0.2s var(--ease);
+  transition: transform 0.2s var(--ease), opacity 0.2s var(--ease);
 }
-.popout.immersive .popout-bar.revealed,
-.popout.application .popout-bar.revealed,
-.popout .popout-bar:focus-within {
-  transform: translate(-50%, 0);
+.popout-bar.floating-bar {
+  width: min(620px, calc(100% - 40px));
+  height: 44px;
+}
+.floating-bar[data-edge="top"] {
+  inset: 8px 0 auto;
+  --hide-bar: translateY(calc(-100% - 16px));
+}
+.floating-bar[data-edge="bottom"] {
+  inset: auto 0 8px;
+  --hide-bar: translateY(calc(100% + 16px));
+}
+.floating-bar[data-edge="left"] {
+  inset: 0 auto 0 8px;
+  --hide-bar: translateX(calc(-100% - 16px));
+}
+.floating-bar[data-edge="right"] {
+  inset: 0 8px 0 auto;
+  --hide-bar: translateX(calc(100% + 16px));
+}
+.floating-bar:not(.revealed, :has(.popover, :focus-visible)) {
+  transform: var(--hide-bar);
+  opacity: 0;
+}
+
+/* 左右停靠时文字保持正向；矮屏只滚动按钮区，不挤掉切换连接的入口。 */
+.floating-bar.side-bar {
+  flex-flow: column nowrap;
+  width: 108px;
+  height: max-content;
+  max-height: calc(100% - 24px);
+  padding: 6px;
+  gap: 5px;
+}
+.side-bar .addr {
+  container-type: normal;
+  flex: none;
+  flex-direction: column;
+  width: 100%;
+  height: auto;
+  padding: 6px;
+  gap: 4px;
+}
+.side-bar :is(.addr-title, .addr-switch, .popout-title, .menu-anchor) {
+  max-width: 100%;
+}
+.side-bar .addr-title.switcher {
+  gap: 4px;
+  padding: 0 3px;
+  margin: 0;
+}
+.side-bar .addr-stats {
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.side-bar .addr .tag,
+.side-bar .addr .stat-res {
+  display: none;
+}
+.side-bar .tb-right {
+  flex: 0 1 auto;
+  min-height: 0;
+  width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.side-bar .tb-btn.icon {
+  width: 40px;
+  height: 36px;
+}
+.side-bar .tb-right .tb-btn:not(.icon) {
+  max-width: 100%;
+  padding-inline: 4px;
+  gap: 4px;
+}
+.side-bar .tb-btn:not(.icon) span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-bar .tb-btn:not(.icon) > span + svg {
+  display: none;
+}
+.side-bar .tb-btn.help {
+  flex-basis: 100%;
+}
+.side-bar .tb-right > .badge {
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  padding-block: 4px;
+}
+.side-bar .tb-sep {
+  flex-basis: 100%;
+  height: 1px;
+  margin: 4px;
+}
+.side-bar .popout-stats {
+  flex: none;
+  white-space: normal;
+  text-align: center;
+}
+@media (max-height: 480px) {
+  .side-bar .addr-stats { display: none; }
 }
 
 /* 远程应用：仅在选择时显示远端的窗口标题，不显示桌面缩略图。 */
@@ -2809,7 +2921,7 @@ label.row-title {
     flex-wrap: wrap;
     gap: 5px;
   }
-  .toolbar .addr { flex: 1 1 210px; }
+  .toolbar:not(.side-bar) .addr { flex: 1 1 210px; }
   .tb-right { flex-wrap: wrap; max-width: 100%; }
   .tb-right .tb-btn:not(.icon) { padding-inline: 6px; }
   .overlay-card { padding: 20px 14px; }

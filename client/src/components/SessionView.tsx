@@ -1,6 +1,5 @@
 import {
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -25,7 +24,6 @@ import {
   IconClipboard,
   IconController,
   IconCpu,
-  IconExpand,
   IconEye,
   IconFit,
   IconGamepad,
@@ -41,7 +39,6 @@ import {
   IconPower,
   IconShield,
   IconShieldOff,
-  IconShrink,
   IconSliders,
   IconVolume,
   IconVolumeOff,
@@ -49,6 +46,7 @@ import {
 } from "./Icons";
 import { Popover } from "./Popover";
 import { SessionOverlay } from "./SessionOverlay";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 
@@ -133,61 +131,6 @@ type Menu =
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
 const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desktop: IconPointer, game: IconGamepad };
 
-/** 顶端热区的高度（和 .hot-edge 一致） */
-const HOT_EDGE = 6;
-/** 鼠标从这个高度以内移出网页，也算移到了顶端（例如 macOS 的菜单栏常驻、带刘海的屏幕，网页顶端上面还有一条） */
-const LEAVE_TOP = 48;
-/**
- * 工具栏周围这一圈内不收起：跨过热区和工具栏之间的空隙；macOS 上的网页版全屏时鼠标碰到顶端，
- * 系统菜单栏和浏览器的工具栏会滑下来盖住工具栏，鼠标往下移出它们时还在这一圈里
- * （桌面版全屏时菜单栏不出现，见 src-tauri/src/fullscreen.rs）
- */
-const KEEP_NEAR = 32;
-
-/**
- * 全屏时悬浮工具栏的显示 / 收起。不用 CSS :hover：macOS 的系统菜单栏盖住顶端时网页就不算悬停了，
- * 工具栏会马上收起。这里只在鼠标明确离开（在网页里移到了工具栏附近以外）时才收起。
- * `win`：工具栏在哪个窗口里（弹出窗口的工具栏也用它，见 PopoutView）
- */
-export function useToolbarReveal(active: boolean, toolbar: RefObject<HTMLElement | null>, win: Window = window) {
-  // 全屏中切换到别的连接时会重新挂载，这时鼠标还在工具栏上：先显示
-  const [revealed, setRevealed] = useState(active);
-  const shown = useRef(active);
-  useEffect(() => {
-    const set = (v: boolean) => {
-      shown.current = v;
-      setRevealed(v);
-    };
-    if (!active) {
-      set(false);
-      return;
-    }
-    const near = (x: number, y: number) => {
-      const r = toolbar.current?.getBoundingClientRect();
-      return !!r && x >= r.left - KEEP_NEAR && x <= r.right + KEEP_NEAR && y <= r.bottom + KEEP_NEAR;
-    };
-    const onPointer = (e: PointerEvent) => {
-      // 按着键拖动时（例如把远程的窗口拖到顶端）不弹出；触摸屏点一下顶端也能弹出
-      if (e.clientY <= HOT_EDGE && (e.buttons === 0 || e.type === "pointerdown")) set(true);
-      else if (shown.current && !near(e.clientX, e.clientY)) set(false);
-    };
-    const onLeave = (e: MouseEvent) => {
-      if (e.relatedTarget) return; // 还在网页里
-      set(e.clientY <= LEAVE_TOP && e.buttons === 0);
-    };
-    const doc = win.document;
-    win.addEventListener("pointermove", onPointer);
-    win.addEventListener("pointerdown", onPointer);
-    doc.addEventListener("mouseout", onLeave);
-    return () => {
-      win.removeEventListener("pointermove", onPointer);
-      win.removeEventListener("pointerdown", onPointer);
-      doc.removeEventListener("mouseout", onLeave);
-    };
-  }, [active, toolbar, win]);
-  return revealed;
-}
-
 export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
@@ -202,8 +145,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const pads = gamepads.pads;
   /** 正在往画面上拖文件 */
   const [dropping, setDropping] = useState(false);
-  const toolbarRef = useRef<HTMLElement>(null);
-  const revealed = useToolbarReveal(immersive, toolbarRef);
   // 菜单关掉后键盘回到远程画面（例如按 Esc 关掉画质面板后接着打字）
   const closeMenu = useCallback(() => {
     setMenu(null);
@@ -218,7 +159,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, [toast]);
 
   // 第一次锁定鼠标时（自动模式里被控端隐藏光标、进入游戏模式）提示怎么放开：
-  // 全屏时 Esc 发给了对方，指针也碰不到顶端叫出工具栏
+  // 全屏时 Esc 发给了对方，指针也碰不到屏幕边缘叫出工具栏
   const pointerLocked = s.pointerLocked;
   const lockHinted = useRef(false);
   useEffect(() => {
@@ -259,8 +200,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   return (
     <div className={`session-view ${immersive ? "immersive" : ""}`}>
-      {immersive && <div className="hot-edge" />}
-      <header ref={toolbarRef} className={`toolbar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={immersive}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
           {immersive && multi ? (
@@ -273,7 +213,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 onClick={() => toggleMenu("sessions")}
               >
                 <span className={`dot ${s.state}`} />
-                <span className="host">{title}</span>
+                <span className="host" title={title}>{title}</span>
                 <IconChevron size={14} />
               </button>
               {menu === "sessions" && <SessionSwitcher current={s} onClose={closeMenu} />}
@@ -281,7 +221,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           ) : (
             <div className="addr-title">
               <span className={`dot ${s.state}`} />
-              <h1 className="host">{s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title}</h1>
+              <h1 className="host" title={title}>{s.application ? `${s.appWindow?.title ?? t("connect.application")} · ${title}` : title}</h1>
             </div>
           )}
           <span
@@ -736,14 +676,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
-          <button
-            className={`tb-btn icon ${immersive ? "on" : ""}`}
-            title={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            aria-label={immersive ? t("session.exitFullscreen") : t("session.fullscreen")}
-            onClick={fullscreen}
-          >
-            {immersive ? <IconShrink size={17} /> : <IconExpand size={17} />}
-          </button>
+          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
           <span className="tb-sep" />
           <button
             className="tb-btn icon danger"
@@ -754,7 +687,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             <IconPower size={17} />
           </button>
         </div>
-      </header>
+      </SessionToolbar>
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
