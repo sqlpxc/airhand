@@ -25,7 +25,10 @@ object Native {
     @JvmStatic external fun ctlStop(handle: Long)
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
-    @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
+    /** 返回值与 video 是同一个数组时，是写入其中的视频包，实际长度在 videoSize[0]；否则按返回数组的长度读取。 */
+    @JvmStatic external fun ctlPollSession(
+        handle: Long, sid: Int, timeoutMs: Int, video: ByteArray? = null, videoSize: IntArray? = null,
+    ): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
 
     @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long

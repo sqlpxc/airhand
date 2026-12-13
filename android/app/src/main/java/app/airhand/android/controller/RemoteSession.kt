@@ -166,8 +166,8 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    private val selection = CodecSelection(VideoDecoder.decodable)
-    val quality = MutableStateFlow(app.settings.value.quality(pickCodec(Codec.PRIORITY)))
+    private val selection by lazy { CodecSelection(VideoDecoder.decodable) }
+    val quality = MutableStateFlow(app.settings.value.quality())
     /** 这次会话里失败的格式；与设置里的用户偏好分开。 */
     val decoderFailure = MutableStateFlow<Codec?>(null)
 
@@ -216,7 +216,7 @@ class RemoteSession(
         sync,
         requestKeyframe = { command { Commands.keyframe(it) } },
         onError = ::onDecoderError,
-        rejected = selection::rejected,
+        rejected = { selection.rejected(it) },
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = {
             decoderStats.value = it
@@ -278,6 +278,9 @@ class RemoteSession(
     private fun run() {
         client.acquire()
         try {
+            // 首次枚举系统解码器可能很慢。在会话线程上做，和连接服务器重叠，不挡住点击连接的主线程。
+            val codec = pickCodec(Codec.PRIORITY)
+            quality.value = quality.value.copy(codec = codec)
             var attempts = 0
             while (!closed) {
                 val serverProblem = waitServer(if (connectedOnce) Long.MAX_VALUE else FIRST_SERVER_WAIT_MS)
@@ -421,10 +424,15 @@ class RemoteSession(
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */
     private fun pump(h: Long, sid: Int): Pair<Problem, Boolean>? {
         var quickNulls = 0
+        val buffers = VideoBuffers()
+        var spare: ByteArray? = null
+        val videoBytes = IntArray(1)
+        val ack: (Int) -> Unit = { seq -> Native.ctlAck(h, sid, seq) }
         while (!closed) {
             if (client.handle() != h) return Problem("serverLost", "connection restarted") to true
+            if (spare == null) spare = buffers.borrow()
             val t0 = SystemClock.elapsedRealtime()
-            val b = Native.ctlPollSession(h, sid, 250)
+            val b = Native.ctlPollSession(h, sid, 250, spare, videoBytes)
             if (b == null) {
                 // 队列不在了（不应该发生）：别空转
                 if (SystemClock.elapsedRealtime() - t0 < 50 && ++quickNulls > 20) return Problem("sessionEnded") to true
@@ -439,39 +447,36 @@ class RemoteSession(
                     return Problem.parse(e.optJSONObject("reason")) to e.optBoolean("retry", true)
                 }
                 handleEvent(e)
+                continue
+            }
+            val kind = Media.kind(b)
+            if (kind == Media.VIDEO) {
+                val v = Media.video(b)
+                if (v == null) {
+                    // 未知格式也要确认，否则会堵住对方的在途窗口。数组没交出去，可以继续用。
+                    ack(Media.seq(b))
+                    continue
+                }
+                val previous = videoSize.value
+                if (previous?.first != v.width || previous.second != v.height) videoSize.value = v.width to v.height
+                // 只有 JNI 用了这块数组才移交所有权。大帧、音频、事件都不消耗备用数组。
+                val packet = if (b === spare) {
+                    spare = null
+                    VideoPacket(v, b, videoBytes[0], buffers, ack)
+                } else {
+                    VideoPacket(v, b, b.size, null, ack)
+                }
+                decoder.submit(packet)
             } else {
-                handlePacket(h, sid, b)
+                handlePacket(kind, b)
             }
         }
         return null
     }
 
-    /** 媒体包（格式见 [Media]） */
-    private fun handlePacket(h: Long, sid: Int, b: ByteArray) {
-        when (Media.kind(b)) {
-            Media.VIDEO -> {
-                val v = Media.video(b) ?: run {
-                    // 不认识的编码格式：丢掉，但照样确认（否则对方的在途帧满了就不再发画面）
-                    Native.ctlAck(h, sid, Media.seq(b))
-                    return
-                }
-                if (videoSize.value != v.width to v.height) videoSize.value = v.width to v.height
-                decoder.submit(
-                    VideoPacket(
-                        seq = v.seq,
-                        key = v.key,
-                        codec = v.codec,
-                        width = v.width,
-                        height = v.height,
-                        ptsUs = v.captureUs,
-                        data = b,
-                        // 负载从头里写的长度处开始（以后的版本可能把头加长）
-                        offset = Media.payload(b),
-                        length = b.size - Media.payload(b),
-                        ack = { Native.ctlAck(h, sid, v.seq) },
-                    ),
-                )
-            }
+    /** 光标和声音包（格式见 [Media]） */
+    private fun handlePacket(kind: Int, b: ByteArray) {
+        when (kind) {
             Media.CURSOR -> {
                 val c = Media.cursor(b)
                 val s = c.shape

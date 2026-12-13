@@ -62,6 +62,8 @@ final class VideoDecoder {
     private var decodeAvgNs: Int64 = 0
     private var feedScheduled = false
     private var failures = 0
+    private var displaySerial: UInt64 = 0
+    private var lastDisplayed: UInt64 = 0
     /// 解出来的帧数（界面据此知道画面来了）
     private(set) var framesShown = 0
     var onFirstFrame: (() -> Void)?
@@ -173,11 +175,11 @@ final class VideoDecoder {
             needKey = false
         }
         let arrival = Clock.nowNs
-        _ = sync.onVideo(hostUs: p.ptsUs, arrivalNs: arrival, decodeNs: decodeAvgNs)
+        let synced = sync.onVideo(hostUs: p.ptsUs, arrivalNs: arrival, decodeNs: decodeAvgNs)
         p.deadlineNs = arrival + 500_000_000
         pending.append(p)
         pendingBytes += p.length
-        if pending.count > (sync.enabled ? 120 : 12) || pendingBytes > 32 << 20 {
+        if pending.count > (synced ? 120 : 12) || pendingBytes > 32 << 20 {
             Log.warn("decoder is not keeping up (\(pending.count) frames queued), waiting for a keyframe")
             dropPending()
             releaseSession()
@@ -185,7 +187,7 @@ final class VideoDecoder {
             askKeyframe(force: true)
             return
         }
-        if sync.enabled { p.ack() }
+        if synced { p.ack() }
         feed()
     }
 
@@ -273,6 +275,8 @@ final class VideoDecoder {
     }
 
     private func releaseSession() {
+        // 换格式或重连后可能仍是同一个显示层，旧流的定时显示也必须作废。
+        lastDisplayed = displaySerial
         if let s = session {
             VTDecompressionSessionInvalidate(s)
         }
@@ -333,20 +337,23 @@ final class VideoDecoder {
         if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true) as? [NSMutableDictionary], let a = arr.first {
             a[kCMSampleAttachmentKey_DisplayImmediately] = true
         }
+        displaySerial += 1
+        let serial = displaySerial
         let enqueue = {
+            // 声音停了或时钟调整后，新帧可能先到显示时间，不能再倒退到旧帧。
+            guard serial > self.lastDisplayed, self.layer === layer else { return }
+            self.lastDisplayed = serial
             let r = layer.sampleBufferRenderer
             if r.status == .failed { r.flush() }
             r.enqueue(sb)
             self.framesShown += 1
             if self.framesShown == 1 { self.onFirstFrame?() }
         }
-        if sync.enabled {
-            let now = Clock.nowNs
-            let due = sync.renderTimeNs(hostUs: pts, nowNs: now)
-            if due - now > 2_000_000 {
-                queue.asyncAfter(deadline: .now() + .nanoseconds(Int(due - now))) { if self.layer === layer { enqueue() } }
-                return
-            }
+        let now = Clock.nowNs
+        let due = sync.renderTimeNs(hostUs: pts, nowNs: now)
+        if due - now > 2_000_000 {
+            queue.asyncAfter(deadline: .now() + .nanoseconds(Int(due - now)), execute: enqueue)
+            return
         }
         enqueue()
     }

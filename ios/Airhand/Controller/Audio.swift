@@ -120,9 +120,8 @@ final class AudioIO {
 final class AudioPlayer {
     private let sync: AvSync
     private let token: Int64
-    private let onFailure: (String) -> Void
     private let queue = DispatchQueue(label: "airhand.audio.decode", qos: .userInteractive)
-    private var decoder: OpusDecoder?
+    private let decoder: OpusDecoder
     private var lock = os_unfair_lock()
     private let jitter = JitterBuffer()
     private var lastPcmNs = Clock.nowNs
@@ -132,17 +131,10 @@ final class AudioPlayer {
     private var decodedFrames = 0, loggedFrames = 0, peak = 0, playedFrames = 0
     #endif
 
-    init(sync: AvSync, token: Int64, onFailure: @escaping (String) -> Void) {
+    init(sync: AvSync, token: Int64) throws {
         self.sync = sync
         self.token = token
-        self.onFailure = onFailure
-        do {
-            decoder = try OpusDecoder(channels: 2)
-        } catch {
-            onFailure("\(error)")
-            running = false
-            return
-        }
+        decoder = try OpusDecoder(channels: 2)
         AudioIO.shared.setPlayer { [weak self] n, l, r, outNs in
             self?.render(n, l, r, outNs) ?? { for i in 0..<n { l[i] = 0; r[i] = 0 } }()
         }
@@ -159,7 +151,7 @@ final class AudioPlayer {
     }
 
     private func decode(_ p: AudioPacket) {
-        guard running, let decoder else { return }
+        guard running else { return }
         let frames = p.data.withUnsafeBytes { decoder.decode($0) }
         guard frames > 0 else { return }
         #if DEBUG
@@ -173,8 +165,11 @@ final class AudioPlayer {
         #endif
         // 第一包会裁掉编码器前瞻：裁掉的是开头的采样
         let skipped = max(960 - frames, 0)
+        // 在解码队列取同步目标，声卡的实时回调不必每次都等视频统计的锁。
+        let extra = sync.extraMs
         decoder.pcm.withUnsafeBufferPointer { pcm in
             os_unfair_lock_lock(&lock)
+            jitter.setExtraDelay(extra)
             jitter.push(pcm, frames: frames, start: p.start, hostUs: p.ptsUs + Int64(skipped) * 1_000_000 / 48000,
                         arrivedMs: Double(p.arrivedNs) / 1e6)
             lastPcmNs = Clock.nowNs
@@ -185,7 +180,6 @@ final class AudioPlayer {
     private func render(_ n: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ outNs: Int64) {
         let now = Clock.nowNs
         os_unfair_lock_lock(&lock)
-        jitter.setExtraDelay(sync.extraMs)
         let clock = jitter.pull(left: l, right: r, frames: n, finishBurst: now - lastPcmNs > 100_000_000)
         #if DEBUG
         if clock != nil { playedFrames += n }

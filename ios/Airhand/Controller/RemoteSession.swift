@@ -109,7 +109,6 @@ final class RemoteSession {
     @ObservationIgnored let sync = AvSync()
     @ObservationIgnored private(set) var decoder: VideoDecoder!
     @ObservationIgnored private var audio: AudioPlayer?
-    @ObservationIgnored private var audioToken: Int64 = 0
     @ObservationIgnored private let audioLock = NSLock()
     @ObservationIgnored private var mic: MicCapture?
     @ObservationIgnored private var sender: InputSender!
@@ -141,7 +140,8 @@ final class RemoteSession {
         hostOs = saved?.hostOs ?? ""
         audioOn = app.settings.audio
         avSyncOn = app.settings.avSync
-        let codec = VideoDecoder.decodable.first { Codec.priority.contains($0) } ?? .h264
+        // 握手和 Hello 后使用同一套偏好，避免先按 H.264 启动再马上重建编解码器。
+        let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
         quality = Preset.of(app.settings.preset).quality(codec)
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
@@ -385,7 +385,7 @@ final class RemoteSession {
                 audioLock.lock()
                 let a = audio
                 audioLock.unlock()
-                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.subdata(in: hl..<b.count), arrivedNs: Clock.nowNs))
+                a?.submit(AudioPacket(start: start, ptsUs: pts, data: b.dropFirst(hl), arrivedNs: Clock.nowNs))
             default: break
             }
         }
@@ -602,9 +602,12 @@ final class RemoteSession {
     var usableCodecs: [Codec] { Codec.priority.filter { (hello?.codecs ?? []).contains($0) && VideoDecoder.decodable.contains($0) } }
 
     private func pickCodec(_ host: [Codec]) -> Codec {
-        let usable = Codec.priority.filter { host.contains($0) && VideoDecoder.decodable.contains($0) }
-        if let p = Codec.fromWire(app?.settings.codec), usable.contains(p) { return p }
-        return usable.first ?? .h264
+        Self.preferredCodec(local: VideoDecoder.decodable, host: host, preferred: Codec.fromWire(app?.settings.codec))
+    }
+
+    static func preferredCodec(local: [Codec], host: [Codec] = Codec.priority, preferred: Codec?) -> Codec {
+        if let preferred, local.contains(preferred), host.contains(preferred) { return preferred }
+        return Codec.priority.first { local.contains($0) && host.contains($0) } ?? .h264
     }
 
     /// 选编码格式（nil = 自动）：记进设置，以后的会话也用它
@@ -633,9 +636,8 @@ final class RemoteSession {
         avSyncOn = on
         app?.settings.avSync = on
         audioLock.lock()
-        let playing = audio != nil
+        sync.setEnabled(on && audio != nil)
         audioLock.unlock()
-        sync.setEnabled(on && playing)
         decoder.refreshTiming()
     }
 
@@ -644,21 +646,19 @@ final class RemoteSession {
         audioLock.lock()
         if audio == nil {
             let token = sync.reset()
-            audioToken = token
-            sync.setEnabled(avSyncOn)
-            audio = AudioPlayer(sync: sync, token: token) { [weak self] error in
-                guard let self else { return }
-                self.audioLock.lock()
-                if self.audioToken == token {
-                    self.audio = nil
-                    self.audioToken = self.sync.reset()
-                    self.sync.setEnabled(false)
-                }
-                self.audioLock.unlock()
-                self.decoder.refreshTiming()
-                self.main { self.audioError = error }
+            do {
+                audio = try AudioPlayer(sync: sync, token: token)
+                sync.setEnabled(avSyncOn)
+                main { self.audioError = nil }
+            } catch {
+                // 初始化失败不能同步回调再取 audioLock，否则连收画面的线程也会卡住。
+                sync.setEnabled(false)
+                audioLock.unlock()
+                decoder.refreshTiming()
+                main { self.audioError = String(describing: error) }
+                command { Commands.audio($0, false) }
+                return
             }
-            main { self.audioError = nil }
         }
         audioLock.unlock()
         if tell { command { Commands.audio($0, true) } }
@@ -667,12 +667,11 @@ final class RemoteSession {
     private func stopAudio() {
         command { Commands.audio($0, false) }
         audioLock.lock()
-        let a = audio
+        audio?.release()
         audio = nil
-        audioToken = sync.reset()
-        audioLock.unlock()
-        a?.release()
+        _ = sync.reset()
         sync.setEnabled(false)
+        audioLock.unlock()
         decoder.refreshTiming()
     }
 

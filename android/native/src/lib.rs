@@ -16,9 +16,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use airhand_mobile::terminal;
+use airhand_proto::media::Kind;
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
-use jni::objects::{JByteBuffer, JClass, JString};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jstring};
 
 use ctl::Ctl;
@@ -189,17 +190,35 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollSession(
     h: jlong,
     sid: jint,
     timeout_ms: jint,
+    video: JByteArray,
+    video_size: JIntArray,
 ) -> jbyteArray {
     let Some(c) = ctl(h) else {
         return std::ptr::null_mut();
     };
-    match guard(None, || c.poll_session(sid as u32, timeout(timeout_ms))) {
-        Some(b) => env
-            .byte_array_from_slice(&b)
-            .map(|a| a.into_raw())
-            .unwrap_or(std::ptr::null_mut()),
-        None => std::ptr::null_mut(),
+    let Some(b) = guard(None, || c.poll_session(sid as u32, timeout(timeout_ms))) else {
+        return std::ptr::null_mut();
+    };
+    // 只复用头完整、放得下的视频包。其它消息仍返回精确长度的数组，不需要跟踪它们的生命周期。
+    if !video.is_null()
+        && !video_size.is_null()
+        && Kind::of(&b) == Some(Kind::Video)
+        && b.len() <= env.get_array_length(&video).unwrap_or(0) as usize
+    {
+        // SAFETY: jbyte 和 u8 都是单字节，set_byte_array_region 在返回前复制完。
+        let bytes = unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<i8>(), b.len()) };
+        if env.set_byte_array_region(&video, 0, bytes).is_err()
+            || env
+                .set_int_array_region(&video_size, 0, &[b.len() as jint])
+                .is_err()
+        {
+            return std::ptr::null_mut();
+        }
+        return video.into_raw();
     }
+    env.byte_array_from_slice(&b)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
