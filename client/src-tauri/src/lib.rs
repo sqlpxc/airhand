@@ -653,6 +653,8 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             }
         }
         #[cfg(target_os = "macos")]
+        "repair_awdl" => do_action(app, Action::RepairAwdl),
+        #[cfg(target_os = "macos")]
         "receive_files" => {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || clipfiles::macos::choose(&handle));
@@ -662,7 +664,16 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         #[cfg(target_os = "macos")]
         "uninstall" => do_action(app, Action::Uninstall),
         "quit" => quit(app),
-        _ => {}
+        _ => {
+            let state = app.state::<AppState>();
+            // 执行前放开状态的读锁：安装隔空投送组件时会立即更新状态。
+            let action = tray::toggle_action(&state.hub.borrow(), id);
+            if let Some(action) = action {
+                do_action(app, action);
+                // 系统会自动翻转勾选。先按实际状态刷新，取消安装或保存失败也不会留下错误的勾。
+                state.hub.send_modify(|_| {});
+            }
+        }
     }
 }
 

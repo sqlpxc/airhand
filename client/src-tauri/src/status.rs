@@ -280,7 +280,7 @@ fn autostart(_: &AppStatus) -> Option<AutostartView> {
 }
 
 #[cfg(target_os = "macos")]
-fn awdl() -> Option<AwdlView> {
+pub(crate) fn awdl() -> Option<AwdlView> {
     use crate::awdl::Installed;
     let v = crate::awdl::view();
     let problem = match (v.installed, &v.error) {
@@ -299,7 +299,7 @@ fn awdl() -> Option<AwdlView> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn awdl() -> Option<AwdlView> {
+pub(crate) fn awdl() -> Option<AwdlView> {
     None
 }
 

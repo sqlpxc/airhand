@@ -1139,7 +1139,7 @@ fn theme_note() -> String {
     )
 }
 
-/// 保存"结束远程后锁屏"（主窗口的设置里切换的）
+/// 保存"结束远程后锁屏"（托盘菜单或主窗口的设置里切换的）
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
         put_lock_on_end(doc, on);
@@ -1155,8 +1155,8 @@ fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
 /// `lock_on_end` 前面的说明
 fn lock_on_end_note() -> String {
     tr!(
-        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在主窗口的设置 → 本机里切换时记下\n",
-        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the main window's Settings → This device\n"
+        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单或设置 → 本机里切换时记下\n",
+        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the tray menu or Settings → This device\n"
     )
 }
 
@@ -1207,8 +1207,8 @@ fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
 /// `prevent_sleep` 前面的说明
 fn prevent_sleep_note() -> String {
     tr!(
-        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在主窗口的设置 → 本机里切换时记下\n",
-        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch it in the main window's Settings → This device\n"
+        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏或设置 → 本机里切换时记下\n",
+        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch it in the menu bar or Settings → This device\n"
     )
 }
 
@@ -1229,8 +1229,8 @@ fn put_pause_awdl(doc: &mut DocumentMut, on: bool) {
 /// `pause_awdl` 前面的说明
 fn pause_awdl_note() -> String {
     tr!(
-        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在主窗口的设置 → 本机里打开、关掉时记下\n",
-        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch it in the main window's Settings → This device\n"
+        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏或设置 → 本机里切换时记下\n",
+        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch it in the menu bar or Settings → This device\n"
     )
 }
 
