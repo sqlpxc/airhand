@@ -59,7 +59,7 @@ internal fun presetName(p: Preset): String = stringResource(
     },
 )
 
-private enum class Parameter(val title: Int, val hint: Int, val choices: List<Int>) {
+internal enum class QualityParameter(val title: Int, val hint: Int, val choices: List<Int>) {
     SHORT(R.string.hud_resolution, R.string.quality_short_hint, listOf(540, 720, 1080, 1440, 2160, 0)),
     FPS(R.string.hud_fps, R.string.quality_fps_hint, listOf(24, 30, 45, 60, 90, 120)),
     BITRATE(R.string.hud_bitrate, R.string.quality_bitrate_hint, listOf(500, 2000, 4000, 8000, 16000, 30000, 50000)),
@@ -93,7 +93,7 @@ private enum class Parameter(val title: Int, val hint: Int, val choices: List<In
     }
 }
 
-/** 默认画质与正在播放的会话共用。所有数字都可以直接编辑，预设只是一次填好四个参数。 */
+/** 手机的默认画质与正在播放的会话共用。所有数字都可以直接编辑，预设只是一次填好四个参数。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QualityControls(
@@ -106,7 +106,7 @@ internal fun QualityControls(
 ) {
     val colors = MaterialTheme.colorScheme
     val preset = Preset.match(q)
-    var editing by rememberSaveable { mutableStateOf<Parameter?>(null) }
+    var editing by rememberSaveable { mutableStateOf<QualityParameter?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(if (inSession) R.string.menu_quality else R.string.default_quality),
@@ -119,7 +119,7 @@ internal fun QualityControls(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Parameter.entries.forEach { param ->
+            QualityParameter.entries.forEach { param ->
                 Surface(
                     onClick = { editing = param },
                     shape = RoundedCornerShape(14.dp),
@@ -179,7 +179,7 @@ internal fun QualityControls(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ParameterDialog(param: Parameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
+private fun ParameterDialog(param: QualityParameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
     fun selected(n: Int) = param.input(n).let { TextFieldValue(it, TextRange(0, it.length)) }
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(selected(initial)) }
     val value = param.parse(field.text)
@@ -196,13 +196,13 @@ private fun ParameterDialog(param: Parameter, initial: Int, onDismiss: () -> Uni
                     singleLine = true,
                     isError = value == null,
                     label = { Text(when (param) {
-                        Parameter.SHORT -> stringResource(R.string.quality_short)
-                        Parameter.FPS -> "fps"
-                        Parameter.BITRATE -> "Mbps"
+                        QualityParameter.SHORT -> stringResource(R.string.quality_short)
+                        QualityParameter.FPS -> "fps"
+                        QualityParameter.BITRATE -> "Mbps"
                     }) },
                     supportingText = { Text(stringResource(param.hint)) },
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = if (param == Parameter.BITRATE) KeyboardType.Decimal else KeyboardType.Number,
+                        keyboardType = if (param == QualityParameter.BITRATE) KeyboardType.Decimal else KeyboardType.Number,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { value?.let(onApply) }),

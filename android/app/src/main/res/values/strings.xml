@@ -682,6 +682,10 @@
     <string name="tv_enter_code_hint">Use the remote\'s number keys or the keypad below</string>
     <string name="tv_recent">Recent</string>
     <string name="tv_recent_empty">Devices you connect to show up here</string>
+    <string name="tv_edit_hint">Press OK to edit, then select Save to apply your changes</string>
+    <string name="tv_done">Done</string>
+    <string name="tv_quality_preset">Preset</string>
+    <string name="tv_quality_hint">Use the arrows to choose · OK to apply</string>
     <string name="tv_session_hint">Press OK for the menu · Back to disconnect</string>
     <string name="tv_sound">Sound</string>
     <string name="tv_info">Connection info</string>

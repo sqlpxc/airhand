@@ -226,6 +226,7 @@ fun EditTextDialog(
     validate: (String) -> String? = { null },
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    confirmLabel: String = stringResource(R.string.save),
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
@@ -255,7 +256,7 @@ fun EditTextDialog(
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )

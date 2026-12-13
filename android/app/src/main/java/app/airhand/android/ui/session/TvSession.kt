@@ -76,9 +76,9 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
-import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -349,21 +349,13 @@ private fun TvMenu(
             showQuality = true
         }
         if (showQuality) {
-            AlertDialog(
-                onDismissRequest = { showQuality = false },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        QualityControls(
-                            q = q,
-                            preferred = Codec.fromWire(settings.codec),
-                            available = if (hello != null) session.usableCodecs() else emptyList(),
-                            onQuality = session::setQuality,
-                            onCodec = session::setCodec,
-                            inSession = true,
-                        )
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showQuality = false }) { Text(stringResource(R.string.close)) } },
+            TvQualityDialog(
+                q = q,
+                preferred = Codec.fromWire(settings.codec),
+                available = if (hello != null) session.usableCodecs() else emptyList(),
+                onQuality = session::setQuality,
+                onCodec = session::setCodec,
+                onDismiss = { showQuality = false },
             )
         }
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
