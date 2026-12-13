@@ -3,7 +3,6 @@ import {
   type RefObject,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -34,6 +33,7 @@ import {
   IconMic,
   IconMicOff,
   IconMonitor,
+  IconExtension,
   IconMouse,
   IconPointer,
   IconPopIn,
@@ -348,20 +348,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </>
           )}
-          {(s.displays.length > 1 || s.extensionState !== null) && (
+          {s.extension && <span className="badge" title={t("extension.on")}>
+            <IconExtension size={16} />{t("connect.extension")} · {s.extension.width}×{s.extension.height}
+          </span>}
+          {!s.extension && s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
                 <IconMonitor size={17} />
                 <span>
-                  {s.extensionActive ? t("extension.toggle") : showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
+                  {showingAll ? t("session.allDisplays") : t("session.display", { n: s.currentDisplay + 1 })}
                 </span>
-                {s.extensionState === "failed" && <IconWarn size={14} />}
                 <IconChevron size={14} />
               </button>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.extensionState !== null && <ExtensionToggle s={s} />}
-                  {!s.extensionActive && s.displays.length > 1 && s.displays.map((d) => {
+                  {s.displays.map((d) => {
                     const popped = s.isPopped(d.index);
                     const canPop = s.canPopOut(d.index);
                     return (
@@ -410,7 +411,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       </div>
                     );
                   })}
-                  {!s.extensionActive && s.canShowAll && (
+                  {s.canShowAll && (
                     <>
                       <div className="dd-sep" />
                       <label className="dd-item toggle">
@@ -780,7 +781,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
         }}
       >
-        {!s.application ? <CanvasHost s={s} interactive={live} /> : live && (
+        {live && s.extension && s.extensionState !== "on" ? <ExtensionStatus s={s} />
+          : !s.application ? <CanvasHost s={s} interactive={live} /> : live && (
           !s.appWindow ? <ApplicationPicker s={s} /> : detachedApp ? <DetachedApplication s={s} /> : (
             <>
               <CanvasHost s={s} interactive={s.appInteractive} />
@@ -968,28 +970,19 @@ function micHint(s: RemoteSession): string {
   }
 }
 
-/** 复用显示器菜单里的原生复选框样式，状态由对方确认 */
-function ExtensionToggle({ s }: { s: RemoteSession }) {
-  const id = useId();
+function ExtensionStatus({ s }: { s: RemoteSession }) {
   const state = s.extensionState;
-  if (state === null) return null;
-  const hint = state === "unavailable" ? t(s.hostPlatform === "mac" ? "extension.unavailableMac" : "privacy.unavailable")
-    : state === "privacy" ? t("extension.privacy")
-    : !s.extensionUsable ? t("extension.popouts")
-    : t(`extension.${state}`);
+  const waiting = state === null || state === "starting";
+  const hint = waiting ? t("extension.starting") : state === "unavailable" ? t("problem.extensionUnavailable")
+    : state === "privacy" ? t("extension.privacy") : t("extension.failed");
   return (
-    <label className={`dd-item toggle ${s.extensionUsable ? "" : "disabled"}`} htmlFor={id}>
-      <span>
-        <span id={`${id}-title`}>{t("extension.toggle")}</span>
-        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint}</span>
-      </span>
-      <input
-        id={id} type="checkbox" {...{ switch: "" }} role="switch" className="switch"
-        aria-labelledby={`${id}-title`} aria-describedby={`${id}-hint`}
-        checked={s.extensionActive} disabled={!s.extensionUsable}
-        onChange={(e) => s.setExtension(e.target.checked)}
-      />
-    </label>
+    <div className="stage-overlay">
+      <div className="overlay-card" role="status">
+        {waiting ? <span className="spinner" /> : <IconWarn size={22} />}
+        <p>{hint}</p>
+        <button className="ghost-btn" onClick={() => closeTab(s.id)}>{t("common.disconnect")}</button>
+      </div>
+    </div>
   );
 }
 
@@ -1062,6 +1055,7 @@ function SwitcherItem({ s, active, onPick }: { s: Session; active: boolean; onPi
         <span className={`dot ${s.state}`} />
         <span className="ellipsis">{title}</span>
         {s.kind === "desktop" && s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
+        {s.kind === "desktop" && s.extension && <span className="badge">{t("connect.extension")}</span>}
       </span>
       <span className="muted small">{s.state === "live" ? fmtCode(s.code) : sessionStateText(s)}</span>
     </button>

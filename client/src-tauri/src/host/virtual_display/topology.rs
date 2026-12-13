@@ -673,8 +673,19 @@ mod tests {
             ]),
         };
         assert!(extension_path(&cfg, &mut displays).is_none());
-        let next = extended_config(&cfg, &mut displays, Mode::default()).unwrap();
+        let next = extended_config(
+            &cfg,
+            &mut displays,
+            Mode {
+                width: 1080,
+                height: 2400,
+                hz: 60,
+            },
+        )
+        .unwrap();
         let vd = extension_path(&next, &mut displays).expect("separate desktop");
+        let m = source_mode(&next, vd).unwrap();
+        assert_eq!((m.width, m.height), (1080, 2400));
         assert_eq!(source(vd), (0, 2));
         assert_eq!(next.paths.len(), 3);
         for (i, (x, y)) in [(0, 0), (1600, -100), (3200, -100)].into_iter().enumerate() {

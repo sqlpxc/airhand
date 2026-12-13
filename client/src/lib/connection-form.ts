@@ -16,3 +16,21 @@ export function pasteCodes(text: string, code: string, start: number, end: numbe
 export function requestsPairing(kind?: string) {
   return kind === "pairingRequired" || kind === "pairingFailed" || kind === "pairingUnavailable" || kind === "hostKeyChanged";
 }
+
+export interface ResolutionDraft { local: boolean; width: string; height: string }
+
+/** 浏览器报告的是屏幕而非窗口的 CSS 像素，换算为设备像素。 */
+export function screenResolution() {
+  const scale = globalThis.devicePixelRatio || 1;
+  return {
+    width: Math.round((globalThis.screen?.width ?? 0) * scale),
+    height: Math.round((globalThis.screen?.height ?? 0) * scale),
+  };
+}
+
+export function extensionResolution(draft: ResolutionDraft, screen = screenResolution()) {
+  if (!draft.local && (!/^\d+$/.test(draft.width) || !/^\d+$/.test(draft.height))) return null;
+  const { width, height } = draft.local ? screen : { width: Number(draft.width), height: Number(draft.height) };
+  return width >= 320 && width <= 8192 && height >= 320 && height <= 8192 && width * height <= 8192 * 4320
+    ? { width, height } : null;
+}

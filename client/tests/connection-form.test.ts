@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codeDigits, pasteCodes, requestsPairing, validControlCode, validPairing } from "../src/lib/connection-form.ts";
+import { codeDigits, extensionResolution, pasteCodes, requestsPairing, validControlCode, validPairing } from "../src/lib/connection-form.ts";
+
+test("扩展屏使用本机实际像素或自定义尺寸，支持竖屏，拒绝无效和超大尺寸", () => {
+  const custom = (width: string, height: string) => extensionResolution({ local: false, width, height });
+  assert.deepEqual(custom("1080", "1920"), { width: 1080, height: 1920 });
+  for (const width of ["", "0", "319", "8193", "1e3", "1234.5", "-900"]) {
+    assert.equal(custom(width, "1080"), null);
+  }
+  assert.equal(custom("8192", "4321"), null);
+  assert.equal(custom("1920", "0"), null);
+  Object.assign(globalThis, { screen: { width: 1440, height: 900 }, devicePixelRatio: 2 });
+  try {
+    assert.deepEqual(extensionResolution({ local: true, width: "", height: "" }), { width: 2880, height: 1800 });
+  } finally {
+    Reflect.deleteProperty(globalThis, "screen");
+    Reflect.deleteProperty(globalThis, "devicePixelRatio");
+  }
+});
 
 test("控制码首位不能为 0，配对码保留前导零", () => {
   assert.equal(codeDigits("１２３ ４５６"), "123456");

@@ -9,7 +9,7 @@ import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useStore } from "../lib/store";
 import devicesIllustration from "./devices.svg";
-import { IconAppWindow, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
 
 /** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
 export function DeviceList() {
@@ -110,8 +110,8 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   useSession(session);
   const [editing, setEditing] = useState(false);
   const title = deviceTitle(device);
-  const action = mode === "application" ? t("apps.choose") : mode === "viewOnly" ? t("connect.viewOnly") : "";
-  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : IconMonitor;
+  const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
+  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : mode === "extension" ? IconExtension : IconMonitor;
   const preset = device.quality && matchPreset(device.quality);
   const status = session
     ? session.state === "live" ? t("devices.open") : sessionStateText(session)

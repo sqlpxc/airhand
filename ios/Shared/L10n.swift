@@ -113,13 +113,16 @@ enum L {
         "mic_unavailable": "对方现在不能接收麦克风", "mic_busy": "另一台设备正在使用对方的麦克风", "mic_denied": "没有麦克风权限，请在系统设置里允许",
         "mic_on_toast": "麦克风已打开，对方能听到你",
         // 防窥模式（Windows、Mac 被控端）
-        "extension_toggle": "无线扩展屏",
+        "extension_mode": "扩展屏幕",
+        "extension_resolution": "扩展屏分辨率",
+        "extension_local": "使用本机屏幕分辨率", "extension_custom": "自定义",
+        "extension_width": "宽度 (px)", "extension_height": "高度 (px)",
+        "extension_invalid": "请使用自定义分辨率，宽和高均为 320–8192 的整数，总像素不超过 8192 × 4320。",
         "extension_off": "把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用",
         "extension_starting": "正在添加独立显示器，画面会自动切换",
-        "extension_on": "可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面",
-        "extension_privacy": "请先关闭防窥模式",
-        "extension_failed": "无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试",
-        "extension_unavailable_mac": "这台 Mac 无法创建虚拟显示器",
+        "extension_privacy": "扩展屏与防窥模式不能同时使用。请关闭防窥模式后重新连接。",
+        "extension_failed": "无法使用此分辨率的扩展屏。请确认电脑主屏已点亮，且其他扩展屏会话使用相同分辨率，然后重新连接。",
+        "problem_extension_unavailable": "对方无法创建扩展屏。请使用 Mac 或为所有用户安装了 Airhand 和虚拟显示器驱动的 Windows 电脑，并更新两端的 Airhand。",
         "privacy_toggle": "防窥模式",
         "privacy_off": "打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复",
         "privacy_off_mac": "打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复",
@@ -344,13 +347,16 @@ enum L {
         "clipboard_empty": "No text in the clipboard",
         "mic_unavailable": "The remote can't take a microphone right now", "mic_busy": "Another device is using the remote microphone", "mic_denied": "Microphone access denied. Allow it in Settings",
         "mic_on_toast": "Microphone on — they can hear you",
-        "extension_toggle": "Wireless second display",
+        "extension_mode": "Extend display",
+        "extension_resolution": "Second display resolution",
+        "extension_local": "Match this screen", "extension_custom": "Custom",
+        "extension_width": "Width (px)", "extension_height": "Height (px)",
+        "extension_invalid": "Use whole numbers from 320 to 8192 and no more than 8192 × 4320 pixels in total.",
         "extension_off": "Use this device as an extra monitor without changing what you see on the computer",
         "extension_starting": "Adding a display. The picture will switch automatically",
-        "extension_on": "Drag windows here from the computer. Arrange the screens in its display settings. Turn off to return to your previous view",
-        "extension_privacy": "Turn off privacy mode first",
-        "extension_failed": "Could not extend the desktop. Check that the main display is on and the displays are set to extend, then try again",
-        "extension_unavailable_mac": "This Mac cannot create a virtual display",
+        "extension_privacy": "Turn off privacy mode and reconnect to extend the display.",
+        "extension_failed": "Could not extend at this resolution. Check that the main display is on and other second display sessions use the same resolution, then reconnect.",
+        "problem_extension_unavailable": "Use a Mac or a Windows host with Airhand and the virtual display driver installed for all users. Update Airhand on both devices.",
         "privacy_toggle": "Privacy mode",
         "privacy_off": "Blanks all of the remote computer's monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect",
         "privacy_off_mac": "Blanks all of the remote Mac's displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect",
@@ -513,6 +519,7 @@ enum Messages {
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
         case "applicationUnavailable": return L.t("problem_application_unavailable")
+        case "extensionUnavailable": return L.t("problem_extension_unavailable")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")

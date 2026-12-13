@@ -143,6 +143,7 @@ data class Settings(
     val preferTerminal: Boolean = false,
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
+    val preferExtension: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -193,6 +194,7 @@ data class Settings(
         .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("preferViewOnly", preferViewOnly)
+        .put("preferExtension", preferExtension)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -249,6 +251,7 @@ data class Settings(
                 terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }
     }

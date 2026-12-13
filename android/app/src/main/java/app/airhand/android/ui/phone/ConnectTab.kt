@@ -4,6 +4,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.view.Surface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -42,6 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -61,7 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +83,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
@@ -94,6 +100,23 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.launch
+
+private data class PairingPrompt(val code: String, val problem: Problem, val mode: Mode?, val extension: ExtensionResolution? = null)
+
+/** Display.Mode 按设备的自然方向报告物理像素，旋转 90/270 度时交换宽高。 */
+@Composable
+private fun screenResolution(): ExtensionResolution {
+    val display = LocalView.current.display
+    val config = LocalConfiguration.current
+    val metrics = LocalContext.current.resources.displayMetrics
+    return remember(display, config) {
+        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
+        val mode = display.mode
+        if (display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270) {
+            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
+        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
+    }
+}
 
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
@@ -123,7 +146,12 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var serverDetails by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<SavedDevice?>(null) }
     // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
-    var askUser by remember { mutableStateOf<Triple<String, Problem, Mode?>?>(null) }
+    var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
+    var matchScreen by rememberSaveable { mutableStateOf(true) }
+    var width by rememberSaveable { mutableStateOf("1920") }
+    var height by rememberSaveable { mutableStateOf("1080") }
+    var sizeError by remember { mutableStateOf(false) }
+    val screen = screenResolution()
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     val clipHasText = rememberClipHasText()
@@ -134,7 +162,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Failed) {
             error = Messages.problem(ctx, phase.reason)
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = Triple(s.code, phase.reason, s.mode)
+            if (phase.reason.needsPairing) askUser = PairingPrompt(s.code, phase.reason, s.mode, s.extension)
             app.endSession(s)
         }
         // 连上了：这台已经在“我的设备”里，输入框清空
@@ -146,7 +174,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             if (p is RemoteSession.Phase.Failed) {
                 error = Messages.problem(ctx, p.reason)
                 errorCode = t.code
-                if (p.reason.needsPairing) askUser = Triple(t.code, p.reason, null)
+                if (p.reason.needsPairing) askUser = PairingPrompt(t.code, p.reason, null)
                 app.endTerminal(t)
             }
             if (p is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
@@ -160,9 +188,17 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             errorCode = c
             return
         }
+        val resolution = if (mode == Mode.EXTENSION) {
+            val size = if (matchScreen) screen else ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+            if (!size.valid) {
+                sizeError = true
+                return
+            }
+            size
+        } else null
         // 已经在连这台了（连点两下、输入法重复提交）
         val cur = app.session.value
-        if (cur != null && cur.code == parsed && cur.mode == mode) {
+        if (cur != null && cur.code == parsed && cur.mode == mode && cur.extension == resolution) {
             when (cur.phase.value) {
                 RemoteSession.Phase.Live, is RemoteSession.Phase.Reconnecting -> {
                     ctx.startActivity(Intent(ctx, SessionActivity::class.java))
@@ -174,7 +210,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         error = null
         errorCode = null
-        app.startSession(parsed, mode)
+        app.startSession(parsed, mode, extension = resolution)
         focus.clearFocus()
     }
 
@@ -213,14 +249,22 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
     // 输满、粘贴和点设备行都按同一模式连接。切到终端时保留原来的仅观看偏好。
     val settings by app.settings.flow.collectAsState()
-    val desktopMode = if (settings.preferViewOnly) Mode.VIEW_ONLY else Mode.CONTROL
+    val desktopMode = when {
+        settings.preferViewOnly -> Mode.VIEW_ONLY
+        settings.preferExtension -> Mode.EXTENSION
+        else -> Mode.CONTROL
+    }
     val selected = if (settings.preferTerminal) null else desktopMode
     fun go(c: String, mode: Mode? = selected) = if (mode == null) openTerminal(c) else connect(c, mode)
 
     fun choose(mode: Mode?) {
         if (selected != mode) {
             app.updateSettings {
-                it.copy(preferTerminal = mode == null, preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY)
+                it.copy(
+                    preferTerminal = mode == null,
+                    preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY,
+                    preferExtension = if (mode == null) it.preferExtension else mode == Mode.EXTENSION,
+                )
             }
         }
     }
@@ -246,7 +290,11 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
-                    status = stringResource(if (s.viewOnly) R.string.view_only else R.string.session_active),
+                    status = stringResource(when (s.mode) {
+                        Mode.VIEW_ONLY -> R.string.view_only
+                        Mode.EXTENSION -> R.string.extension_mode
+                        else -> R.string.session_active
+                    }),
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },
                     onDisconnect = { app.endSession(s) },
                 )
@@ -281,19 +329,23 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((mode, label) in listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only, null to R.string.terminal)) {
-                            val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
-                            ModeButton(
-                                primary = selected == mode,
-                                enabled = busyCode == null && termBusyCode == null,
-                                onClick = { choose(mode) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                if (busy != null && busy == Code.parse(code)) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                } else {
-                                    Text(stringResource(label))
+                    val modes = listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only,
+                        Mode.EXTENSION to R.string.extension_mode, null to R.string.terminal)
+                    for (row in modes.chunked(if (LocalConfiguration.current.screenWidthDp < 480) 2 else 4)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for ((mode, label) in row) {
+                                val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
+                                ModeButton(
+                                    primary = selected == mode,
+                                    enabled = busyCode == null && termBusyCode == null,
+                                    onClick = { choose(mode) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    if (busy != null && busy == Code.parse(code)) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                                    } else {
+                                        Text(stringResource(label))
+                                    }
                                 }
                             }
                         }
@@ -301,6 +353,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     Text(
                         stringResource(when (selected) {
                             Mode.VIEW_ONLY -> R.string.view_only_hint
+                            Mode.EXTENSION -> R.string.extension_off
                             null -> R.string.terminal_connect_hint
                             else -> R.string.control_hint
                         }),
@@ -308,6 +361,40 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
                     )
+                    if (selected == Mode.EXTENSION) {
+                        val enabled = busyCode == null && termBusyCode == null
+                        Text(stringResource(R.string.extension_resolution), style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ModeButton(matchScreen, enabled, { matchScreen = true; sizeError = false }, Modifier.weight(1f)) {
+                                Text(stringResource(R.string.extension_local))
+                            }
+                            ModeButton(!matchScreen, enabled, { matchScreen = false; sizeError = false }, Modifier.weight(1f)) {
+                                Text(stringResource(R.string.extension_custom))
+                            }
+                        }
+                        if (matchScreen) {
+                            Text("${screen.width} × ${screen.height} px", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                for (isWidth in listOf(true, false)) {
+                                    OutlinedTextField(
+                                        value = if (isWidth) width else height,
+                                        onValueChange = {
+                                            if (it.all(Char::isDigit)) {
+                                                if (isWidth) width = it else height = it
+                                                sizeError = false
+                                            }
+                                        },
+                                        label = { Text(stringResource(if (isWidth) R.string.extension_width else R.string.extension_height)) },
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        singleLine = true, enabled = enabled, isError = sizeError, modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                        if (sizeError) Text(stringResource(R.string.extension_invalid), color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.connect_hint), Modifier.weight(1f).padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
                         if (code.length == 6) {
@@ -396,7 +483,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     }
 
     // 对方要配对码、或者对方的身份变了（用户确认是重装了之后重新配对）：输入对方托盘菜单里的配对码再连
-    askUser?.let { (c, p, mode) ->
+    askUser?.let { (c, p, mode, extension) ->
         val hint = stringResource(R.string.pairing_hint)
         EditTextDialog(
             title = stringResource(R.string.pairing_title),
@@ -414,7 +501,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 if (mode == null) {
                     app.startTerminal(c, pairing = it.filter(Char::isDigit))
                 } else {
-                    app.startSession(c, mode, pairing = it.filter(Char::isDigit))
+                    app.startSession(c, mode, pairing = it.filter(Char::isDigit), extension = extension)
                 }
             },
         )
@@ -615,6 +702,7 @@ private fun DeviceRow(
             val action = stringResource(when (primary) {
                 null -> if (terminalAvailable) R.string.terminal else R.string.terminal_computer_only
                 Mode.VIEW_ONLY -> R.string.view_only
+                Mode.EXTENSION -> R.string.extension_mode
                 else -> R.string.control
             })
             val sub = listOf(action, Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")

@@ -133,7 +133,7 @@ impl Plan {
     }
 
     /// 停用虚拟显示器（刚失败过的话先等着）
-    fn disable(&self, now: Instant) -> Step {
+    pub(super) fn disable(&self, now: Instant) -> Step {
         if self.retry_at.is_some_and(|t| now < t) {
             Step::Backoff
         } else {

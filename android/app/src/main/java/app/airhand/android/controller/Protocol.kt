@@ -1,6 +1,7 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.Quality
 import org.json.JSONArray
 import org.json.JSONObject
@@ -121,10 +122,12 @@ object Commands {
         privacy: Boolean = false,
         terminal: Boolean = false,
         viewOnly: Boolean = false,
+        extension: ExtensionResolution? = null,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
         .apply {
             if (terminal) put("terminal", true)
             if (viewOnly) put("viewOnly", true)
+            if (extension != null) put("extension", JSONObject().put("width", extension.width).put("height", extension.height))
         }
 
     /** 连接选项（`ConnectOptions`） */

@@ -85,6 +85,7 @@ struct AppSettings: Codable, Equatable {
     /// 首页输满控制码时沿用最近一次的连接方式。点设备名时也沿用仅观看。
     var preferTerminal: Bool = false
     var preferViewOnly: Bool = false
+    var preferExtension: Bool = false
 
     init() {}
 
@@ -110,6 +111,7 @@ struct AppSettings: Codable, Equatable {
         terminalFont = (try? c.decode(Int.self, forKey: .terminalFont)).flatMap { (8...28).contains($0) ? $0 : nil } ?? d.terminalFont
         preferTerminal = (try? c.decode(Bool.self, forKey: .preferTerminal)) ?? d.preferTerminal
         preferViewOnly = (try? c.decode(Bool.self, forKey: .preferViewOnly)) ?? d.preferViewOnly
+        preferExtension = (try? c.decode(Bool.self, forKey: .preferExtension)) ?? d.preferExtension
     }
 
     static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }

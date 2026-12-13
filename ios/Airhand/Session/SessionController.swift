@@ -478,7 +478,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func updateOverlay() {
         let live = session.phase == .live
-        let hide = live && ui.hasVideo
+        let hide = live && ui.hasVideo && (session.extensionSize == nil || session.extensionState == .on)
         overlayHost.view.isHidden = hide
         menuButton.isHidden = !live
     }

@@ -110,6 +110,13 @@ fn signal_and_handshake_layout() {
         },
         "8801625043615785181e190fa0190438f500f580f403",
     );
+    golden(
+        SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
+            width: 1080,
+            height: 1920,
+        }),
+        "8304190438190780",
+    );
     // 防窥模式：开着才写，数组多一项
     golden(
         ControllerIntro {

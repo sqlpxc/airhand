@@ -3,6 +3,7 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
@@ -177,6 +178,19 @@ class ProtocolTest {
             }
         }
         assertEquals(emptyList<String>(), TerminalSession.chunks("", 10))
+    }
+
+    @Test
+    fun extensionConnectOption() {
+        val q = Quality(30, 4000, 1080, true, Codec.H264)
+        val size = ExtensionResolution(1080, 2400)
+        assertTrue(size.valid)
+        assertFalse(ExtensionResolution(0, 1080).valid)
+        assertFalse(ExtensionResolution(8000, 8000).valid)
+        assertFalse(Commands.connect("123456", null, q).has("extension"))
+        val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
+        assertEquals(1080, ext.getInt("width"))
+        assertEquals(2400, ext.getInt("height"))
     }
 
     @Test

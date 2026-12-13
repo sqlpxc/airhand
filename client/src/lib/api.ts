@@ -112,6 +112,7 @@ export type Problem =
   /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
   | { kind: "terminalUnavailable" }
   | { kind: "applicationUnavailable" }
+  | { kind: "extensionUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -183,6 +184,7 @@ export interface HostController {
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
   application: boolean;
+  extension?: boolean;
   viewOnly: boolean;
 }
 
@@ -348,6 +350,8 @@ export interface SessionInfo {
   safety: string;
 }
 
+export interface ExtensionResolution { width: number; height: number }
+
 /**
  * 怎样连这台电脑（除了控制码），开始时的画质和声音。与 Rust 的 airhand_link::controller::ConnectOptions 对应，
  * 三种界面的 connect 都是这些字段加上控制码
@@ -372,6 +376,8 @@ export interface ConnectOptions {
   application?: boolean;
   /** 仅观看：从握手开始就不接受任何远程操作。 */
   viewOnly?: boolean;
+  /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
+  extension?: ExtensionResolution;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -692,6 +698,9 @@ export interface Backend {
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
 export interface WindowFrame {
+  /** 当前窗口所在显示器的物理像素，不受 WebView 缩放影响。 */
+  monitorSize(): Promise<ExtensionResolution | null>;
+  onMoved(cb: () => void): () => void;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;

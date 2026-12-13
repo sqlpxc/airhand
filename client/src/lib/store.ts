@@ -2,7 +2,8 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, ExtensionResolution, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -30,6 +31,8 @@ export interface Draft {
   pairing: string;
   /** 当前选择的连接方式。 */
   mode: DesktopMode | "terminal";
+  resolution: ResolutionDraft;
+  resolutionError: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -41,6 +44,7 @@ export interface Recent {
   name: string;
   settings: QualitySettings | null;
   mode: Draft["mode"];
+  extension?: ExtensionResolution;
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
@@ -150,6 +154,8 @@ export const emptyDraft = (): Draft => ({
   preset: DEFAULT_PRESET,
   pairing: "",
   mode: "desktop",
+  resolution: { local: true, width: "1920", height: "1080" },
+  resolutionError: false,
   busy: false,
   error: null,
 });
@@ -314,7 +320,8 @@ export const store = {
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.viewOnly ? "viewOnly" : "desktop" },
+      draft: { ...emptyDraft(), preset: state.draft.preset, resolution: state.draft.resolution,
+        mode: isDesktop(s) && (s.viewOnly || s.extension) ? s.mode : "desktop" },
       recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
@@ -327,7 +334,7 @@ export const store = {
     const settings = isDesktop(s) ? s.settings : null;
     const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings, mode },
+      { code: s.code, name: s.hostName, settings, mode, extension: isDesktop(s) ? s.extension : undefined },
       ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;

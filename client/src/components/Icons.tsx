@@ -88,6 +88,10 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+export const IconExtension = (p: P) => base(p, <>
+  <rect x="2" y="4" width="20" height="13" rx="2" />
+  <path d="M8 21h8M12 17v4M9 10.5h6M12 7.5v6" />
+</>);
 export const IconClose = (p: P) => base(p, <path d="M6 6l12 12M18 6L6 18" />);
 /** 放到单独的窗口里（弹出窗口） */
 export const IconPopOut = (p: P) =>

@@ -24,6 +24,7 @@ use airhand_link::host::{
     resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
+use airhand_proto::handshake::{ExtensionResolution, SessionMode};
 use airhand_proto::session::{
     ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
     QualitySettings, StreamView, stricter_short,
@@ -110,12 +111,21 @@ fn follow_view(
 }
 
 /// 只有能采集到、与主屏分开的那块虚拟屏才可选，不能按“最后一个显示器”猜。
-fn extension_index(displays: &[DisplayInfo], screen: &VirtualScreen) -> Option<u8> {
+fn extension_index(
+    displays: &[DisplayInfo],
+    screen: &VirtualScreen,
+    size: Option<ExtensionResolution>,
+) -> Option<u8> {
     let name = screen.extension.as_deref()?;
     let main = displays.iter().find(|d| d.primary)?;
     displays
         .iter()
-        .position(|d| !d.primary && d.name == name && (d.x, d.y) != (main.x, main.y))
+        .position(|d| {
+            !d.primary
+                && d.name == name
+                && (d.x, d.y) != (main.x, main.y)
+                && size.is_none_or(|s| (d.width, d.height) == (s.width, s.height))
+        })
         .map(|i| i as u8)
 }
 
@@ -231,7 +241,6 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         audio::QUEUE,
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            use airhand_proto::handshake::SessionMode;
             if admitted.mode == SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
@@ -245,13 +254,7 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                     session_id, senders, slot, identity,
                 )));
             }
-            let mut desktop = Desktop::new(
-                session_id,
-                senders,
-                slot,
-                admitted.key,
-                admitted.mode == SessionMode::ViewOnly,
-            );
+            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key, admitted.mode);
             desktop.identity = Some(identity);
             #[cfg(windows)]
             let desktop = Either::Left(desktop);
@@ -273,6 +276,8 @@ struct Desktop {
     session_id: u64,
     /// 仅观看不接入本机输入设备和剪贴板；请求已由 airhand-link 按握手模式过滤。
     view_only: bool,
+    /// 握手指定的独立扩展屏：没有这块屏时不采集，不能切到普通桌面。
+    extension: Option<ExtensionResolution>,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
@@ -401,12 +406,16 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
-        view_only: bool,
+        mode: SessionMode,
     ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
-            view_only,
+            view_only: mode == SessionMode::ViewOnly,
+            extension: match mode {
+                SessionMode::Extension(size) => Some(size),
+                _ => None,
+            },
             identity: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
@@ -489,19 +498,33 @@ impl Desktop {
     }
 
     async fn refresh_displays(&mut self) -> Result<()> {
+        if self.extension.is_some() && self.identity.is_some() {
+            // 还在等握手确认，尚未申请扩展屏。
+            return Ok(());
+        }
         let (mut now, screen) = tokio::task::spawn_blocking(|| {
             (capture::displays(), virtual_display::virtual_screen())
         })
         .await
         .unwrap_or_default();
         // 切换显示模式的瞬间可能列不出来，不用空列表代替上一份，也不能用旧列表确认新屏就绪。
-        let index = extension_index(&now, &screen);
+        let index = extension_index(&now, &screen, self.extension);
         if now.is_empty() {
             now.clone_from(&self.displays);
         }
         let state = self.screens.extension(index.is_some());
         // 第二个控制端加入已有的扩展屏、或者其中一个退出时，设备列表并不会变
         let extension = index.filter(|_| state == Some(ExtensionState::On));
+        if self.extension.is_some() {
+            // 启动、热插拔、被防窥打断或创建失败时停掉管线，绝不改看主屏。
+            let next: Vec<_> = extension.into_iter().map(StreamView::display).collect();
+            if now != self.displays || next != self.view {
+                self.displays = now;
+                self.apply_view(next).await;
+                self.out.send(&self.displays_msg())?;
+            }
+            return self.send_extension(state);
+        }
         let switching = extension.is_some() != self.extended_view.before.is_some()
             || extension.is_some_and(|i| i != self.current());
         if now != self.displays || switching {
@@ -560,7 +583,8 @@ impl Desktop {
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
         // 扩展或仅观看时操作者在电脑前，要看到电脑上真实的鼠标位置。
-        s.draw_cursor |= self.view_only || self.extended_view.before.is_some();
+        s.draw_cursor |=
+            self.view_only || self.extension.is_some() || self.extended_view.before.is_some();
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -736,8 +760,8 @@ impl Platform for Desktop {
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
-        self.privacy_at_start = start.privacy;
-        let dark = start.privacy && cfg!(windows);
+        self.privacy_at_start = start.privacy && self.extension.is_none();
+        let dark = self.privacy_at_start && cfg!(windows);
         if !dark {
             power::wake_display();
         }
@@ -750,7 +774,7 @@ impl Platform for Desktop {
         })
         .await
         .unwrap_or_default();
-        if displays.is_empty() && self.screens.can_fill_in() {
+        if displays.is_empty() && self.extension.is_none() && self.screens.can_fill_in() {
             // 本机的显示器关了电源（或者没接）：虚拟显示器马上补上，等它出来再开始，不先告诉控制端"没有显示器"
             info!(
                 session_id = self.session_id,
@@ -766,7 +790,11 @@ impl Platform for Desktop {
             displays = wait_for_displays(WAKE_WAIT).await;
         }
         self.displays = displays;
-        let view = resolve_view(&start.view, self.displays.len(), MAX_STREAMS);
+        let view = if self.extension.is_some() {
+            Vec::new()
+        } else {
+            resolve_view(&start.view, self.displays.len(), MAX_STREAMS)
+        };
         let (hostname, os) = crate::sysinfo::host_identity();
         info!(
             session_id = self.session_id,
@@ -826,8 +854,10 @@ impl Platform for Desktop {
         }
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
-        self.send_privacy()?;
-        self.send_extension(self.screens.extension(false))?;
+        if self.extension.is_none() {
+            self.send_privacy()?;
+            self.send_extension(self.screens.extension(false))?;
+        }
         let status = tokio::task::spawn_blocking(gamepad::probe)
             .await
             .unwrap_or_else(|_| gamepad::status());
@@ -856,7 +886,9 @@ impl Platform for Desktop {
         if !self.view_only {
             self.gamepads.confirmed();
         }
-        if self.privacy_at_start {
+        if let Some(size) = self.extension {
+            self.screens.set_extension(true, Some(size));
+        } else if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
         #[cfg(target_os = "macos")]
@@ -881,6 +913,9 @@ impl Platform for Desktop {
             return Ok(());
         }
         match req {
+            Request::View(_) | Request::Privacy(_) | Request::Extend(_)
+                if self.extension.is_some() => {}
+            Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
@@ -955,7 +990,7 @@ impl Platform for Desktop {
             }
             Request::Extend(on) => {
                 if self.extension_sent.is_some() {
-                    self.screens.set_extension(on);
+                    self.screens.set_extension(on, None);
                     self.refresh_displays().await?;
                 }
             }
@@ -995,7 +1030,7 @@ impl Platform for Desktop {
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed(), if !self.view_only => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if !self.view_only && self.extension.is_none() => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -1177,11 +1212,11 @@ mod tests {
             extension: Some("Airhand".into()),
             ..Default::default()
         };
-        assert_eq!(extension_index(&screens, &vd), None);
+        assert_eq!(extension_index(&screens, &vd, None), None);
         let mirrored = [screens[0].clone(), d(1, "Airhand", 0, 1920, 1080)];
-        assert_eq!(extension_index(&mirrored, &vd), None);
+        assert_eq!(extension_index(&mirrored, &vd, None), None);
         assert_eq!(
-            extension_index(&[d(0, "Airhand", 0, 1920, 1080)], &vd),
+            extension_index(&[d(0, "Airhand", 0, 1920, 1080)], &vd, None),
             None
         );
         let old = screens.clone();
@@ -1191,7 +1226,7 @@ mod tests {
             &original,
             &screens,
             None,
-            extension_index(&screens, &vd),
+            extension_index(&screens, &vd, None),
         );
         assert_eq!(selected, view(&[2]));
         // 新屏换到了左边，原有的副屏成了 2。不能用刚看到的临时视图覆盖之前保存的视图
@@ -1205,12 +1240,30 @@ mod tests {
             &selected,
             &moved,
             None,
-            extension_index(&moved, &vd),
+            extension_index(&moved, &vd, None),
         );
         assert_eq!(selected, view(&[1]));
         original[0].display = 2;
         assert_eq!(mode.select(&moved, &selected, &moved, None, None), original);
         assert!(mode.before.is_none());
+    }
+
+    #[test]
+    fn dedicated_extension_waits_for_the_requested_mode() {
+        let screen = VirtualScreen {
+            extension: Some("VD".into()),
+            ..Default::default()
+        };
+        let size = Some(ExtensionResolution {
+            width: 1080,
+            height: 2400,
+        });
+        let mut screens = vec![d(0, "Main", 0, 1080, 2400), d(1, "VD", 1080, 1920, 1080)];
+        assert_eq!(extension_index(&screens, &screen, size), None);
+        screens[1] = d(1, "VD", 1080, 1080, 2400);
+        assert_eq!(extension_index(&screens, &screen, size), Some(1));
+        screens.pop();
+        assert_eq!(extension_index(&screens, &screen, size), None);
     }
 
     #[cfg(target_os = "linux")]
@@ -1223,7 +1276,13 @@ mod tests {
             audio: mpsc::channel(1).0,
             files: None,
         };
-        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32], false);
+        let mut desktop = Desktop::new(
+            42,
+            senders,
+            ending::Slot::default(),
+            [0; 32],
+            SessionMode::Desktop,
+        );
         desktop.portal = Some(wayland::Portal::new(Vec::new(), false));
         for request in [
             Request::View(view(&[1])),

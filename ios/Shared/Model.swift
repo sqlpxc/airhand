@@ -67,6 +67,7 @@ struct Problem: Equatable, Error {
 
     static let final: Set<String> = [
         "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+        "extensionUnavailable",
     ]
 
     static func parse(_ o: JSON?) -> Problem {
@@ -143,6 +144,14 @@ enum OsKind: String {
         case .ios: return "iphone"
         case .unknown: return "display"
         }
+    }
+}
+
+struct ExtensionResolution: Equatable {
+    let width: Int
+    let height: Int
+    var valid: Bool {
+        (320...8192).contains(width) && (320...8192).contains(height) && width * height <= 8192 * 4320
     }
 }
 

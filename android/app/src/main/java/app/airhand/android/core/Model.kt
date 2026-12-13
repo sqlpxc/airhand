@@ -97,6 +97,7 @@ data class Problem(
     companion object {
         private val FINAL = setOf(
             "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "extensionUnavailable",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -230,6 +231,10 @@ enum class OsKind(val wire: String) {
             }
         }
     }
+}
+
+data class ExtensionResolution(val width: Int, val height: Int) {
+    val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
 }
 
 /** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */

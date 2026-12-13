@@ -247,7 +247,7 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
-    /// 让本机作为对方的无线扩展屏，直到关闭或会话结束
+    /// 兼容旧控制台的桌面内开关。独立扩展屏用 [`ConnectOptions::extension`]。
     Extend {
         sid: u32,
         on: bool,
@@ -390,6 +390,9 @@ pub struct ConnectOptions {
     /// 仅观看桌面：握手时确定，不能在会话中开启控制。
     #[serde(default)]
     pub view_only: bool,
+    /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
+    #[serde(default)]
+    pub extension: Option<airhand_proto::handshake::ExtensionResolution>,
 }
 
 #[derive(Clone)]
@@ -517,14 +520,25 @@ impl ControllerService {
             opts.settings,
             opts.audio,
             opts.view,
-            opts.privacy && !opts.view_only,
+            opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
         use airhand_proto::handshake::SessionMode;
-        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
-            (false, false, false) => SessionMode::Desktop,
-            (true, false, false) => SessionMode::Terminal,
-            (false, true, false) => SessionMode::Application,
-            (false, false, true) => SessionMode::ViewOnly,
+        intro.mode = match (
+            opts.terminal,
+            opts.application,
+            opts.view_only,
+            opts.extension,
+        ) {
+            (false, false, false, None) => SessionMode::Desktop,
+            (true, false, false, None) => SessionMode::Terminal,
+            (false, true, false, None) => SessionMode::Application,
+            (false, false, true, None) => SessionMode::ViewOnly,
+            (false, false, false, Some(size)) => {
+                if !size.valid() {
+                    return Err(Problem::failed("invalid extension resolution"));
+                }
+                SessionMode::Extension(size)
+            }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
         let (initiator, init) = secure::initiate(InitiatorParams {

@@ -101,6 +101,7 @@ impl DesktopGate {
                 safety: Some(a.safety.clone()),
                 terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
                 application: a.mode == airhand_proto::handshake::SessionMode::Application,
+                extension: matches!(a.mode, airhand_proto::handshake::SessionMode::Extension(_)),
                 view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly,
             });
         });
@@ -123,6 +124,10 @@ impl Gate for DesktopGate {
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
+    }
+
+    fn extension(&self) -> bool {
+        super::virtual_display::available()
     }
 
     #[cfg(windows)]

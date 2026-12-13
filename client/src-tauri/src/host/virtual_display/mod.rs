@@ -62,6 +62,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use airhand_proto::handshake::ExtensionResolution;
 use airhand_proto::session::{ExtensionState, PrivacyState};
 use tokio::sync::watch;
 
@@ -117,6 +118,8 @@ struct Wanted {
     sessions: HashSet<u64>,
     /// 要用扩展屏的会话。失败的只记着状态，不再占着屏
     extensions: HashMap<u64, Extension>,
+    /// 第一个使用者决定共享屏的尺寸，直到最后一个使用者离开。旧控制端没有指定尺寸。
+    extension_size: Option<ExtensionResolution>,
     /// 打开了防窥的会话
     holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
@@ -155,14 +158,19 @@ impl Wanted {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
     }
 
-    #[cfg(any(windows, target_os = "macos", test))]
     fn extending(&self) -> bool {
         self.extensions
             .values()
             .any(|s| !matches!(s, Extension::Failed))
     }
 
-    fn set_extension(&mut self, id: u64, on: bool, now: Instant) {
+    fn set_extension(
+        &mut self,
+        id: u64,
+        on: bool,
+        size: Option<ExtensionResolution>,
+        now: Instant,
+    ) {
         if !on {
             self.extensions.remove(&id);
             return;
@@ -177,6 +185,13 @@ impl Wanted {
         }
         // 重复的打开请求不能推迟超时
         if matches!(self.extensions.get(&id), None | Some(Extension::Failed)) {
+            // 已经在用的屏不能改大小，否则会打断别的会话。旧控制端仍可加入任意尺寸。
+            if !self.extending() {
+                self.extension_size = size;
+            } else if size.is_some() && size != self.extension_size {
+                self.extensions.insert(id, Extension::Failed);
+                return;
+            }
             self.extensions.insert(id, Extension::Starting(now));
         }
     }
@@ -312,14 +327,18 @@ pub struct Lease {
     session_id: u64,
 }
 
+pub fn available() -> bool {
+    #[cfg(windows)]
+    return device::usable();
+    #[cfg(target_os = "macos")]
+    return mac::usable();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
+}
+
 /// 会话开始：有会话就要有显示器可看（补屏）
 pub fn join(session_id: u64) -> Lease {
-    #[cfg(windows)]
-    let usable = device::usable();
-    #[cfg(target_os = "macos")]
-    let usable = mac::usable();
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let usable = false;
+    let usable = available();
     #[cfg(target_os = "macos")]
     let privacy = curtain::usable();
     let mut w = HUB.wants.lock().unwrap();
@@ -373,10 +392,12 @@ impl Lease {
     }
 
     /// 为这个会话申请 / 释放无线扩展屏。管理线程改显示设置，会话独立地确认自己能采集到它
-    pub fn set_extension(&self, on: bool) {
+    pub fn set_extension(&self, on: bool, size: Option<ExtensionResolution>) {
         let mut w = HUB.wants.lock().unwrap();
-        w.set_extension(self.session_id, on, Instant::now());
+        w.set_extension(self.session_id, on, size, Instant::now());
         w.poke();
+        // 共用已有屏、尺寸冲突或防窥时可能没有系统显示事件。
+        displays_changed();
     }
 
     pub fn extension(&self, ready: bool) -> Option<ExtensionState> {
@@ -575,19 +596,19 @@ mod tests {
             ..Wanted::default()
         };
         let now = Instant::now();
-        w.set_extension(3, true, now);
+        w.set_extension(3, true, None, now);
         assert!(!w.extending(), "not a live session");
-        w.set_extension(1, true, now);
+        w.set_extension(1, true, None, now);
         assert_eq!(w.extension(1, false, now), ExtensionState::Starting);
         assert_eq!(w.extension(2, true, now), ExtensionState::Off);
         assert_eq!(w.extension(1, true, now), ExtensionState::On);
-        w.set_extension(2, true, now);
+        w.set_extension(2, true, None, now);
         assert_eq!(w.extension(2, true, now), ExtensionState::On);
-        w.set_extension(1, false, now);
+        w.set_extension(1, false, None, now);
         assert!(w.extending(), "second session is still using it");
         assert_eq!(w.extension(1, true, now), ExtensionState::Off);
         assert_eq!(w.extension(2, false, now), ExtensionState::Starting);
-        w.set_extension(2, true, now + APPEAR_WAIT);
+        w.set_extension(2, true, None, now + APPEAR_WAIT);
         assert_eq!(
             w.extension(2, false, now + APPEAR_WAIT),
             ExtensionState::Failed
@@ -597,8 +618,37 @@ mod tests {
             w.extension(2, true, now + APPEAR_WAIT),
             ExtensionState::Failed
         );
-        w.set_extension(2, true, now + APPEAR_WAIT);
+        w.set_extension(2, true, None, now + APPEAR_WAIT);
         assert_eq!(w.extension(2, true, now + APPEAR_WAIT), ExtensionState::On);
+    }
+
+    #[test]
+    fn shared_extension_keeps_its_resolution_until_released() {
+        let mut w = Wanted {
+            running: true,
+            usable: true,
+            sessions: HashSet::from([1, 2]),
+            ..Wanted::default()
+        };
+        let now = Instant::now();
+        let portrait = Some(ExtensionResolution {
+            width: 1080,
+            height: 1920,
+        });
+        let wide = Some(ExtensionResolution {
+            width: 2560,
+            height: 1440,
+        });
+        w.set_extension(1, true, portrait, now);
+        w.set_extension(2, true, wide, now);
+        assert_eq!(w.extension_size, portrait);
+        assert_eq!(w.extension(2, true, now), ExtensionState::Failed);
+        w.set_extension(2, true, portrait, now);
+        assert_eq!(w.extension(2, true, now), ExtensionState::On);
+        w.set_extension(1, false, None, now);
+        w.set_extension(2, false, None, now);
+        w.set_extension(1, true, wide, now);
+        assert_eq!(w.extension_size, wide);
     }
 
     #[test]
@@ -609,15 +659,15 @@ mod tests {
             sessions: HashSet::from([1]),
             ..Wanted::default()
         };
-        w.set_extension(1, true, now);
+        w.set_extension(1, true, None, now);
         assert_eq!(w.extension(1, true, now), ExtensionState::Unavailable);
         w.usable = true;
         w.holders.insert(2);
-        w.set_extension(1, true, now);
+        w.set_extension(1, true, None, now);
         assert_eq!(w.extension(1, true, now), ExtensionState::Privacy);
         w.holders.clear();
         w.linger = Some(now + PRIVACY_HOLD_MAX);
-        w.set_extension(1, true, now);
+        w.set_extension(1, true, None, now);
         assert!(!w.extending());
         assert_eq!(
             w.extension(1, true, now + PRIVACY_HOLD_MAX),

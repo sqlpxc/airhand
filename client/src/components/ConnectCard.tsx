@@ -1,19 +1,87 @@
 // 一个表单、一个提交入口。切换标签时保留草稿，切换目标时绝不复用上一台设备的配对码。
 import { useEffect, useRef, useState } from "react";
-import { cancelConnect, openSession, openTerminal, resetDraft } from "../lib/actions";
+import { cancelConnect, localScreen, openSession, openTerminal, resetDraft } from "../lib/actions";
 import { api } from "../lib/api";
 import { bestCodec } from "../lib/codec";
-import { codeDigits, pasteCodes, requestsPairing, validControlCode, validPairing } from "../lib/connection-form";
+import { codeDigits, pasteCodes, requestsPairing, screenResolution, validControlCode, validPairing, type ResolutionDraft } from "../lib/connection-form";
 import { deviceTitle } from "../lib/devices";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
 import { store, useStore } from "../lib/store";
-import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
 
 const MODES = [
-  ["desktop", IconMonitor], ["viewOnly", IconEye], ["application", IconAppWindow], ["terminal", IconTerminal],
+  ["desktop", IconMonitor], ["viewOnly", IconEye], ["extension", IconExtension], ["application", IconAppWindow], ["terminal", IconTerminal],
 ] as const;
+
+function ResolutionFields() {
+  const t = useT();
+  const { resolution, resolutionError, busy } = useStore((s) => s.draft);
+  const [screen, setScreen] = useState(screenResolution);
+  const fields = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let timer: number;
+    const refresh = () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(() => void localScreen().then(setScreen), 100);
+    };
+    refresh();
+    const unlisten = api.frame?.onMoved(refresh);
+    window.addEventListener("resize", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearTimeout(timer);
+      unlisten?.();
+      window.removeEventListener("resize", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, []);
+  useEffect(() => {
+    const root = fields.current;
+    if (!root || !resolutionError) return;
+    const target = root.querySelector<HTMLInputElement>("input:invalid")
+      ?? root.querySelector<HTMLInputElement>("input[type=number]")
+      ?? root.querySelector<HTMLInputElement>("input[value=custom]");
+    target?.focus();
+  }, [resolutionError]);
+  const change = (patch: Partial<ResolutionDraft>) =>
+    store.patchDraft({ resolution: { ...resolution, ...patch }, resolutionError: false });
+  return (
+    <div className="field" ref={fields}>
+      <div className="field-label">
+        <span id="resolution-title">{t("extension.resolution")}</span>
+        {resolution.local && <span className="codec-hint">{screen.width} × {screen.height} px</span>}
+      </div>
+      <fieldset className="choices" disabled={busy} aria-describedby={resolutionError ? "resolution-error" : undefined}>
+        <legend className="visually-hidden">{t("extension.resolution")}</legend>
+        {(["local", "custom"] as const).map((value) => (
+          <label key={value}>
+            <input type="radio" name="resolution" value={value} checked={resolution.local === (value === "local")}
+              onChange={() => change({ local: value === "local" })} />
+            <span>{t(`extension.${value}`)}</span>
+          </label>
+        ))}
+      </fieldset>
+      {!resolution.local && (
+        <div className="resolution-size">
+          {(["width", "height"] as const).map((key) => (
+            <label key={key} htmlFor={`extension-${key}`}>
+              {t(`extension.${key}`)}
+              <input id={`extension-${key}`} name={key} type="number" inputMode="numeric" min={320} max={8192} step={1}
+                disabled={busy} required value={resolution[key]} aria-invalid={resolutionError}
+                aria-describedby={resolutionError ? "resolution-error" : undefined}
+                onChange={(e) => change({ [key]: e.currentTarget.value })} />
+            </label>
+          ))}
+        </div>
+      )}
+      {resolutionError
+        ? <p className="field-error" id="resolution-error" role="alert">{t("extension.invalid")}</p>
+        : <p className="field-hint">{t("extension.off")}</p>}
+    </div>
+  );
+}
 
 export function ConnectCard() {
   const t = useT();
@@ -109,7 +177,7 @@ export function ConnectCard() {
           {MODES.map(([value, Icon]) => (
             <label key={value}>
               <input type="radio" name="mode" value={value} checked={mode === value}
-                onChange={() => store.patchDraft({ mode: value, ...(!pairingProblem && { error: null }) })} />
+                onChange={() => store.patchDraft({ mode: value, resolutionError: false, ...(!pairingProblem && { error: null }) })} />
               <span><Icon size={18} />{t(`connect.${value}`)}</span>
             </label>
           ))}
@@ -177,6 +245,7 @@ export function ConnectCard() {
           </div>
         )}
 
+        {mode === "extension" && <ResolutionFields />}
         {terminal ? (
           <div className="terminal-explainer"><IconInfo size={17} /><p>{t("connect.terminalTip")}</p></div>
         ) : (

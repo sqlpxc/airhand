@@ -102,6 +102,8 @@ pub struct Controller {
     #[serde(default)]
     pub application: bool,
     #[serde(default)]
+    pub extension: bool,
+    #[serde(default)]
     pub view_only: bool,
 }
 
@@ -157,6 +159,7 @@ pub struct ControllerView {
     pub safety: Option<String>,
     pub terminal: bool,
     pub application: bool,
+    pub extension: bool,
     pub view_only: bool,
 }
 
@@ -224,6 +227,7 @@ impl HostView {
                     safety: c.safety.clone(),
                     terminal: c.terminal,
                     application: c.application,
+                    extension: c.extension,
                     view_only: c.view_only,
                 })
                 .collect(),

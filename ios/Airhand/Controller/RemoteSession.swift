@@ -40,7 +40,7 @@ final class RemoteSession {
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
     private(set) var extensionState: ExtensionState?
-    @ObservationIgnored private var extensionWanted = false
+    let extensionSize: ExtensionResolution?
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
     /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
@@ -126,8 +126,10 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool) {
+    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool,
+         extensionSize: ExtensionResolution?) {
         requestedViewOnly = viewOnly
+        self.extensionSize = extensionSize
         self.app = app
         self.client = app.controller
         self.code = code
@@ -211,7 +213,7 @@ final class RemoteSession {
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, viewOnly: requestedViewOnly)
+                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: extensionSize)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -476,21 +478,11 @@ final class RemoteSession {
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
         case "extension":
-            guard !requestedViewOnly else { return }
+            guard extensionSize != nil else { return }
             let state = ExtensionState.fromWire(e.str("state"))
-            main {
-                let was = self.extensionState
-                self.extensionState = state
-                // 仅断线重连时、对方确认能用后重新申请。不在设备偏好里永久保存
-                if was == nil, self.extensionWanted, state == .off {
-                    self.setExtension(true)
-                } else {
-                    self.extensionWanted = state.active
-                }
-                if state == .failed, was != .failed { self.app?.show(L.t("extension_failed")) }
-            }
+            main { self.extensionState = state }
         case "privacy":
-            guard !requestedViewOnly else { return }
+            guard !requestedViewOnly, extensionSize == nil else { return }
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
@@ -568,7 +560,7 @@ final class RemoteSession {
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
     func input(_ events: [JSON], now: Bool = true) {
-        guard !viewOnly, phase == .live else { return }
+        guard !viewOnly, phase == .live, extensionSize == nil || extensionState == .on else { return }
         sender.send(events, now: now)
         if events.contains(where: { $0.str("type") == "releaseAll" }) { onReleaseAll?() }
     }
@@ -627,13 +619,9 @@ final class RemoteSession {
         }
     }
 
-    func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
-
-    func setExtension(_ on: Bool) {
-        guard !viewOnly, extensionState?.usable == true, handle != 0, sid >= 0, !closed else { return }
-        extensionWanted = on
-        if on { extensionState = .starting }
-        command { Commands.extend($0, on) }
+    func selectDisplay(_ index: Int) {
+        guard extensionSize == nil else { return }
+        command { Commands.display($0, index) }
     }
 
     func setAudio(_ on: Bool) {
@@ -739,7 +727,7 @@ final class RemoteSession {
     /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
     /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
-        guard !viewOnly else { return }
+        guard !viewOnly, extensionSize == nil else { return }
         if let s = privacyState, !s.usable { return }
         privacyWanted = on
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }

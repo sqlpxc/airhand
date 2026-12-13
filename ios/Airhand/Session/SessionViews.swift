@@ -17,7 +17,17 @@ struct SessionOverlay: View {
                     spinner(L.t("session_connecting", session.hostName))
                     button(L.t("cancel"), close)
                 case .live:
-                    spinner(L.t("session_waiting_video"))
+                    if session.extensionSize != nil, session.extensionState != .on {
+                        switch session.extensionState {
+                        case nil, .starting: spinner(L.t("extension_starting"))
+                        case .privacy: Text(L.t("extension_privacy"))
+                        case .unavailable: Text(L.t("problem_extension_unavailable"))
+                        default: Text(L.t("extension_failed"))
+                        }
+                        button(L.t("disconnect"), close)
+                    } else {
+                        spinner(L.t("session_waiting_video"))
+                    }
                 case .reconnecting:
                     spinner(L.t("session_reconnecting"))
                     button(L.t("disconnect"), close)

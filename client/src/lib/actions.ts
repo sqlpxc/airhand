@@ -1,5 +1,6 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
-import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
+import { api, toProblem, type ExtensionResolution, type HostAction, type QualitySettings, type SavedDevice } from "./api";
+import { extensionResolution, screenResolution } from "./connection-form";
 import * as devices from "./devices";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
@@ -20,16 +21,32 @@ export interface OpenOptions {
   pairing?: string | null;
 }
 
+export async function localScreen() {
+  return (await api.frame?.monitorSize().catch(() => null)) ?? screenResolution();
+}
+
 /**
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode } = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionResolution } = {}): Promise<void> {
   const st = store.get();
   const mode = opts.mode ?? "desktop";
+  const local = mode === "extension" && !opts.extension && st.draft.resolution.local;
+  const screen = local ? await localScreen() : undefined;
+  // 读系统显示器期间可能换了目标，或者已经从另一个入口发起连接。
+  if (store.get().draft !== st.draft || store.get().view !== st.view) return;
+  const extension = mode === "extension" ? opts.extension ?? extensionResolution(st.draft.resolution, screen) : undefined;
+  if (extension === null) {
+    store.patchDraft({ mode, resolutionError: true });
+    return;
+  }
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && s.code === code);
-  if (dup) {
+  if (dup && dup.state === "closed" && extension &&
+      (dup.extension?.width !== extension.width || dup.extension.height !== extension.height)) {
+    store.remove(dup.id);
+  } else if (dup) {
     store.setView(dup.id);
     if (dup.state === "closed") {
       if (opts.pairing) dup.pairWith(opts.pairing);
@@ -47,7 +64,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   pending = attempt;
   let s: RemoteSession;
   try {
-    s = new RemoteSession(code, settings, saved, opts.pairing, mode);
+    s = new RemoteSession(code, settings, saved, opts.pairing, mode, extension);
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -122,7 +139,7 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { mode: r.mode });
+  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { mode: r.mode, extension: r.extension });
   else void openTerminal(r.code);
 }
 
@@ -229,8 +246,8 @@ export function focusActive() {
 
 /** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
-  const { preset, mode } = store.get().draft;
-  store.patchDraft({ ...emptyDraft(), preset, mode });
+  const { preset, mode, resolution } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, mode, resolution });
 }
 
 // ── 关闭窗口 ──

@@ -11,6 +11,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.EncoderInfo
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.HostHello
@@ -72,10 +73,15 @@ class RemoteSession(
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
+    val extension: ExtensionResolution? = null,
 ) {
     /** 电视原本就支持手柄，和在握手中明确禁止所有操作的「仅观看」不同。 */
-    enum class Mode { CONTROL, VIEW_ONLY, TV }
+    enum class Mode { CONTROL, VIEW_ONLY, EXTENSION, TV }
     val viewOnly get() = mode == Mode.VIEW_ONLY
+
+    init {
+        require(if (mode == Mode.EXTENSION) extension?.valid == true else extension == null)
+    }
 
     sealed interface Phase {
         data object Connecting : Phase
@@ -100,7 +106,6 @@ class RemoteSession(
     val displays = MutableStateFlow<List<DisplayInfo>>(emptyList())
     val currentDisplay = MutableStateFlow(0)
     val extensionState = MutableStateFlow<ExtensionState?>(null)
-    @Volatile private var extensionWanted = false
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
     val decoderStats = MutableStateFlow<DecoderStats?>(null)
@@ -288,7 +293,7 @@ class RemoteSession(
                 val withAudio = audioOn.value && !background
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
-                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, viewOnly = viewOnly)
+                val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted, viewOnly = viewOnly, extension = extension)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -579,12 +584,7 @@ class RemoteSession(
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
             "extension" -> {
-                if (viewOnly) return
-                val state = ExtensionState.fromWire(e.optStringOrNull("state"))
-                // 重连后先等对方确认能用，再为新会话申请；不在设备偏好里永久保存
-                val resume = extensionState.value == null && extensionWanted && state == ExtensionState.OFF
-                extensionState.value = state
-                if (resume) setExtension(true) else extensionWanted = state.active
+                if (extension != null) extensionState.value = ExtensionState.fromWire(e.optStringOrNull("state"))
             }
             "privacy" -> {
                 if (mode != Mode.CONTROL) return
@@ -705,7 +705,7 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (mode != Mode.CONTROL || _phase.value != Phase.Live) return
+        if (_phase.value != Phase.Live || (mode != Mode.CONTROL && extensionState.value != ExtensionState.ON)) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
@@ -770,14 +770,8 @@ class RemoteSession(
     }
 
     fun selectDisplay(index: Int) {
+        if (extension != null) return
         command { Commands.display(it, index) }
-    }
-
-    fun setExtension(on: Boolean) {
-        if (mode != Mode.CONTROL || extensionState.value?.usable != true || handle == 0L || sid < 0 || closed) return
-        extensionWanted = on
-        if (on) extensionState.value = ExtensionState.STARTING
-        command { Commands.extend(it, on) }
     }
 
     fun setAudio(on: Boolean) {

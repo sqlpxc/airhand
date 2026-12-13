@@ -18,6 +18,7 @@ On a TV, the phone entry point also switches to the TV interface.
 - **My devices**: every device you connect to is saved (name, OS, control code, last connection, resume token, its end-to-end public key), so next time it's **one tap**. If it's offline the row says "Offline · connects automatically when it's back" and the remote screen opens by itself when it comes online; you can cancel any time. Devices can be renamed, their code copied, or removed (with undo)
 - A card at the top leads back to a session that's still running
 - **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
+- **[Extend display](usage.md#wireless-second-display)**: match this screen or enter a custom width and height before entering the code or tapping a saved computer.
 - **Terminal**: select this before entering a code or tapping a saved computer to open a shell without streaming its screen. The subtitle shows what tapping a device will do. Back keeps the terminal running; tap the card at the top to return.
 
 ### Remote terminal
@@ -33,7 +34,7 @@ Tap the draggable round button for the menu. It shows the device name, connectio
 
 - **Quality**: choose a preset or tap a value to edit the resolution (short side 64–65535 px, 0 for native), frame rate (1–120 fps) or bitrate (0.1–100 Mbps). Also includes adaptive bitrate, codec preference, stats overlay and auto-rotate. Manual quality changes become the default. Actual output depends on the source, connection and decoder.
 - Auto picks the first mutually supported format in order: AV1, HEVC, H.264. Decoder errors, missing output or persistent suspected black AV1 output after a refresh trigger a fallback for this session only. You can also pick H.264 manually.
-- **Displays**: switch monitors or use a [wireless second display](usage.md#wireless-second-display)
+- **Displays**: switch monitors
 - **Mouse & touch**: mouse lock, local cursor, wheel and two-finger scrolling
 - **Clipboard**: send to the remote clipboard or type the text
 - **Keyboard & input**: double-tap the menu button for the keyboard, shortcuts (system actions when controlling a phone)
