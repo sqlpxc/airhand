@@ -135,7 +135,7 @@ export default {
   "settings.remote": "被远程控制时",
   "lockOnEnd.title": "结束远程后锁屏",
   "lockOnEnd.hint": "控制端断开后锁定这台电脑（断线的话等它重连 30 秒），防窥模式也随之退出",
-  "privacySettings.policyHint": "防窥会隐藏本机桌面，停用本机键盘和鼠标。选择“禁止使用”会立即退出防窥。",
+  "privacySettings.policyHint": "防窥会隐藏本机桌面，默认停用本机键盘和鼠标。选择“禁止使用”会立即退出防窥。",
   "privacySettings.disabled": "禁止使用",
   "privacySettings.manual": "手动开启",
   "privacySettings.automatic": "远程桌面连接时自动开启",
@@ -143,6 +143,8 @@ export default {
   "privacySettings.title": "防窥方式",
   "privacySettings.isolate": "物理屏幕隔离",
   "privacySettings.saver": "隐私屏保",
+  "privacySettings.saverUsb": "优先使用 USB HID 键鼠",
+  "privacySettings.saverUsbHint": "需要 usbip-win2。USB 键鼠就绪后，屏保只遮挡画面，本机键盘和鼠标也能操作。设备不可用时自动恢复拦截，改用兼容输入。下次开启防窥时生效。",
   "privacySettings.isolateHint": "切换到虚拟显示器，本机显示器无信号。能隐藏锁屏和 UAC 提示，但窗口位置可能变化。",
   "privacySettings.noDriver": "隔离需要为所有用户安装 Airhand 和虚拟显示器驱动。未安装驱动也可以选隐私屏保。",
   "privacySettings.saverHint": "遮住本机桌面，不改变分辨率、刷新率或显示器布局。鼠标指针、锁屏、UAC 和部分置顶窗口仍可能可见。图片只保存在本机，供所有使用此安装的用户共用。",
@@ -523,7 +525,7 @@ export default {
   "mic.local.noDevice": "本机没有可用的麦克风",
   "mic.local.failed": "无法打开本机麦克风",
 
-  // 防窥模式：对方的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了
+  // 防窥模式：对方决定遮挡方式和是否拦截本机键鼠
   "connect.extension": "扩展屏幕",
   "extension.resolution": "扩展屏分辨率",
   "extension.local": "使用本机屏幕分辨率",
@@ -538,9 +540,10 @@ export default {
   "extension.failed": "无法使用此分辨率的扩展屏。请确认电脑主屏已点亮，且其他扩展屏会话使用相同分辨率，然后重新连接。",
   "problem.extensionUnavailable": "对方无法创建扩展屏。请使用 Mac 或为所有用户安装了 Airhand 和虚拟显示器驱动的 Windows 电脑，并更新两端的 Airhand。",
   "privacy.toggle": "防窥模式",
-  "privacy.off": "按对方设置隔离屏幕或显示隐私屏保，并阻止本机键鼠操作。屏保不能遮挡锁屏和 UAC 等系统界面",
+  "privacy.off": "按对方设置隔离屏幕或显示隐私屏保。屏保不遮挡锁屏和 UAC，使用 USB HID 时也不拦截对方键鼠",
   "privacy.starting": "等待防窥生效。锁屏或 UAC 界面上隐私屏保不生效",
   "privacy.on": "防窥已打开，对方键盘鼠标已停用。断开后自动恢复，断线时等待重连 30 秒",
+  "privacy.screenOnly": "隐私屏保已打开，正在优先使用 USB HID。对方电脑上的键盘和鼠标仍可操作",
   "privacy.failed": "防窥模式未开启，对方的屏幕可能仍然可见（{detail}）",
   "privacy.unavailable": "对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保",
   "privacy.notAllowed": "对方电脑已禁止使用防窥模式",

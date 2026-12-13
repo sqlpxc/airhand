@@ -169,12 +169,12 @@ final class ProtocolTests: XCTestCase {
 
     /// 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了
     func testPrivacyStates() {
-        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed"])
+        XCTAssertEqual(PrivacyState.allCases.map(\.rawValue), ["unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"])
         XCTAssertEqual(PrivacyState.fromWire("notAllowed"), .notAllowed)
         XCTAssertEqual(PrivacyState.fromWire("somethingNew"), .unavailable)
         XCTAssertEqual(PrivacyState.fromWire(nil), .unavailable)
-        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on])
-        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.active), [.starting, .on, .screenOnly])
+        XCTAssertEqual(PrivacyState.allCases.filter(\.usable), [.off, .starting, .on, .failed, .screenOnly])
     }
 
     func testConnectOptions() {

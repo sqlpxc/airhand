@@ -16,9 +16,9 @@
 //!
 //! # 防窥模式
 //!
-//! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），Windows 默认启用虚拟显示器，只留它在桌面上、撤下本机所有的
-//! 显示器（显示器没有信号，什么也看不到：开始菜单、UAC 确认框、锁屏、鼠标指针都在虚拟显示器上），挡住本机的键盘
-//! 鼠标（[`block`]）。也可以选隐私屏保（[`saver`]）：在原桌面上盖住每个显示器，不动显示设置，仍用同一套键鼠钩子。
+//! Windows 10 2004 起默认用隐私屏保（[`saver`]）：在原桌面上盖住每个显示器，不动显示设置。
+//! 也可以选物理屏幕隔离（旧系统默认）：只留虚拟显示器，本机显示器没有信号，连 UAC、锁屏和指针也看不到。
+//! 两者默认都挡住本机键鼠（[`block`]）。仅屏保可选 USB HID 优先，此时本机键鼠也能操作，单独报告 `ScreenOnly`。
 //! macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
 //! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
 //!
@@ -153,6 +153,12 @@ struct Wanted {
     /// Windows 设置里选了隐私屏保，下次打开防窥时生效。
     #[cfg(windows)]
     saver: bool,
+    /// 仅屏保：被控端明确允许 USB HID 可用时放开本机键鼠。
+    #[cfg(windows)]
+    saver_usb: bool,
+    /// 当前屏保实际放开了本机键鼠，不能对控制端报告已拦截。
+    #[cfg(windows)]
+    screen_only: bool,
     /// macOS：有"辅助功能"权限。
     #[cfg(not(windows))]
     curtain: bool,
@@ -381,6 +387,8 @@ static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
         policy: crate::config::settings().privacy_policy,
         #[cfg(windows)]
         saver: crate::config::settings().privacy_saver,
+        #[cfg(windows)]
+        saver_usb: crate::config::settings().privacy_saver_usb,
         ..Default::default()
     }),
     wake: Condvar::new(),
@@ -397,14 +405,13 @@ fn privacy_status(w: &Wanted, now: Instant) -> Privacy {
     } else if !w.privacy_possible(now) {
         (PrivacyState::Unavailable, w.failed.clone())
     } else if w.privacy(now) {
-        (
-            if w.on {
-                PrivacyState::On
-            } else {
-                PrivacyState::Starting
-            },
-            None,
-        )
+        let state = match w.on {
+            false => PrivacyState::Starting,
+            #[cfg(windows)]
+            true if w.active_saver && w.screen_only => PrivacyState::ScreenOnly,
+            true => PrivacyState::On,
+        };
+        (state, None)
     } else if let Some(d) = &w.failed {
         (PrivacyState::Failed, Some(d.clone()))
     } else {
@@ -816,6 +823,33 @@ mod tests {
         assert_eq!(status.state, PrivacyState::Unavailable);
         assert!(status.detail.is_some());
         assert!(!w.privacy(now));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_reports_actual_input_protection_not_the_preference() {
+        if !saver::supported() {
+            return;
+        }
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Manual);
+        w.saver = true;
+        w.saver_usb = true;
+        w.set_usable(false);
+        w.set_privacy(1, true, now);
+        assert!(w.wants_saver(now));
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.on = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.screen_only = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::ScreenOnly);
+        w.on = false; // 安全桌面
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.screen_only = false; // 设备已断开，回到普通桌面后继续拦截
+        w.on = true;
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::On);
+        w.set_privacy(1, false, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Off);
     }
 
     #[cfg(windows)]

@@ -242,15 +242,15 @@ class ProtocolTest {
     @Test
     fun privacyStatesMatchRust() {
         assertEquals(
-            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed"),
+            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"),
             PrivacyState.entries.map { it.wire },
         )
         for (s in PrivacyState.entries) assertEquals(s, PrivacyState.fromWire(s.wire))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire("somethingNew"))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire(null))
-        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON), PrivacyState.entries.filter { it.active })
+        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON, PrivacyState.SCREEN_ONLY), PrivacyState.entries.filter { it.active })
         assertEquals(
-            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED),
+            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED, PrivacyState.SCREEN_ONLY),
             PrivacyState.entries.filter { it.usable },
         )
     }

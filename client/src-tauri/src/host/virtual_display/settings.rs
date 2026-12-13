@@ -17,6 +17,8 @@ pub(crate) fn current() -> PrivacySettings {
         #[cfg(windows)]
         saver: super::saver::supported().then_some(w.saver),
         #[cfg(windows)]
+        saver_usb: super::saver::supported().then_some(w.saver_usb),
+        #[cfg(windows)]
         image,
         ..Default::default()
     }
@@ -29,6 +31,8 @@ pub(crate) enum Change {
     #[cfg(windows)]
     Saver(bool),
     #[cfg(windows)]
+    SaverUsb(bool),
+    #[cfg(windows)]
     Image(Option<String>),
 }
 
@@ -39,6 +43,8 @@ impl std::fmt::Debug for Change {
             Self::Policy(policy) => write!(f, "Policy({policy:?})"),
             #[cfg(windows)]
             Self::Saver(on) => write!(f, "Saver({on})"),
+            #[cfg(windows)]
+            Self::SaverUsb(on) => write!(f, "SaverUsb({on})"),
             #[cfg(windows)]
             Self::Image(data) => write!(f, "Image({})", data.is_some()),
         }
@@ -75,6 +81,15 @@ pub(crate) fn set(hub: &StatusHub, change: Change) {
             publish(&w);
         }),
         #[cfg(windows)]
+        Change::SaverUsb(_) if settings.saver != Some(true) || settings.saver_usb.is_none() => {
+            Err(anyhow::anyhow!("select the privacy screen first"))
+        }
+        #[cfg(windows)]
+        Change::SaverUsb(on) => config::save_privacy_saver_usb(on).map(|()| {
+            settings.saver_usb = Some(on);
+            HUB.wants.lock().unwrap().saver_usb = on;
+        }),
+        #[cfg(windows)]
         Change::Image(data) => {
             super::saver::set_image(data.as_deref()).map(|()| settings.image = data.is_some())
         }
@@ -100,6 +115,12 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.policy, None);
         assert_eq!(legacy.saver, Some(true));
+        assert_eq!(legacy.saver_usb, None);
+        #[cfg(windows)]
+        assert_eq!(
+            to_value(Change::SaverUsb(true)).unwrap(),
+            json!({"saverUsb": true})
+        );
         for (policy, name) in [
             (PrivacyPolicy::Disabled, "disabled"),
             (PrivacyPolicy::Manual, "manual"),

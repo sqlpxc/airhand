@@ -73,6 +73,9 @@ pub struct PrivacySettings {
     pub policy: Option<crate::config::PrivacyPolicy>,
     /// `None`：这个系统不能选择隐私屏保。
     pub saver: Option<bool>,
+    /// 旧版服务没有这项，不能让托盘显示它无法保存的选项。
+    #[serde(default, rename = "saverUsb")]
+    pub saver_usb: Option<bool>,
     pub image: bool,
     /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
     pub revision: u32,

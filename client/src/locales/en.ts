@@ -129,7 +129,7 @@ const en: Record<MsgKey, Msg> = {
   "settings.remote": "While being controlled",
   "lockOnEnd.title": "Lock the screen when remote control ends",
   "lockOnEnd.hint": "Locks this computer after the controller disconnects (if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode",
-  "privacySettings.policyHint": "Privacy mode hides this desktop and blocks the local keyboard and mouse. Choosing “Disallow” turns it off immediately.",
+  "privacySettings.policyHint": "Privacy mode hides this desktop and by default blocks the local keyboard and mouse. Choosing “Disallow” turns it off immediately.",
   "privacySettings.disabled": "Disallow",
   "privacySettings.manual": "Turn on manually",
   "privacySettings.automatic": "Turn on when remote desktop starts",
@@ -137,6 +137,8 @@ const en: Record<MsgKey, Msg> = {
   "privacySettings.title": "Privacy method",
   "privacySettings.isolate": "Physical display isolation",
   "privacySettings.saver": "Privacy screen",
+  "privacySettings.saverUsb": "Prefer USB HID keyboard and mouse",
+  "privacySettings.saverUsbHint": "Requires usbip-win2. When USB input is ready, the screen stays covered but the local keyboard and mouse also work. If USB becomes unavailable, Airhand blocks local input again and uses software input. Applies next time privacy mode starts.",
   "privacySettings.isolateHint": "Switches to a virtual display. Local monitors lose signal, hiding the lock screen and UAC prompts. Windows may move.",
   "privacySettings.noDriver": "Isolation requires Airhand and the virtual display driver installed for all users. The privacy screen works without the driver.",
   "privacySettings.saverHint": "Covers the desktop without changing resolution, refresh rate or monitor layout. The pointer, lock screen, UAC prompts and some topmost windows may still be visible. Images stay on this computer and are shared by all users of this installation.",
@@ -511,7 +513,7 @@ const en: Record<MsgKey, Msg> = {
   "mic.local.noDevice": "This computer has no microphone",
   "mic.local.failed": "Can't open this computer's microphone",
 
-  // Privacy mode: the remote monitors go blank and its keyboard and mouse stop working, only the controller sees and controls it
+  // Privacy mode: the host decides how to hide the desktop and whether to block local input
   "connect.extension": "Extend display",
   "extension.resolution": "Second display resolution",
   "extension.local": "Match this screen",
@@ -526,9 +528,10 @@ const en: Record<MsgKey, Msg> = {
   "extension.failed": "Could not extend at this resolution. Check that the main display is on and other second display sessions use the same resolution, then reconnect.",
   "problem.extensionUnavailable": "Use a Mac or a Windows host with Airhand and the virtual display driver installed for all users. Update Airhand on both devices.",
   "privacy.toggle": "Privacy mode",
-  "privacy.off": "Isolates the remote monitors or covers them with a privacy screen, as set on the host, and blocks local input. The privacy screen can't hide the lock screen or UAC prompts",
+  "privacy.off": "Isolates the remote monitors or covers them with a privacy screen, as set on the host. The privacy screen doesn't hide the lock screen or UAC prompts, or block local input when using USB HID",
   "privacy.starting": "Waiting for privacy mode. The privacy screen doesn't cover the lock screen or UAC prompts",
   "privacy.on": "On: the remote keyboard and mouse are disabled. Turns off when you disconnect; if the connection drops, waits 30 seconds for you to reconnect",
+  "privacy.screenOnly": "Privacy screen on. USB HID is preferred, so the keyboard and mouse at the remote computer still work",
   "privacy.failed": "Privacy mode is off. The remote screen may still be visible ({detail})",
   "privacy.unavailable": "The selected privacy method is unavailable. Isolation requires the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → This device on the host",
   "privacy.notAllowed": "Privacy mode is disabled on the remote computer",

@@ -176,6 +176,9 @@ pub struct Settings {
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
     #[cfg(windows)]
     pub privacy_saver: bool,
+    /// 仅隐私屏保：允许 USB HID 就绪时放开本机键鼠。必须在被控端明确选择。
+    #[cfg(windows)]
+    pub privacy_saver_usb: bool,
     /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
     #[cfg(windows)]
     pub virtual_display_gpu: Option<String>,
@@ -220,7 +223,9 @@ impl Default for Settings {
             theme: crate::theme::Theme::System,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
-            privacy_saver: false,
+            privacy_saver: crate::host::virtual_display::saver::supported(),
+            #[cfg(windows)]
+            privacy_saver_usb: false,
             #[cfg(windows)]
             virtual_display_gpu: None,
             lock_on_end: false,
@@ -345,6 +350,10 @@ fn parse(text: &str) -> Result<Settings> {
     #[cfg(windows)]
     if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
         s.privacy_saver = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver_usb").and_then(Item::as_bool) {
+        s.privacy_saver_usb = v;
     }
     #[cfg(windows)]
     if let Some(v) = doc.get("virtual_display_gpu").and_then(Item::as_str)
@@ -880,6 +889,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         put_privacy_saver(&mut doc, on);
     }
     #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver_usb").and_then(Item::as_bool) {
+        put_privacy_saver_usb(&mut doc, on);
+    }
+    #[cfg(windows)]
     if let Some(gpu) = old.get("virtual_display_gpu").and_then(Item::as_str) {
         put_virtual_display_gpu(&mut doc, gpu.trim());
     }
@@ -1249,8 +1262,26 @@ pub fn save_privacy_saver(on: bool) -> Result<()> {
 fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "privacy_saver", toml_edit::value(on), || {
         tr!(
-            "# Windows 防窥方式：true 隐私屏保，false 物理屏幕隔离（虚拟显示器）。在设置 → 本机里切换\n",
-            "# Windows privacy mode: true for a privacy screen, false for display isolation (virtual display). Set in Settings → This device\n"
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）\n",
+            "# Windows privacy method: true for the privacy screen (default since Windows 10 2004), false for physical display isolation\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver_usb(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver_usb(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver_usb(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver_usb", toml_edit::value(on), || {
+        tr!(
+            "# 隐私屏保优先使用 USB HID 键鼠（默认关闭）。使用时本机键盘鼠标也能操作\n",
+            "# Prefer USB HID with the privacy screen (off by default). The local keyboard and mouse also work while in use\n"
         )
     });
 }
@@ -2064,9 +2095,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn privacy_method_does_not_grant_permission() {
-        assert!(!parse(&template()).unwrap().privacy_saver);
+        let defaults = parse(&template()).unwrap();
+        assert_eq!(
+            defaults.privacy_saver,
+            crate::sysinfo::windows_build() >= 19041
+        );
+        assert!(!defaults.privacy_saver_usb);
+        let invalid = parse("privacy_saver_usb = 'true'").unwrap();
+        assert!(!invalid.privacy_saver_usb);
         let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
         put_privacy_saver(&mut doc, true);
+        put_privacy_saver_usb(&mut doc, true);
         let text = doc.to_string();
         let settings = parse(&text).unwrap();
         assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
@@ -2074,9 +2113,13 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap();
         assert!(parse(&again.to_string()).unwrap().privacy_saver);
         put_privacy_saver(&mut doc, false);
-        let settings = parse(&doc.to_string()).unwrap();
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        let settings = parse(&again.to_string()).unwrap();
         assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
         assert!(!settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        put_privacy_saver_usb(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().privacy_saver_usb);
     }
 
     /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；

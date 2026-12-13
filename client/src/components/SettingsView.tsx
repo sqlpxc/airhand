@@ -527,7 +527,7 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
             {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
           </div>
           <div className="row-control privacy-choices">
-            {[false, true].map((saver) => (
+            {[true, false].map((saver) => (
               <label key={String(saver)} htmlFor={`${id}-${saver}`}>
                 <input
                   id={`${id}-${saver}`} type="radio" name="privacy_saver" checked={value.saver === saver}
@@ -538,6 +538,19 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
             ))}
           </div>
         </fieldset>
+      )}
+      {showMethod && value.saver && value.saverUsb != null && (
+        <div className="privacy-choices">
+          <label htmlFor={`${id}-saver-usb`}>
+            <input
+              id={`${id}-saver-usb`} type="checkbox" name="privacy_saver_usb"
+              checked={value.saverUsb} aria-describedby={`${id}-usb-hint`} aria-disabled={busy}
+              onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
+            />
+            {t("privacySettings.saverUsb")}
+          </label>
+          <div className="row-desc" id={`${id}-usb-hint`}>{t("privacySettings.saverUsbHint")}</div>
+        </div>
       )}
       {showMethod && value.saver && (
         <div className="row-control privacy-choices">

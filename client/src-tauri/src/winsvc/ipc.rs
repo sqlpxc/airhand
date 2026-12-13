@@ -636,7 +636,8 @@ mod tests {
         use crate::host::virtual_display::settings::Change;
         let privacy = status::PrivacySettings {
             policy: Some(PrivacyPolicy::Manual),
-            saver: Some(false),
+            saver: Some(true),
+            saver_usb: Some(false),
             ..Default::default()
         };
         hub.send_modify(|s| s.host.privacy_settings = Some(privacy));
@@ -652,6 +653,21 @@ mod tests {
         let saved = next().await.host.privacy_settings.unwrap();
         assert!(saved.failed && !saved.image);
         assert_eq!(saved.revision, 1);
+        for on in [true, false] {
+            send_line(
+                &mut w,
+                &ToAgent::SetPrivacySettings {
+                    change: Change::SaverUsb(on),
+                },
+            )
+            .await
+            .unwrap();
+            let saved = next().await.host.privacy_settings.unwrap();
+            assert!(!saved.failed);
+            assert_eq!(saved.saver_usb, Some(on));
+            assert_eq!(saved.saver, privacy.saver);
+            assert_eq!(saved.policy, privacy.policy);
+        }
         for policy in [PrivacyPolicy::Automatic, PrivacyPolicy::Manual] {
             send_line(
                 &mut w,

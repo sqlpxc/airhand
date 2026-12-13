@@ -431,13 +431,14 @@
     <string name="clipboard_type">作为键盘输入发送</string>
     <string name="clipboard_type_desc">直接把本机复制的文字打到对方当前的输入框里</string>
 
-    <!-- 防窥模式（Windows、Mac 被控端）：对方的显示器黑屏、键盘鼠标不起作用，只有你看得到、操作得了 -->
+    <!-- 防窥模式（Windows、Mac 被控端） -->
     <string name="privacy_toggle">防窥模式</string>
-    <string name="privacy_off">按对方设置隔离屏幕或显示隐私屏保，并阻止本机键鼠操作。屏保不能遮挡锁屏和 UAC 等系统界面</string>
+    <string name="privacy_off">按对方设置隔离屏幕或显示隐私屏保。屏保不遮挡锁屏和 UAC，使用 USB HID 时也不拦截对方键鼠</string>
     <string name="privacy_off_mac">打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复</string>
     <string name="privacy_starting">等待防窥生效。锁屏或 UAC 界面上隐私屏保不生效</string>
     <string name="privacy_starting_mac">正在打开</string>
     <string name="privacy_on">防窥已打开，对方键盘鼠标已停用。断开后自动恢复，断线时等待重连 30 秒</string>
+    <string name="privacy_screen_only">隐私屏保已打开，正在优先使用 USB HID。对方电脑上的键盘和鼠标仍可操作</string>
     <string name="privacy_failed">防窥模式未开启，对方的屏幕可能仍然可见（%1$s）</string>
     <string name="privacy_unavailable">对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保</string>
     <string name="privacy_unavailable_mac">对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand</string>

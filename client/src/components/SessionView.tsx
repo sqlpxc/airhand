@@ -192,6 +192,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const st = s.stats;
   const live = s.state === "live";
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
+  const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
+    : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
   const detachedApp = s.application && s.isPopped(0);
   useEffect(() => {
     if (s.appPopupBlocked) setToast(t("apps.blocked"));
@@ -593,13 +595,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
             // 防窥模式：对方说了它的状态才显示（Windows、macOS 被控端）；开不了的也显示，在菜单里说明为什么
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${privacyActive(s) ? "on" : ""}`} aria-expanded={menu === "privacy"}
-                title={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
-                aria-label={s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy")}
+                className={`tb-btn icon ${s.privacyWanted ? "on" : ""}`} aria-expanded={menu === "privacy"}
+                title={privacyLabel}
+                aria-label={privacyLabel}
                 onClick={() => toggleMenu("privacy")}
               >
-                {privacyActive(s) ? <IconShield size={17} /> : <IconShieldOff size={17} />}
-                {s.privacyState === "failed" ? (
+                {s.privacyWanted ? <IconShield size={17} /> : <IconShieldOff size={17} />}
+                {s.privacyState === "failed" || s.privacyState === "screenOnly" ? (
                   <span className="tb-dot warn" />
                 ) : (
                   s.privacyState === "on" && <span className="tb-dot" />
@@ -615,7 +617,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <input
                       type="checkbox"
                       className="switch"
-                      checked={privacyActive(s)}
+                      checked={s.privacyWanted}
                       disabled={!privacyUsable(s)}
                       onChange={(e) => s.setPrivacy(e.target.checked)}
                     />
@@ -944,11 +946,6 @@ function ExtensionStatus({ s }: { s: RemoteSession }) {
   );
 }
 
-/** 防窥模式开着或者正在打开 */
-function privacyActive(s: RemoteSession): boolean {
-  return s.privacyState === "on" || s.privacyState === "starting";
-}
-
 /** 对方能用选定的防窥方式，设置也允许 */
 function privacyUsable(s: RemoteSession): boolean {
   return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
@@ -966,6 +963,8 @@ function privacyHint(s: RemoteSession): string {
       return t(mac ? "privacy.startingMac" : "privacy.starting");
     case "on":
       return t("privacy.on");
+    case "screenOnly":
+      return t("privacy.screenOnly");
     case "failed":
       return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default:

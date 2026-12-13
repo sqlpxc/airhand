@@ -161,7 +161,7 @@
 //!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端隐藏本机桌面、阻止本机键盘鼠标操作。具体方式由被控端选择
+//! 控制端可以让被控端隐藏本机桌面，默认同时阻止本机键盘鼠标操作。具体方式由被控端选择
 //! （Windows 物理屏幕隔离或隐私屏保、允许了"辅助功能"的 macOS 被控端）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
@@ -428,6 +428,8 @@ open_enum! {
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
     }
 }
 
@@ -1662,8 +1664,13 @@ mod tests {
             json!(["noDevice", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

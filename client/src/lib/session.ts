@@ -204,7 +204,7 @@ export class RemoteSession implements GamepadTarget {
   privacyState: PrivacyState | null = null;
   /** 没能打开防窥的原因（英文技术信息） */
   privacyDetail: string | null = null;
-  /** 自动开启可能失败，此时用户没有打开防窥菜单。单独提示，不覆盖其他问题。 */
+  /** 提示防窥失败或只遮挡画面，用户无需打开菜单。单独提示，不覆盖其他问题。 */
   privacyWarning = false;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
@@ -782,9 +782,9 @@ export class RemoteSession implements GamepadTarget {
         if (this.viewOnly || this.extension) return;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
-        this.privacyWarning = ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
+        this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
-        this.privacyWanted = ev.state === "on" || ev.state === "starting";
+        this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
         break;
       case "extension": {
         if (!this.extension) return;

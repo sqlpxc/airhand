@@ -508,6 +508,7 @@ final class RemoteSession {
                 self.privacyWanted = state.active
                 self.privacyState = state
                 self.privacyDetail = detail
+                if state == .screenOnly, was != state { self.app?.show(L.t("privacy_screen_only")) }
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
                 // 自动开启或重连时尝试过才带原因，单纯缺权限或驱动不打扰。
@@ -750,7 +751,7 @@ final class RemoteSession {
 
     // ── 防窥模式 ──
 
-    /// 打开 / 关闭对方的防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。
+    /// 打开 / 关闭对方的防窥模式。实际保护范围由对方的 privacy 状态说明。
     /// 先显示成正在打开 / 已关闭，对方换好了再说（Windows 换成虚拟显示器要几秒）。对方还没说它的状态时只记下来
     func setPrivacy(_ on: Bool) {
         guard !viewOnly, extensionSize == nil else { return }

@@ -189,7 +189,7 @@ export interface HostController {
 }
 
 export type PrivacyPolicy = "disabled" | "manual" | "automatic";
-export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { image: string | null };
+export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { saverUsb: boolean } | { image: string | null };
 
 /**
  * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
@@ -216,7 +216,14 @@ export interface HostState {
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
   /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
-  privacySettings: { policy: PrivacyPolicy | null; saver: boolean | null; image: boolean; revision: number; failed: boolean } | null;
+  privacySettings: {
+    policy: PrivacyPolicy | null;
+    saver: boolean | null;
+    saverUsb: boolean | null;
+    image: boolean;
+    revision: number;
+    failed: boolean;
+  } | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -451,9 +458,9 @@ export type MicState =
 /**
  * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方的防窥方式不可用，
  * notAllowed = 对方的设置不允许，starting = 正在打开或等待普通桌面恢复，
- * failed = 刚才没能打开（已恢复原样）。
+ * screenOnly = 仅遮住桌面、本机键鼠仍可用，failed = 刚才没能打开（已恢复原样）。
  */
-export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed" | "screenOnly";
 export type ExtensionState = "unavailable" | "off" | "starting" | "on" | "privacy" | "failed";
 
 /**
@@ -597,7 +604,7 @@ export type Command =
   | { cmd: "hostMute"; sid: number; on: boolean }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
-  /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
+  /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */

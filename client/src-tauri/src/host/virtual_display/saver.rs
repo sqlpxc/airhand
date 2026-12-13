@@ -14,11 +14,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::{HUB, block::Blocker, manager, publish};
-use crate::host::{desktop, power};
+use crate::host::{desktop, input, power};
 use crate::{clipboard, config};
 
 /// 更早的系统会把 WDA_EXCLUDEFROMCAPTURE 当成 WDA_MONITOR，控制端也会黑屏。
-pub(super) fn supported() -> bool {
+pub(crate) fn supported() -> bool {
     crate::sysinfo::windows_build() >= 19041
 }
 
@@ -80,6 +80,8 @@ pub(super) fn run() -> Result<()> {
         supported(),
         "the privacy screen requires Windows 10 2004 or later"
     );
+    // 和图片、显示方式一样，本轮（包括断线重连）沿用开启时的选择。
+    let prefer_usb = HUB.wants.lock().unwrap().saver_usb;
     let image = image_path().and_then(|path| load_image(&path));
     desktop::follow();
     ensure!(
@@ -87,17 +89,29 @@ pub(super) fn run() -> Result<()> {
         "unlock Windows before using the privacy screen"
     );
     let mut cover = cover::Cover::new(image)?;
-    // 解码大图时可能已经断开或关掉，不再挡输入。
-    if !HUB.wants.lock().unwrap().wants_saver(Instant::now()) {
-        return Ok(());
-    }
-    let blocker = Blocker::start()?;
+    let mut blocker: Option<Blocker> = None;
     let mut wake = true;
-    while HUB.wants.lock().unwrap().wants_saver(Instant::now()) {
-        ensure!(blocker.running(), "the local input hooks stopped");
+    loop {
+        let connected = {
+            let w = HUB.wants.lock().unwrap();
+            if !w.wants_saver(Instant::now()) {
+                break;
+            }
+            !w.holders.is_empty()
+        };
         cover.pump();
         // 安全桌面不在屏保保护范围内。保留原来的窗口，切回来时桌面仍盖着，不在安全桌面展示用户图片。
         let active = desktop::user_desktop();
+        // 低级钩子拿不到 HID 设备身份。只有本机同意、普通桌面有控制端且设备就绪时才撤钩子。
+        // 设备掉线、等待重连或切换到安全桌面时恢复拦截。探测和装卸钩子都不能持有 HUB 锁。
+        let screen_only = prefer_usb && connected && active && input::usb_ready();
+        if screen_only {
+            blocker = None;
+        } else if let Some(b) = &blocker {
+            ensure!(b.running(), "the local input hooks stopped");
+        } else {
+            blocker = Some(Blocker::start()?);
+        }
         if active {
             cover.refresh()?;
             if wake {
@@ -111,8 +125,9 @@ pub(super) fn run() -> Result<()> {
             if !w.wants_saver(Instant::now()) {
                 break;
             }
-            if w.on != active {
+            if w.on != active || w.screen_only != screen_only {
                 w.on = active;
+                w.screen_only = screen_only;
                 publish(&w);
             }
         }

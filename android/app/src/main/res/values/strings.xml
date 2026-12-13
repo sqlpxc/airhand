@@ -440,13 +440,14 @@
     <string name="clipboard_type">Type it in</string>
     <string name="clipboard_type_desc">Types the text you copied into the focused field on the other side</string>
 
-    <!-- Privacy mode (Windows and Mac hosts): the remote monitors go blank and its keyboard and mouse stop working, only you see and control it -->
+    <!-- Privacy mode (Windows and Mac hosts) -->
     <string name="privacy_toggle">Privacy mode</string>
-    <string name="privacy_off">Isolates the remote monitors or covers them with a privacy screen, as set on the host, and blocks local input. The privacy screen can\'t hide the lock screen or UAC prompts</string>
+    <string name="privacy_off">Isolates the remote monitors or covers them with a privacy screen, as set on the host. The privacy screen doesn\'t hide the lock screen or UAC prompts, or block local input when using USB HID</string>
     <string name="privacy_off_mac">Blanks all of the remote Mac\'s displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect</string>
     <string name="privacy_starting">Waiting for privacy mode. The privacy screen doesn\'t cover the lock screen or UAC prompts</string>
     <string name="privacy_starting_mac">Turning on</string>
     <string name="privacy_on">On: the remote keyboard and mouse are disabled. Turns off when you disconnect; if the connection drops, waits 30 seconds for you to reconnect</string>
+    <string name="privacy_screen_only">Privacy screen on. USB HID is preferred, so the keyboard and mouse at the remote computer still work</string>
     <string name="privacy_failed">Privacy mode is off. The remote screen may still be visible (%1$s)</string>
     <string name="privacy_unavailable">The selected privacy method is unavailable. Isolation requires the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → This device on the host</string>
     <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Airhand in System Settings → Privacy &amp; Security → Accessibility on that Mac</string>

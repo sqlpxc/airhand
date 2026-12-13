@@ -251,7 +251,7 @@ enum class ExtensionState(val wire: String) {
 
 /**
  * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
- * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
+ * 对方是 Windows 或 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
  */
 enum class PrivacyState(val wire: String) {
     /** 这台被控端开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许"辅助功能" */
@@ -266,10 +266,13 @@ enum class PrivacyState(val wire: String) {
     ON("on"),
 
     /** 刚才没能打开（对方已经恢复原样），detail 是原因 */
-    FAILED("failed");
+    FAILED("failed"),
+
+    /** 桌面已遮盖，本机键鼠仍能操作。 */
+    SCREEN_ONLY("screenOnly");
 
     /** 开关是开着的：开着或者正在打开 */
-    val active get() = this == ON || this == STARTING
+    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
 
     /** 这台被控端能开（开关可以点） */
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED

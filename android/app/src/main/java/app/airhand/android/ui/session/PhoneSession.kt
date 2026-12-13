@@ -343,6 +343,7 @@ fun PhoneSession(
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
                 when {
+                    privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
                     privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
                     // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
                     privacy == PrivacyState.UNAVAILABLE && privacyDetail != null ->
@@ -1445,6 +1446,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
         PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.SCREEN_ONLY -> stringResource(R.string.privacy_screen_only)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }

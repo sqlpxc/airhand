@@ -1064,6 +1064,11 @@ test("防窥模式：对方说了状态才能开；打开时先显示正在打�
   h.event({ type: "privacy", state: "on", detail: null });
   assert.equal(s.privacyWanted, true);
 
+  // USB HID 就绪后只遮屏，不再声称对方的键鼠已停用；仍按开启状态重连。
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
+  assert.equal(s.privacyWanted, true);
+
   // 断线重连：在握手里就告诉对方接着开着，状态等对方重新说
   await s.start();
   assert.equal(opts.privacy, true);
@@ -1085,7 +1090,10 @@ test("防窥策略由对方执行：自动开启只同步状态，失败提示�
   const s = h.session;
   await s.start();
   h.event({ type: "privacy", state: "starting", detail: null });
+  h.event({ type: "privacy", state: "screenOnly", detail: null });
+  assert.equal(s.privacyWarning, true);
   h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(s.privacyWarning, false);
   assert.equal(s.privacyWanted, true);
   assert.equal(h.calls.some((c) => c[0] === "privacy"), false);
   h.event({ type: "privacy", state: "unavailable", detail: null });

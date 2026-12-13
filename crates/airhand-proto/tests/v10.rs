@@ -292,6 +292,13 @@ fn session_messages_layout() {
         },
         "820e82056178",
     );
+    golden(
+        HostMsg::Privacy {
+            state: PrivacyState::ScreenOnly,
+            detail: None,
+        },
+        "820e8106",
+    );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
     golden(ControllerMsg::HostMute { on: true }, "821181f5");
     golden(
