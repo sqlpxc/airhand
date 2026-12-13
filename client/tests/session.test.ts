@@ -573,6 +573,47 @@ test("开始时的画质和要不要声音在连接选项里（对方在握手�
   assert.equal(opts2.audio, false);
 });
 
+test("后台会话：握手和切换标签都按帧率同比降码率，弹出窗口和切回前台恢复原画质", async () => {
+  let initial: any;
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    initial = opts.settings;
+    return granted;
+  });
+  const s = h.session;
+  const settings = Object.freeze({ fps: 60, bitrateKbps: 12000, maxShort: 1080, adaptive: true, codec: "h264" });
+  const background = { ...settings, fps: 5, bitrateKbps: 1000 };
+  s.settings = settings;
+  s.input.releaseAll = () => {};
+  s.view.requestKeyframe = () => {};
+  s.setVisible(false);
+  await s.start();
+  assert.deepEqual(plain(initial), background);
+
+  s.setVisible(true);
+  s.setVisible(false);
+  const popout = fakePopout(1280, 720);
+  s.attachPopout("B", popout);
+  popout.close();
+  const sent = h.calls.filter((c) => c[0] === "settings").map((c) => plain(c[2]));
+  assert.deepEqual(sent, [settings, background, settings, background]);
+  assert.equal(s.settings, settings);
+});
+
+test("后台限速：按当前画质计算整数 kbps，不低于协议下限，不提高低帧率", () => {
+  const s = sessionHarness().session;
+  s.setVisible(false);
+  for (const [fps, bitrateKbps, wantFps, wantKbps] of [
+    [30, 4000, 5, 667],
+    [120, 500, 5, 100],
+    [5, 1200, 5, 1200],
+    [2, 500, 2, 500],
+  ]) {
+    const settings = { fps, bitrateKbps, maxShort: 720, adaptive: false, codec: "h265" };
+    s.updateSettings(settings);
+    assert.deepEqual(plain(s.effectiveSettings()), { ...settings, fps: wantFps, bitrateKbps: wantKbps });
+  }
+});
+
 test("游戏模式：连接选项里就让对方把光标画进画面；换了模式马上发新的画质；保存的画质里不带它", async () => {
   let opts: any;
   const h = sessionHarness(async (_code, _resume, o) => {

@@ -7,7 +7,7 @@
 //   改发相对移动并锁定本机指针；游戏模式一直这样，并让被控端把光标画进画面里（QualitySettings.drawCursor）；
 // * 解码器 optimizeForLatency，帧解码后立即绘制到 desynchronized Canvas，不排队等 vsync；
 // * 鼠标移动按 8ms 合并，按键/点击立即发送；
-// * 不可见的会话自动降到 5fps，节省带宽与对端 CPU；
+// * 不可见的会话自动降到最多 5 fps，码率上限同比降低，节省带宽与对端 CPU；
 // * 自适应模式尽量只缩放一次：按窗口大小请求分辨率（见 fit.ts）；用户选本地放大时才二次缩放；
 // * 原始大小显示、画面比窗口大时，画面按滚屏方式跟着指针滚动（自动滚动 / 滚动条 / 边缘滚动，见 scroll-style.ts）；
 // * 多屏（可选，默认只看一个显示器）：同时看对方的好几个显示器，每个显示器一路画面、一个 canvas，
@@ -99,6 +99,8 @@ export interface EncoderState {
 }
 
 const BACKGROUND_FPS = 5;
+/** 被控端 QualitySettings::sanitized 接受的最低码率 */
+const MIN_BITRATE_KBPS = 100;
 /** 一个会话最多同时看几个显示器（airhand_proto::MAX_STREAMS） */
 const MAX_STREAMS = 4;
 /** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
@@ -1335,7 +1337,7 @@ export class RemoteSession implements GamepadTarget {
 
   // ───────────────────────── 可见性 / 设置 ─────────────────────────
 
-  /** 不可见（例如切到其它会话）时降帧率，节省带宽 */
+  /** 不可见（例如切到其它会话）时降帧率和码率，节省带宽 */
   setVisible(v: boolean) {
     if (this.visible === v) return;
     this.visible = v;
@@ -1526,7 +1528,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 实际发给被控端的画质：不可见时降帧率（有弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
+   * 实际发给被控端的画质：不可见时降帧率和码率（有弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
    * 对方和这里的短边上限取较严的
    */
   private effectiveSettings(): QualitySettings {
@@ -1535,7 +1537,11 @@ export class RemoteSession implements GamepadTarget {
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
     if (this.viewOnly || this.input.mode === "game") s.drawCursor = true;
-    if (!this.visible && !this.popouts.size) s.fps = Math.min(s.fps, BACKGROUND_FPS);
+    if (!this.visible && !this.popouts.size && s.fps > BACKGROUND_FPS) {
+      // 保持每帧的字节预算不变：只降帧率时，恒定码率编码器会把静止画面的补帧也填得很大。
+      s.bitrateKbps = Math.max(MIN_BITRATE_KBPS, Math.round(s.bitrateKbps * BACKGROUND_FPS / s.fps));
+      s.fps = BACKGROUND_FPS;
+    }
     return s;
   }
 
@@ -1746,7 +1752,7 @@ export class RemoteSession implements GamepadTarget {
     this.placeCanvases(this.wanted());
     this.layout();
     this.updateView(true);
-    // 不在前台时：有没有弹出窗口决定降不降帧率
+    // 不在前台时：有没有弹出窗口决定降不降帧率和码率
     if (!this.visible) this.pushSettings();
     this.emit();
   }

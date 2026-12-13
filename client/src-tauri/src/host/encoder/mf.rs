@@ -160,6 +160,17 @@ fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
 }
 
+/// Intel 的 H.264 MFT 在恒定码率下会用零把静止画面也填到接近每帧的预算。
+/// Annex-B 的 NAL 内部有防竞争字节，不可能有连续三个零。保守地留下两个，
+/// 其余帧尾填充不复制、不计入补画质的大小，也不发给控制端。
+fn without_cbr_padding(codec: Codec, data: &[u8]) -> &[u8] {
+    if codec != Codec::H264 || !matches!(data, [0, 0, 1, ..] | [0, 0, 0, 1, ..]) {
+        return data;
+    }
+    let zeros = data.iter().rev().take_while(|&&b| b == 0).count();
+    &data[..data.len() - zeros.saturating_sub(2)]
+}
+
 // ───────────────────────────── GPU 零拷贝 ─────────────────────────────
 
 /// 视频处理器输出的 NV12 纹理轮流用几个：编码器可能还拿着上一帧
@@ -927,7 +938,8 @@ impl MfEncoder {
             let mut ptr = std::ptr::null_mut();
             let mut len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut len))?;
-            let mut data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(ptr, len as usize);
+            let mut data = without_cbr_padding(self.info.codec, bytes).to_vec();
             buf.Unlock()?;
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
             // 低 16 位：这一帧标进了哪个槽位（0xFFFF：没有标）；高 16 位：参考了哪些槽位
@@ -1043,6 +1055,23 @@ mod tests {
     use windows::Win32::Graphics::Dxgi::{
         CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
     };
+
+    #[test]
+    fn only_h264_annex_b_tail_padding_is_removed() {
+        // 保留帧内的起始码和防竞争字节，也不动只有一两个零的短尾。
+        let frame = [0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 0x80, 0, 0, 3, 0, 0];
+        for data in [&frame[..], &frame[1..]] {
+            assert_eq!(without_cbr_padding(Codec::H264, data), data);
+            let mut padded = data.to_vec();
+            padded.resize(300_000, 0);
+            assert_eq!(without_cbr_padding(Codec::H264, &padded), data);
+            for codec in [Codec::H265, Codec::AV1] {
+                assert_eq!(without_cbr_padding(codec, &padded), padded);
+            }
+        }
+        let other = [0, 0, 0, 5, 0x41, 0x80, 0, 0, 0];
+        assert_eq!(without_cbr_padding(Codec::H264, &other), other);
+    }
 
     /// 每块显卡（不含软件渲染）上带视频支持的设备。没有显卡的机器上为空
     fn sources() -> Vec<(String, Arc<D3dSource>)> {
