@@ -761,7 +761,7 @@ impl Platform for Desktop {
     }
 
     async fn start(&mut self, start: Start) -> Result<()> {
-        // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的不叫：本机的显示器马上要撤下来；
+        // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的先不叫：隔离会撤屏，屏保盖好后自己叫；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
         self.privacy_at_start = start.privacy && self.extension.is_none();

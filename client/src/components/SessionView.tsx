@@ -927,7 +927,7 @@ function privacyActive(s: RemoteSession): boolean {
   return s.privacyState === "on" || s.privacyState === "starting";
 }
 
-/** 对方能开防窥模式（Windows 装了虚拟显示器驱动、Mac 允许了辅助功能，设置也允许） */
+/** 对方能用选定的防窥方式，设置也允许 */
 function privacyUsable(s: RemoteSession): boolean {
   return s.privacyState !== "unavailable" && s.privacyState !== "notAllowed";
 }

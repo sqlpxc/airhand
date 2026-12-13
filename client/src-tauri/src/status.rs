@@ -61,6 +61,18 @@ pub struct HostStatus {
     /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
     #[serde(default)]
     pub virtual_display_gpu: Option<String>,
+    /// Windows：被控端选择的防窥方式。旧版、不支持屏保或禁止防窥时没有这一项。
+    #[serde(default)]
+    pub privacy_settings: Option<PrivacySettings>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacySettings {
+    pub saver: bool,
+    pub image: bool,
+    /// 更换图片后 `image` 仍为 true，设置页也要知道保存的结果。图片本身不放进状态。
+    pub revision: u32,
+    pub failed: bool,
 }
 
 impl Default for HostStatus {
@@ -76,6 +88,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             remote_terminal: None,
             virtual_display_gpu: None,
+            privacy_settings: None,
         }
     }
 }
@@ -142,6 +155,7 @@ pub struct HostView {
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
     pub virtual_display_gpu: Option<String>,
+    pub privacy_settings: Option<PrivacySettings>,
     pub prevent_sleep: Option<bool>,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
@@ -240,6 +254,7 @@ impl HostView {
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
             virtual_display_gpu: h.virtual_display_gpu.clone(),
+            privacy_settings: h.privacy_settings,
             prevent_sleep: h.prevent_sleep,
             pause_awdl: awdl(),
             permissions: permissions(hosting),

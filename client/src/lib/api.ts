@@ -212,6 +212,8 @@ export interface HostState {
   remoteTerminal: boolean | null;
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
+  /** Windows：下次打开防窥时用哪种方式，有没有自定义图片。图片只保存在本机。 */
+  privacySettings: { saver: boolean; image: boolean; revision: number; failed: boolean } | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -235,6 +237,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
+  | { cmd: "setPrivacySettings"; change: { saver: boolean } | { image: string | null } }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
@@ -443,8 +446,8 @@ export type MicState =
   | "noDriver";
 
 /**
- * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方没装虚拟显示器驱动（或不是为所有用户安装的），
- * Mac 没有允许辅助功能，notAllowed = 对方的设置不允许，starting = 正在打开（Windows 换成虚拟显示器），
+ * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方的防窥方式不可用，
+ * notAllowed = 对方的设置不允许，starting = 正在打开或等待普通桌面恢复，
  * failed = 刚才没能打开（已恢复原样）。
  */
 export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";

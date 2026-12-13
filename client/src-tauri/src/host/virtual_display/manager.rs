@@ -10,8 +10,8 @@ use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, topology};
-use crate::host::desktop;
+use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, saver, topology};
+use crate::host::{capture, desktop, dpi_aware};
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
 const BUSY: Duration = Duration::from_millis(500);
@@ -26,15 +26,15 @@ const LOOK_TRIES: u32 = 10;
 /// 连着这么多轮都要"只留虚拟显示器"（改不成，或者改完了又被放回去），防窥就算失败
 const MAX_FAILURES: u32 = 4;
 
-pub(super) fn spawn() {
+pub(super) fn spawn() -> bool {
     if let Err(e) = std::thread::Builder::new()
         .name("airhand-virtual-display".into())
         .spawn(run)
     {
         warn!("can't start the virtual display manager: {e}");
-        let mut w = HUB.wants.lock().unwrap();
-        w.running = false;
+        return false;
     }
+    true
 }
 
 fn run() {
@@ -53,21 +53,59 @@ fn run() {
     let mut configured = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, size) = {
+        let (wants, stopping, size, screen, usable) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
-                privacy: w.privacy(now),
+                privacy: w.privacy(now) && !w.active_saver,
                 extend: w.extending(),
                 sessions: w.sessions(now),
             };
-            (wants, w.stopping, w.extension_size)
+            (
+                wants,
+                w.stopping,
+                w.extension_size,
+                w.wants_saver(now),
+                w.usable,
+            )
         };
         // 要退出了：什么都不要了，恢复原样
         let wants = if stopping { Wants::default() } else { wants };
-        if wants.privacy && blocker.is_none() {
-            blocker = Some(Blocker::start());
-        } else if !wants.privacy {
+        if !wants.privacy || !usable {
             blocker = None;
+        }
+        // 上一次隔离还没恢复完时先恢复。屏保自带消息循环，期间既不要求驱动也不执行任何 VDD 操作。
+        if screen && (!usable || !plan.isolated) {
+            let result = dpi_aware(saver::run);
+            let mut w = HUB.wants.lock().unwrap();
+            w.on = false;
+            if let Err(e) = result
+                && w.wants_saver(Instant::now())
+            {
+                super::failed(&mut w, capture::wire_detail(&e));
+            } else {
+                super::publish(&w);
+            }
+            continue;
+        }
+        if !usable {
+            if stopping {
+                break;
+            }
+            wait(IDLE);
+            continue;
+        }
+        if wants.privacy && blocker.is_none() {
+            match Blocker::start() {
+                Ok(b) => blocker = Some(b),
+                Err(e) => {
+                    fail(capture::wire_detail(&e));
+                    continue;
+                }
+            }
+        }
+        if blocker.as_ref().is_some_and(|b| !b.running()) {
+            fail("the local input hooks stopped".into());
+            continue;
         }
         desktop::follow();
         let facts = device::enabled().and_then(topology::facts);
@@ -82,8 +120,14 @@ fn run() {
                     warn!("can't look at the displays: {e:#}");
                 }
                 // 设备没了（例如刚在卸载时删掉了）：不再管了，下一个会话加入时重新看能不能用
-                if stopping || !device::usable() {
+                if stopping {
                     break;
+                }
+                if !device::usable() {
+                    let mut w = HUB.wants.lock().unwrap();
+                    w.set_usable(false);
+                    super::publish(&w);
+                    continue;
                 }
                 // 插拔显示器的那一下常常查不到（实测拔掉 HDMI 时 `ERROR_GEN_FAILURE`），马上就好：很快再看，
                 // 不然补屏要晚好几秒。一直查不到就慢下来
@@ -258,7 +302,7 @@ fn run() {
         // 只留着虚拟显示器、本机的显示器都撤下了，才算开着
         {
             let mut w = HUB.wants.lock().unwrap();
-            let on = plan.isolated && step == Step::Idle && w.privacy(now);
+            let on = plan.isolated && step == Step::Idle && w.privacy(now) && !w.active_saver;
             if w.on != on {
                 w.on = on;
                 if on {
@@ -283,14 +327,14 @@ fn run() {
     let mut w = HUB.wants.lock().unwrap();
     w.running = false;
     w.on = false;
-    w.usable = device::usable();
+    w.set_usable(device::usable());
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
 }
 
 /// 等 `period`，有人叫醒（会话加入、离开，开关防窥，要退出了）就提前回来
-fn wait(period: Duration) {
+pub(super) fn wait(period: Duration) {
     let mut w = HUB.wants.lock().unwrap();
     if w.stopping {
         // 要退出了：只差恢复原样那几步，不等太久（出了错也不空转）

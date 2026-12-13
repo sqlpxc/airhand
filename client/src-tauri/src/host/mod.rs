@@ -205,15 +205,21 @@ impl HostService {
             virtual_display::available().then(virtual_display::gpu::preference);
         #[cfg(not(windows))]
         let virtual_display_gpu = None;
+        #[cfg(windows)]
+        let privacy_settings = virtual_display::saver::settings();
+        #[cfg(not(windows))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
-                || s.host.virtual_display_gpu != virtual_display_gpu;
+                || s.host.virtual_display_gpu != virtual_display_gpu
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
             s.host.virtual_display_gpu = virtual_display_gpu;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

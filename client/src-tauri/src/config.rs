@@ -149,10 +149,12 @@ pub struct Settings {
     pub language: Option<Lang>,
     /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
-    /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
-    /// 见 `host::virtual_display`）。
+    /// 允许控制端打开防窥模式（`privacy_mode`，见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
     pub privacy_mode: bool,
+    /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
+    #[cfg(windows)]
+    pub privacy_saver: bool,
     /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
     #[cfg(windows)]
     pub virtual_display_gpu: Option<String>,
@@ -196,6 +198,8 @@ impl Default for Settings {
             language: None,
             theme: crate::theme::Theme::System,
             privacy_mode: true,
+            #[cfg(windows)]
+            privacy_saver: false,
             #[cfg(windows)]
             virtual_display_gpu: None,
             lock_on_end: false,
@@ -318,6 +322,10 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
         s.privacy_mode = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
+        s.privacy_saver = v;
     }
     #[cfg(windows)]
     if let Some(v) = doc.get("virtual_display_gpu").and_then(Item::as_str)
@@ -846,6 +854,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         put_remote_terminal(&mut doc, on);
     }
     #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
+        put_privacy_saver(&mut doc, on);
+    }
+    #[cfg(windows)]
     if let Some(gpu) = old.get("virtual_display_gpu").and_then(Item::as_str) {
         put_virtual_display_gpu(&mut doc, gpu.trim());
     }
@@ -1175,6 +1187,24 @@ fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
             )
         });
     }
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver", toml_edit::value(on), || {
+        tr!(
+            "# Windows 防窥方式：true 隐私屏保，false 物理屏幕隔离（虚拟显示器）。在设置 → 本机里切换\n",
+            "# Windows privacy mode: true for a privacy screen, false for display isolation (virtual display). Set in Settings → This device\n"
+        )
+    });
 }
 
 /// 保存"结束远程后锁屏"（托盘菜单或主窗口的设置里切换的）
@@ -1954,6 +1984,23 @@ mod tests {
         assert_eq!(doc["virtual_display_gpu"].as_str(), Some("default"));
         put_virtual_display_gpu(&mut doc, "");
         assert_eq!(doc.to_string(), template());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_method_does_not_grant_permission() {
+        assert!(!parse(&template()).unwrap().privacy_saver);
+        let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
+        put_privacy_saver(&mut doc, true);
+        let text = doc.to_string();
+        let settings = parse(&text).unwrap();
+        assert!(!settings.privacy_mode);
+        assert!(settings.privacy_saver);
+        let again = regenerate(Some(&text)).unwrap();
+        assert!(parse(&again.to_string()).unwrap().privacy_saver);
+        put_privacy_saver(&mut doc, false);
+        let settings = parse(&doc.to_string()).unwrap();
+        assert!(!settings.privacy_mode && !settings.privacy_saver);
     }
 
     /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；

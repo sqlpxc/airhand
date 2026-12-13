@@ -468,6 +468,10 @@ enum Action {
     SetVirtualDisplayGpu {
         gpu: String,
     },
+    #[cfg(windows)]
+    SetPrivacySettings {
+        change: host::virtual_display::saver::Change,
+    },
     /// macOS：不自动睡眠
     SetPreventSleep {
         on: bool,
@@ -546,6 +550,19 @@ fn do_action(app: &AppHandle, action: Action) {
                 let hub = state.hub.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     host::virtual_display::gpu::set(&hub, gpu)
+                });
+            }
+            None => {}
+        },
+        #[cfg(windows)]
+        Action::SetPrivacySettings { change } => match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetPrivacySettings { change });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::virtual_display::saver::set(&hub, change)
                 });
             }
             None => {}

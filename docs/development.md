@@ -39,6 +39,8 @@ cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows: list the current displays, which ones are virtual, and the main monitor's mode (read-only, changes nothing)
 cargo test --lib list_displays -- --ignored --nocapture
+# Unlocked Windows 10 2004+: check black and custom covers over a test window. DXGI and hit testing see the window underneath. No input blocking
+cargo test --lib privacy_screen_is_not_captured -- --ignored --nocapture
 # macOS privacy mode: blank the main display for a second, read back black and restored; the capture doesn't change
 # while it's blank (needs Screen Recording). The local screen goes black briefly
 cargo test --lib blanks_and_restores -- --ignored --nocapture

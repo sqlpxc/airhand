@@ -11,13 +11,15 @@
 //! # 无线扩展屏
 //!
 //! 保留本机显示器和键鼠。申请的会话共用一块独立的虚拟显示器，只有这些会话自动切过去。最后一个使用者
-//! 关闭或断开就回到正常的补屏策略（不为扩展屏等重连）。防窥优先，打开时取消所有扩展请求。
+//! 关闭或断开就回到正常的补屏策略（不为扩展屏等重连）。防窥优先，打开时取消所有扩展请求；
+//! Windows 隐私屏保例外，不改显示拓扑，要求先断开扩展屏。
 //!
 //! # 防窥模式
 //!
-//! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），启用虚拟显示器，只留它在桌面上、撤下本机所有的
+//! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），Windows 默认启用虚拟显示器，只留它在桌面上、撤下本机所有的
 //! 显示器（显示器没有信号，什么也看不到：开始菜单、UAC 确认框、锁屏、鼠标指针都在虚拟显示器上），挡住本机的键盘
-//! 鼠标（[`block`]）。控制端看到、操作的是虚拟显示器。macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
+//! 鼠标（[`block`]）。也可以选隐私屏保（[`saver`]）：在原桌面上盖住每个显示器，不动显示设置，仍用同一套键鼠钩子。
+//! macOS 上控制端看到、操作的还是本机的显示器，本机的显示器
 //! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
@@ -34,8 +36,8 @@
 //! # 驱动
 //!
 //! 用的是 MttVDD（Virtual Display Driver），随安装包带着，为所有用户安装时问用户要不要装（见 [`device`]）。
-//! 没装、或者 Airhand 不是为所有用户安装的（没有权限启用、停用设备）时都用不了：补屏不做，防窥是
-//! [`PrivacyState::Unavailable`]。macOS 用系统自带的（私有的）`CGVirtualDisplay`，不用装什么；macOS 的防窥
+//! 没装、或者 Airhand 不是为所有用户安装的（没有权限启用、停用设备）时不能补屏、扩展或隔离，仍可选隐私屏保。
+//! macOS 用系统自带的（私有的）`CGVirtualDisplay`，不用装什么；macOS 的防窥
 //! 要"辅助功能"权限（挡住本机的键盘鼠标），没有时是 [`PrivacyState::Unavailable`]。Linux 没有防窥（不发防窥的
 //! 状态，控制端不显示这个开关）。
 //!
@@ -57,6 +59,8 @@ mod mac;
 mod manager;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plan;
+#[cfg(windows)]
+pub(crate) mod saver;
 #[cfg(windows)]
 mod topology;
 
@@ -133,13 +137,19 @@ struct Wanted {
     ready: bool,
     /// 上次没能打开防窥的原因（再打开、关掉时清掉）
     failed: Option<String>,
-    /// 防窥开着（Windows：只留着虚拟显示器；macOS：调黑了、盖上了，由管理线程设置）
+    /// 防窥开着（已经隔离或盖住了，由管理线程设置）
     on: bool,
     /// 能用虚拟显示器（每个会话加入时重新看一次：可能刚装上驱动）
     usable: bool,
-    /// macOS 能开防窥：有"辅助功能"权限（会话加入时、管理线程每一轮重新看）
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Windows 设置里选了隐私屏保，下次打开防窥时生效。
+    #[cfg(windows)]
+    saver: bool,
+    /// macOS：有"辅助功能"权限。
+    #[cfg(not(windows))]
     curtain: bool,
+    /// Windows：这次防窥用屏保（多会话、等待重连期间不换方式）。
+    #[cfg(windows)]
+    active_saver: bool,
     /// 有事了，管理线程马上看一眼
     poked: bool,
     /// 管理线程在运行
@@ -158,6 +168,17 @@ enum Extension {
 impl Wanted {
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
+    }
+
+    fn set_usable(&mut self, usable: bool) {
+        self.usable = usable;
+        #[cfg(windows)]
+        if !usable && !self.active_saver {
+            // 隔离中途驱动被移除：不能让已经失效的请求一直占着防窥开关。屏保不依赖它。
+            self.holders.clear();
+            self.linger = None;
+            self.on = false;
+        }
     }
 
     fn extending(&self) -> bool {
@@ -236,11 +257,31 @@ impl Wanted {
         !self.sessions.is_empty() || self.idle_since.is_some_and(|t| now < t + SESSION_LINGER)
     }
 
-    /// 这台被控端现在能开防窥（不管设置允不允许）：Windows 要能用虚拟显示器，macOS 要有"辅助功能"权限
-    fn privacy_possible(&self) -> bool {
-        if cfg!(windows) {
-            self.usable
+    #[cfg(windows)]
+    fn use_saver(&self, now: Instant) -> bool {
+        if self.on || self.privacy(now) {
+            self.active_saver
         } else {
+            self.saver
+        }
+    }
+
+    #[cfg(windows)]
+    fn wants_saver(&self, now: Instant) -> bool {
+        !self.stopping && self.active_saver && self.privacy(now)
+    }
+
+    /// 屏保不需要 VDD；也不能因为屏保不可用就擅自改成隔离（反之亦然）。
+    fn privacy_possible(&self, _now: Instant) -> bool {
+        #[cfg(windows)]
+        return self.running
+            && if self.use_saver(_now) {
+                saver::supported()
+            } else {
+                self.usable
+            };
+        #[cfg(not(windows))]
+        {
             cfg!(target_os = "macos") && self.curtain
         }
     }
@@ -252,7 +293,11 @@ impl Wanted {
 }
 
 static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
-    wants: Mutex::default(),
+    wants: Mutex::new(Wanted {
+        #[cfg(windows)]
+        saver: crate::config::settings().privacy_saver,
+        ..Default::default()
+    }),
     wake: Condvar::new(),
     privacy: watch::Sender::new(Privacy {
         state: PrivacyState::Unavailable,
@@ -269,7 +314,7 @@ fn allowed() -> bool {
 /// 按现在想要的、管理线程报告的，更新发给控制端的状态
 fn publish(w: &Wanted) {
     let now = Instant::now();
-    let (state, detail) = if !w.privacy_possible() {
+    let (state, detail) = if !w.privacy_possible(now) {
         (PrivacyState::Unavailable, None)
     } else if !allowed() {
         (PrivacyState::NotAllowed, None)
@@ -316,12 +361,18 @@ fn fail_extension() {
 /// 防窥没能打开（由管理线程调用）：不再要它，告诉控制端为什么
 #[cfg(any(windows, target_os = "macos"))]
 fn fail(detail: String) {
-    tracing::warn!("privacy mode failed: {detail}");
     let mut w = HUB.wants.lock().unwrap();
+    failed(&mut w, detail);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn failed(w: &mut Wanted, detail: String) {
+    tracing::warn!("privacy mode failed: {detail}");
     w.holders.clear();
     w.linger = None;
+    w.on = false;
     w.failed = Some(detail);
-    publish(&w);
+    publish(w);
 }
 
 /// 一个会话对虚拟显示器的需要（见模块说明）。丢掉时离开
@@ -346,16 +397,15 @@ pub fn join(session_id: u64) -> Lease {
     let mut w = HUB.wants.lock().unwrap();
     w.sessions.insert(session_id);
     w.idle_since = None;
-    w.usable = usable;
+    w.set_usable(usable);
     #[cfg(target_os = "macos")]
     {
         w.curtain = privacy;
     }
     #[cfg(windows)]
-    if usable && !w.running {
-        w.running = true;
+    if (usable || saver::supported()) && !w.running {
         w.stopping = false;
-        manager::spawn();
+        w.running = manager::spawn();
     }
     // 补屏、防窥都在 mac 的管理线程上
     #[cfg(target_os = "macos")]
@@ -373,8 +423,21 @@ impl Lease {
     /// 控制端打开 / 关闭防窥模式。不能用、不允许时什么也不做（状态里已经说了为什么）
     pub fn set_privacy(&self, on: bool) {
         let mut w = HUB.wants.lock().unwrap();
-        if !w.privacy_possible() || !allowed() || !w.sessions.contains(&self.session_id) {
+        let now = Instant::now();
+        if !w.privacy_possible(now) || !allowed() || !w.sessions.contains(&self.session_id) {
             return;
+        }
+        #[cfg(windows)]
+        if on {
+            w.active_saver = w.use_saver(now);
+            if w.active_saver && w.extending() {
+                // 结束扩展本身就会改变显示拓扑，不能悄悄撤掉正在使用的屏。
+                failed(
+                    &mut w,
+                    "disconnect the wireless display before using the privacy screen".into(),
+                );
+                return;
+            }
         }
         w.failed = None;
         w.linger = None;
@@ -589,6 +652,43 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn saver_needs_no_driver_and_stays_selected_across_reconnect() {
+        let now = Instant::now();
+        let mut w = Wanted {
+            running: true,
+            saver: true,
+            sessions: HashSet::from([1, 2]),
+            ..Default::default()
+        };
+        assert_eq!(w.privacy_possible(now), saver::supported());
+        assert_eq!(w.extension(2, false, now), ExtensionState::Unavailable);
+        w.active_saver = w.use_saver(now);
+        w.holders.insert(1);
+        w.set_usable(false);
+        w.saver = false; // 只影响下一次，不在防窥中途改拓扑
+        assert!(w.wants_saver(now) && w.use_saver(now));
+        w.holders.clear();
+        w.linger = Some(now + PRIVACY_HOLD_MAX);
+        assert!(w.wants_saver(now) && w.use_saver(now));
+        w.holders.insert(2);
+        w.linger = None;
+        assert!(w.wants_saver(now) && w.use_saver(now));
+        w.stopping = true;
+        assert!(!w.wants_saver(now));
+        w.stopping = false;
+        w.holders.clear();
+        assert!(!w.use_saver(now) && !w.privacy_possible(now));
+        w.usable = true;
+        assert!(w.privacy_possible(now));
+        w.active_saver = w.use_saver(now);
+        w.holders.insert(1);
+        w.on = true;
+        w.set_usable(false);
+        assert!(!w.privacy(now) && !w.on);
+    }
+
     #[test]
     fn extension_is_per_session_and_times_out_without_a_second_display() {
         let mut w = Wanted {
@@ -682,7 +782,7 @@ mod tests {
     fn without_the_driver_nothing_happens() {
         let a = join(9001);
         let b = join(9002);
-        if HUB.wants.lock().unwrap().privacy_possible() {
+        if HUB.wants.lock().unwrap().privacy_possible(Instant::now()) {
             // 这台电脑装了驱动、测试又有管理员权限（macOS：终端有辅助功能权限）：不在这里黑屏、挡住键盘鼠标
             return;
         }

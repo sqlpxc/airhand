@@ -340,7 +340,7 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.virtualDisplayGpu != null || host.preventSleep !== null || awdl) && (
+      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.lockOnEnd !== null && (
             <ToggleRow
@@ -358,6 +358,7 @@ function HostPage({ host }: { host: HostState }) {
               onChange={(on) => hostAction({ cmd: "setRemoteTerminal", on })}
             />
           )}
+          {host.privacySettings && <PrivacyRows value={host.privacySettings} vdd={host.virtualDisplayGpu != null} />}
           {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}
           {host.preventSleep !== null && (
             <ToggleRow
@@ -427,6 +428,120 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
     </>
+  );
+}
+
+/** WebView 在当前用户下解码、缩小并去掉元数据。只把 RGBA8 PNG 交给被控端，不传路径。 */
+async function privacyImage(file: File): Promise<string> {
+  const limit = 32 * 1024 * 1024;
+  if (file.size > limit || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error();
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  try {
+    const { width, height } = bitmap;
+    const scale = Math.min(1, 3840 / Math.max(width, height), Math.sqrt((3840 * 2160) / (width * height)));
+    canvas.width = Math.max(1, Math.floor(width * scale));
+    canvas.height = Math.max(1, Math.floor(height * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error();
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  } finally {
+    bitmap.close();
+  }
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!png || png.size > limit) throw new Error();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve((reader.result as string).split(",")[1]);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(png);
+  });
+}
+
+function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySettings"]>; vdd: boolean }) {
+  const t = useT();
+  const id = useId();
+  const picker = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<number | null>(null);
+  const [reading, setReading] = useState(false);
+  const [message, setMessage] = useState<MsgKey | null>(null);
+  const busy = reading || pending !== null;
+  useEffect(() => {
+    if (pending === null) return;
+    if (value.revision !== pending) {
+      setPending(null);
+      setMessage(value.failed ? "privacySettings.saveFailed" : "privacySettings.saved");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPending(null);
+      setMessage("privacySettings.saveFailed");
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [pending, value.revision, value.failed]);
+  const save = (change: { saver: boolean } | { image: string | null }) => {
+    setMessage(null);
+    setPending(value.revision);
+    void api.host!.run({ cmd: "setPrivacySettings", change }).catch(() => {
+      setPending(null);
+      setMessage("privacySettings.saveFailed");
+    });
+  };
+  const choose = async (file: File) => {
+    setReading(true);
+    setMessage(null);
+    try {
+      save({ image: await privacyImage(file) });
+    } catch {
+      setMessage("privacySettings.invalid");
+    } finally {
+      setReading(false);
+    }
+  };
+  return (
+    <div className="row stack" aria-busy={busy}>
+      <div className="row-text">
+        <div className="row-title" id={id}>{t("privacySettings.title")}</div>
+        <div className="row-desc" id={`${id}-hint`}>
+          {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
+        </div>
+      </div>
+      <div className="row-control privacy-choices" role="radiogroup" aria-labelledby={id} aria-describedby={`${id}-hint`}>
+        {[false, true].map((saver) => (
+          <label key={String(saver)} htmlFor={`${id}-${saver}`}>
+            <input
+              id={`${id}-${saver}`} type="radio" name="privacy_saver" checked={value.saver === saver}
+              aria-disabled={busy} onChange={() => { if (!busy) save({ saver }); }}
+            />
+            {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
+          </label>
+        ))}
+      </div>
+      {value.saver && (
+        <div className="row-control privacy-choices">
+          <span className="row-desc">{t(value.image ? "privacySettings.custom" : "privacySettings.black")}</span>
+          <input
+            ref={picker} hidden type="file" accept="image/png,image/jpeg,image/webp"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void choose(file);
+            }}
+          />
+          <button type="button" className="ghost-btn small" disabled={busy} onClick={() => picker.current?.click()}>
+            {t("privacySettings.choose")}
+          </button>
+          {value.image && (
+            <button type="button" className="ghost-btn small" disabled={busy} onClick={() => save({ image: null })}>
+              {t("privacySettings.clear")}
+            </button>
+          )}
+        </div>
+      )}
+      <div className="row-desc" role="status">
+        {busy ? t("privacySettings.saving") : message ? t(message) : t("privacySettings.next")}
+      </div>
+    </div>
   );
 }
 

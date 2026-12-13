@@ -87,7 +87,7 @@ The host runs as the system service **Airhand**, as SYSTEM in the session of who
 When installing for all users, the installer asks whether to install the **virtual display driver** (from the open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) project, MIT license, shipped with the installer). It stays disabled and shows nothing until the host needs it for one of these features:
 
 - **Remote control with the monitor switched off**: many monitors (DisplayPort ones especially) disappear from Windows when switched off, leaving no desktop to capture. With the driver, whenever a controller is connected and no monitor is on the desktop (switched off, unplugged, or none at all), Airhand turns on a virtual display at the resolution of the monitor that was there; the controller's picture moves to it a few seconds later. It turns off again once a monitor is back, or 30 seconds after the last controller disconnects
-- **Privacy mode**: when a controller turns it on, all of this computer's monitors go blank (no signal) and its keyboard and mouse stop working, so only the controller can see and control it (see [Privacy mode](#privacy-mode) for controllers)
+- **Physical display isolation**: the default [privacy method](#privacy-mode). Local monitors lose their signal and the local keyboard and mouse stop working. The alternative privacy screen doesn't need the driver
 - **[Wireless second display](#wireless-second-display)**: adds a monitor for the controller without turning off this computer's displays
 
 On a computer with multiple GPUs, Airhand prefers a GPU that can encode AV1 in hardware, then HEVC, and lets the driver choose if neither works. On the host, go to **Settings → This device → Virtual display GPU** to pick a GPU, **Automatic** or **Driver default**. Airhand saves the choice automatically and applies it the next time the virtual display is enabled, without interrupting the current session or changing which GPU drives a physical monitor.
@@ -118,7 +118,7 @@ Released builds of Airhand check GitHub Releases ([sqlpxc/airhand](https://githu
 
 ## Configuration file
 
-Everything Airhand saves is in one `config.toml` (with comments). Settings → About in the main window also shows where it is:
+Settings are saved in `config.toml` (with comments). On Windows, an optional privacy image is stored alongside it. Settings → About in the main window also shows where the configuration file is:
 
 | System | Location |
 |---|---|
@@ -134,6 +134,7 @@ Everything Airhand saves is in one `config.toml` (with comments). Settings → A
 | `autostart` | Windows: start with Windows, or when you sign in when installed just for you (also in Settings → This device). macOS: a record of Open at login; System Settings is what counts, so editing only this line has no effect. Without it, Open at login hasn't been turned on by default yet (see above) |
 | `language` | UI language, `"zh"` or `"en"`: written when you pick one in Settings (see [Language](#language)). Without it, the system language. On Windows installed for all users it applies to every account on the computer (the file is shared) |
 | `privacy_mode` | Windows, macOS: whether controllers may turn on [privacy mode](#privacy-mode), `true` by default. It isn't in the file by default: add `privacy_mode = false` to keep others from turning it on |
+| `privacy_saver` | Windows: `false` (default) for physical display isolation, `true` for the privacy screen. Changing this in Settings → This device doesn't change the `privacy_mode` permission |
 | `virtual_display_gpu` | Windows: the GPU that renders the [virtual display](#virtual-display), selected in Settings → This device. Omit or leave blank for automatic selection. When editing by hand, put the full DXGI name (case-insensitive) before the first table (such as `[code]`), e.g. `virtual_display_gpu = "NVIDIA GeForce RTX 4080"`. Set it to `"default"` to let the driver choose. If the name doesn't match, Airhand logs a warning and lets the driver choose |
 | `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"`, written when you switch it in Settings → General. Without it, the system's |
 | `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock the screen when remote control ends** in the tray menu or Settings → This device. Without it Airhand doesn't lock the screen (`false`) |
@@ -328,7 +329,7 @@ Use a phone, tablet or another computer as an extra monitor. The computer's main
 2. Choose **Extend display** on the connection page of the phone, tablet, desktop or web console. Both devices need a version that supports this mode. **Match this screen** uses the controller's pixel dimensions and orientation when you connect. Or choose **Custom** and enter a width and height, such as `1920 × 1080` or `1080 × 1920` for portrait. The resolution limit under Quality affects the video stream, not the size of the display.
 3. Enter the computer's control code or select a saved computer. Pair the first time. After a few seconds you may see an empty desktop. In **Settings → System → Display** on the computer (**System Settings → Displays → Arrange** on a Mac), put the new display on the side where the device sits. Drag a window past that edge with the computer's mouse. On Windows you can also move a window with `Win + Shift + ←/→`.
 
-This session shows only the new display. Controllers using the same resolution can share it. It goes away when the last one disconnects. To change resolution, disconnect all second display sessions and connect at the new size. Automatic reconnects use the original size; window positions may change. Privacy mode ends the extension. **Disconnecting still respects the host's lock-on-end setting**.
+This session shows only the new display. Controllers using the same resolution can share it. It goes away when the last one disconnects. To change resolution, disconnect all second display sessions and connect at the new size. Automatic reconnects use the original size; window positions may change. Privacy mode ends the extension, except for the Windows privacy screen, which requires disconnecting the extension first. **Disconnecting still respects the host's lock-on-end setting**.
 
 ### Multiple displays
 
@@ -378,11 +379,18 @@ Send this computer's microphone to the remote computer: programs there (meetings
 
 ### Privacy mode
 
-Keeps the people at the remote computer from seeing what you do: all of its monitors go blank and its keyboard and mouse stop working, so only you can see and control it. Toolbar shield button → **Privacy mode**; on a phone (Android, iPhone / iPad) it's the round button on the edge of the picture → **Privacy mode**, with the current state under the switch.
+On the controller, choose the toolbar shield → **Privacy mode**, or on a phone, the round button on the edge of the picture → **Privacy mode**. Wait until the switch reports that it's on. This hides the desktop locally and blocks the host keyboard and mouse while you keep controlling the computer. Linux and mobile hosts don't offer this switch.
 
-- Windows hosts have to be installed for all users with the [virtual display](#virtual-display) driver; Mac hosts have to allow Airhand Accessibility (which controlling their keyboard and mouse needs anyway). Otherwise the switch is greyed out and the menu says why. There's no such button for Linux and phones
-- **Windows**: turning it on switches the remote computer to a virtual display (at the resolution of its main monitor), the only display left on its desktop, with its own monitors taken off (no signal); this takes a few seconds. You see and control that virtual display. The Start menu, UAC prompts, the lock screen and the mouse pointer are all on it too, nothing shows on the remote monitors. The remote keyboard and mouse are blocked, except Ctrl+Alt+Del (Windows' secure attention sequence): it only switches to the secure desktop, which doesn't show on the remote monitors either
-- **Mac**: it's on right away, and you keep seeing and controlling the Mac's own displays, unchanged; at the Mac they go fully black (the backlight stays on), with a black window over each of them as well (only your side doesn't see it). The remote keyboard, mouse and trackpad (media keys and gestures included) are blocked. For what it can't block, see [Known limitations](limitations.md#macos)
+On the **Windows host**, choose **Settings → This device → Privacy method**. Changes apply the next time you turn privacy mode on, without restarting Airhand:
+
+- **Physical display isolation** (default) requires Airhand installed for all users with the [virtual display driver](#virtual-display). The desktop moves to a virtual display. Local monitors lose their signal, hiding even the lock screen, UAC prompts and pointer. Switching takes a few seconds and may move windows.
+- **Privacy screen** (Windows 10 2004 or later, no driver required): enable it on the unlocked desktop. A black window covers each monitor while you keep seeing the original desktop, without switching displays or changing resolution, refresh rate or layout. Disconnect any wireless display extensions first. **The lock screen and UAC secure desktop aren't covered**. The pointer and some system windows may also be visible. Use isolation if you need to hide those. If Windows can't exclude the cover from capture, Airhand reports a failure rather than switching to a virtual display.
+- With Privacy screen selected, use **Choose image** (PNG, JPEG or WebP, up to 32 MB). The image is centered and scaled to fit, with black behind transparent areas and in the margins. **Remove image** restores plain black. Airhand saves a local copy as `airhand-privacy.png` next to `config.toml`, shared across accounts for all-user installations. A missing or corrupt image falls back to black. Windows removes the windows and input hooks if Airhand quits or crashes.
+
+**Mac hosts** require Accessibility permission for Airhand; otherwise the switch is disabled. You keep seeing and controlling the Mac's own displays, unchanged. At the Mac they go fully black (the backlight stays on), with a black window over each of them as well. The keyboard, mouse and trackpad (media keys and gestures included) are blocked. For what it can't block, see [Known limitations](limitations.md#macos).
+
+**On both systems**:
+
 - One switch per computer: several connected controllers see the same state, and any of them can turn it off
 - **Turns off by itself** when the remote control ends (right away when you disconnect; after 30 seconds if your connection dropped and didn't come back). By default the remote monitors come back without Airhand locking the screen. If **Lock the screen when remote control ends** is on at the remote computer, Airhand locks the screen first (see [Host](#host-default)). When a connection drops and comes back, the console asks for privacy mode as part of reconnecting, so the remote screen doesn't show in between
 - If the controller goes away without disconnecting (Airhand swiped away on the phone, for example), the remote computer notices the connection is gone after about 10 seconds. Then a key press or a click at the remote computer ends it right away instead of after 30 seconds; a press before it noticed counts too

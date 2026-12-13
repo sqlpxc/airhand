@@ -38,6 +38,8 @@ cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows：列出现在的显示器、哪些是虚拟显示器、本机主显示器的分辨率（只读，不改显示设置）
 cargo test --lib list_displays -- --ignored --nocapture
+# Windows 10 2004+ 已解锁桌面：仅遮盖测试窗口，检查黑底和图片在本机可见、DXGI 和鼠标命中仍是下层窗口，不拦截键鼠
+cargo test --lib privacy_screen_is_not_captured -- --ignored --nocapture
 # macOS 防窥：主显示器调黑 1 秒，读回来是黑的、恢复之后不是；调黑时采集到的画面不变（需要屏幕录制权限）。本机屏幕会黑一下
 cargo test --lib blanks_and_restores -- --ignored --nocapture
 cargo test --lib gamma_is_not_captured -- --ignored --nocapture

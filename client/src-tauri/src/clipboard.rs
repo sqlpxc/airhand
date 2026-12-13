@@ -9,6 +9,10 @@
 
 mod image;
 
+// Windows 隐私屏保接收的也是不可信的 RGBA8 PNG，复用尺寸、分配和格式检查。
+#[cfg(windows)]
+pub(crate) use image::decode as decode_png;
+
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
