@@ -32,7 +32,9 @@ On a TV, the phone entry point also switches to the TV interface.
 
 ### Remote screen
 
-Tap the draggable round button for the menu. It shows the device name, connection details and safety code. Keyboard, sound, rotate, disconnect, input mode, fit screen (when zoomed), privacy mode and A/V sync are directly available. Other actions depend on the device and connection mode:
+The floating button snaps to the nearest left or right edge when you finish dragging it. After a short pause it shrinks to a thin line. Hover over the line to expand it. You can tap either the button or the line to open the menu, drag it to move it, or double-tap to toggle the keyboard if that option is enabled.
+
+The menu shows the device name, connection details and safety code. Keyboard, sound, rotate, disconnect, input mode, fit screen (when zoomed), privacy mode and A/V sync are directly available. Other actions depend on the device and connection mode:
 
 - **Quality**: choose a preset or tap a value to edit the resolution (short side 64–65535 px, 0 for native), frame rate (1–120 fps) or bitrate (0.1–100 Mbps). Also includes adaptive bitrate, codec preference, stats overlay and auto-rotate. Manual quality changes become the default. Actual output depends on the source, connection and decoder.
 - Auto picks the first mutually supported format in order: AV1, HEVC, H.264. Decoder errors, missing output or persistent suspected black AV1 output after a refresh trigger a fallback for this session only. You can also pick H.264 manually.

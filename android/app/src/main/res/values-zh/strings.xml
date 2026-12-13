@@ -217,7 +217,7 @@
     <string name="auto_rotate">重力感应自动旋转</string>
     <string name="auto_rotate_desc">自动跟随手机横竖屏方向，仍可在菜单中手动切换</string>
     <string name="double_tap_keyboard">双击浮标开关键盘</string>
-    <string name="double_tap_keyboard_desc">快速双击悬浮圆钮直接呼出或收起键盘，单击仍打开菜单</string>
+    <string name="double_tap_keyboard_desc">双击悬浮圆钮或贴边细线开关键盘，单击仍打开菜单</string>
     <string name="nav_keys">控制手机时显示导航键</string>
     <string name="nav_keys_desc">在画面下方显示返回、主页、最近任务</string>
     <string name="local_cursor">拖动窗口时显示本地光标</string>
@@ -601,7 +601,7 @@
     <string name="tips_trackpad">触控板模式</string>
     <string name="tips_touch">触屏模式</string>
     <string name="tips_passthrough">像操作自己的手机一样</string>
-    <string name="tips_menu">右侧的圆钮是菜单：键盘、快捷键、操作方式、画质……圆钮可以拖到别处。</string>
+    <string name="tips_menu">拖动菜单圆钮可换位置。贴边后会自动收成一条细线，鼠标移上去即可展开，点圆钮或细线都能打开菜单。</string>
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
     <string name="g_long_press">长按</string>

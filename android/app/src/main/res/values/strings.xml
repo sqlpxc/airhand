@@ -222,7 +222,7 @@
     <string name="auto_rotate">Auto-rotate screen</string>
     <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
     <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>
-    <string name="double_tap_keyboard_desc">Double-tap the floating button to toggle the keyboard (single-tap still opens the menu)</string>
+    <string name="double_tap_keyboard_desc">Double-tap the floating button or edge line to toggle the keyboard. A single tap still opens the menu.</string>
     <string name="nav_keys">Navigation keys for phones</string>
     <string name="nav_keys_desc">Back, Home and Recents below the screen when controlling a phone</string>
     <string name="local_cursor">Local cursor while dragging windows</string>
@@ -610,7 +610,7 @@
     <string name="tips_trackpad">Trackpad mode</string>
     <string name="tips_touch">Touch mode</string>
     <string name="tips_passthrough">Just like using your own phone</string>
-    <string name="tips_menu">The round button on the side is the menu: keyboard, shortcuts, touch input, quality… You can drag it out of the way.</string>
+    <string name="tips_menu">Drag the menu button to move it. It shrinks to a thin line at the edge. Hover to expand it, or tap the button or line to open the menu.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
     <string name="g_long_press">Long press</string>
