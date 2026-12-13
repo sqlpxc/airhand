@@ -605,7 +605,8 @@
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
     <string name="g_long_press">长按</string>
-    <string name="g_tap_then_drag">点一下再按住拖</string>
+    <string name="g_hold_release">长按后松手</string>
+    <string name="g_hold_slide">长按后滑动</string>
     <string name="g_two_tap">双指点击</string>
     <string name="g_two_slide">双指拖动</string>
     <string name="g_pinch">双指捏合</string>

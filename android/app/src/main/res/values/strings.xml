@@ -614,7 +614,8 @@
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
     <string name="g_long_press">Long press</string>
-    <string name="g_tap_then_drag">Tap, then hold and drag</string>
+    <string name="g_hold_release">Hold, then release</string>
+    <string name="g_hold_slide">Hold, then slide</string>
     <string name="g_two_tap">Two-finger tap</string>
     <string name="g_two_slide">Two-finger drag</string>
     <string name="g_pinch">Pinch</string>

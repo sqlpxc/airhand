@@ -10,6 +10,7 @@ import org.junit.Test
 class GesturesTest {
     private val log = ArrayList<String>()
     private val timers = FakeTimers()
+    private var haptics = 0
     private lateinit var g: Gestures
 
     /** 视图 1000×500，画面占满（没有黑边） */
@@ -38,7 +39,9 @@ class GesturesTest {
 
         override fun pan(dx: Float, dy: Float) {}
         override fun follow() {}
-        override fun haptic() {}
+        override fun haptic() {
+            haptics++
+        }
         override fun ripple(x: Float, y: Float) {}
         override fun toggleKeyboard() {
             log += "keyboard"
@@ -144,27 +147,76 @@ class GesturesTest {
     }
 
     @Test
-    fun trackpadLongPressIsARightClick() {
+    fun trackpadLongPressRightClicksOnlyOnRelease() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
-        timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(100f, 100f), 600)
+        timers.advance(Gestures.TAP_MS - 1)
+        assertEquals(0, haptics)
+        timers.advance(1)
+        assertEquals(1, haptics)
+        g.move(listOf(p(105f, 100f)), 400) // 轻微抖动，不算拖动
+        assertTrue(log.isEmpty())
+        assertFalse(g.pressing)
+        g.up(p(105f, 100f), 600)
         assertEquals(listOf("right down", "right up"), buttons())
     }
 
     @Test
-    fun trackpadTapThenHoldDrags() {
+    fun trackpadLongPressDragsFromThePointerWithoutClickingFirst() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.setCursor(0.25f, 0.5f)
+        g.down(p(800f, 400f), 0)
+        timers.advance(Gestures.TAP_MS)
+        assertTrue(log.isEmpty())
+        g.move(listOf(p(850f, 400f)), 400)
+        assertTrue(g.pressing)
+        assertEquals(listOf("move 0.25 0.50", "left down"), log.take(2))
+        g.move(listOf(p(900f, 400f)), 450)
+        g.up(p(900f, 400f), 500)
+        assertEquals(1, haptics)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertTrue(log[2].startsWith("move") && g.cursorX > 0.25f)
+        assertEquals("left up", log.last())
+        assertFalse(g.pressing)
+    }
+
+    @Test
+    fun trackpadTapThenSlideMovesWithoutDragging() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.up(p(100f, 100f), 60)
         g.down(p(102f, 101f), 150)
         g.move(listOf(p(160f, 101f)), 200)
-        g.move(listOf(p(220f, 101f)), 250)
-        g.up(p(220f, 101f), 300)
+        g.move(listOf(p(220f, 101f)), 600) // 滑动超过长按时长也不会变成拖动
+        g.up(p(220f, 101f), 650)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertTrue(g.cursorX > 0.5f)
+    }
+
+    @Test
+    fun trackpadDoubleTapStillClicksTwice() {
+        val point = p(100f, 100f)
+        g.down(point, 0)
+        g.up(point, 60)
+        g.down(point, 150)
+        g.up(point, 210)
         assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        // 拖动期间指针在动
-        val i = log.indexOfLast { it == "left down" }
-        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
+    }
+
+    @Test
+    fun trackpadCancelOnlyReleasesAnActiveDrag() {
+        g.down(p(100f, 100f), 0)
+        timers.advance(Gestures.TAP_MS)
+        g.cancel()
+        assertTrue(log.isEmpty())
+
+        g.down(p(100f, 100f), 500)
+        // 计时器还没回调，触摸事件已经到了长按时长。
+        g.move(listOf(p(150f, 100f)), 500 + Gestures.TAP_MS)
+        assertTrue(g.pressing)
+        g.cancel()
+        assertFalse(g.pressing)
+        assertEquals(listOf("left down", "left up"), buttons())
     }
 
     @Test
@@ -260,6 +312,7 @@ class GesturesTest {
         g.mode = Gestures.Mode.TOUCH
         g.down(p(250f, 125f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
+        assertEquals(listOf("right down", "right up"), buttons())
         g.up(p(250f, 125f), 600)
         assertEquals(listOf("right down", "right up"), buttons())
         assertEquals(0.25f, g.cursorX, 0.001f)
@@ -425,10 +478,12 @@ class GesturesTest {
         g.relative = true
         g.lookGain = 1f
         g.down(p(100f, 100f), 0)
-        g.move(listOf(p(120f, 100f)), 10)
+        timers.advance(Gestures.TAP_MS)
+        assertEquals(0, haptics)
+        g.move(listOf(p(120f, 100f)), timers.now + 10)
         // 很快地划：平时会加速，转视角时不加速
-        g.move(listOf(p(320f, 100f)), 20)
-        g.up(p(320f, 100f), 30)
+        g.move(listOf(p(320f, 100f)), timers.now + 20)
+        g.up(p(320f, 100f), timers.now + 30)
         assertEquals(listOf("delta 0.020 0.000", "delta 0.200 0.000"), log)
     }
 

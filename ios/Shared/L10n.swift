@@ -153,7 +153,7 @@ enum L {
         // 手势说明
         "tips_trackpad": "触控板模式", "tips_touch": "触屏模式", "tips_phone": "控制手机",
         "tips_menu": "拖动菜单圆钮可换位置。贴边后会自动收成一条细线，鼠标移上去即可展开，点圆钮或细线都能打开菜单。",
-        "g_slide": "单指滑动", "g_tap": "单击", "g_long_press": "长按", "g_tap_then_drag": "点一下再按住拖", "g_two_tap": "双指点击",
+        "g_slide": "单指滑动", "g_tap": "单击", "g_long_press": "长按", "g_hold_release": "长按后松手", "g_hold_slide": "长按后滑动", "g_two_tap": "双指点击",
         "g_two_slide": "双指拖动", "g_pinch": "双指捏合", "g_three_tap": "三指点击", "g_move_pointer": "移动指针",
         "g_left_click": "左键单击（快速点两下 = 双击）", "g_right_click": "右键", "g_click_there": "在手指处单击",
         "g_right_click_there": "在手指处右键", "g_drag": "按住左键拖动（选文字、拖窗口）", "g_scroll": "滚动（松手有惯性）",
@@ -386,7 +386,7 @@ enum L {
         "pointer_locked": "Mouse locked · hold Esc or use the menu to release",
         "tips_trackpad": "Trackpad mode", "tips_touch": "Touch mode", "tips_phone": "Controlling a phone",
         "tips_menu": "Drag the menu button to move it. It shrinks to a thin line at the edge. Hover to expand it, or tap the button or line to open the menu.",
-        "g_slide": "One-finger slide", "g_tap": "Tap", "g_long_press": "Long press", "g_tap_then_drag": "Tap, then hold and drag", "g_two_tap": "Two-finger tap",
+        "g_slide": "One-finger slide", "g_tap": "Tap", "g_long_press": "Long press", "g_hold_release": "Hold, then release", "g_hold_slide": "Hold, then slide", "g_two_tap": "Two-finger tap",
         "g_two_slide": "Two-finger drag", "g_pinch": "Pinch", "g_three_tap": "Three-finger tap", "g_move_pointer": "Move the pointer",
         "g_left_click": "Left click (tap twice = double-click)", "g_right_click": "Right click", "g_click_there": "Click there",
         "g_right_click_there": "Right-click there", "g_drag": "Drag with the left button (select text, move windows)", "g_scroll": "Scroll (with inertia)",

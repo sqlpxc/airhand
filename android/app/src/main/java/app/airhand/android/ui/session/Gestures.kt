@@ -15,8 +15,7 @@ import kotlin.math.min
  * **触控板**（默认用于电脑）：屏幕当触控板用，本机画出指针
  * * 单指滑动 = 移动指针（慢速精细、快速加速）
  * * 单击 = 左键单击；双击 = 双击
- * * 长按 = 右键
- * * 点一下再按住拖动（双击不松开）= 按住左键拖动（选文字、拖窗口）
+ * * 长按后原地松手 = 右键；长按后滑动 = 按住左键拖动（选文字、拖窗口或多个文件）
  * * 双指点击 = 右键；双指拖动 = 滚动（速度、松手后的惯性见 [touchScrollPercent]、[touchScrollFling]）
  * * 双指捏合 = 放大画面（放大后画面跟着指针走）
  *
@@ -102,7 +101,7 @@ class Gestures(
             if (!v) stopFling()
         }
 
-    /** 按着左键拖动着（触屏拖动、触控板的"点一下再按住拖动"） */
+    /** 按着左键拖动着（触屏拖动、触控板长按后滑动） */
     val pressing: Boolean
         get() = dragging
 
@@ -129,12 +128,11 @@ class Gestures(
     private var lastY = 0f
     private var lastT = 0L
     private var moved = false
-    private var longFired = false
+    private var touchRightClicked = false
     private var dragging = false
 
     /** 触屏方式下拖动在转视角（没按着左键） */
     private var looking = false
-    private var doubleTapDrag = false
     private var longTimer: Any? = null
 
     // 直通模式：按下稍等一下再发，第二个手指很快落下就当作缩放，不点到对方
@@ -162,11 +160,6 @@ class Gestures(
     private val touchIds = HashMap<Int, Int>()
     private val touchPos = HashMap<Int, Pair<Float, Float>>()
 
-    // 上一次单击（触控板的"点一下再按住拖动"）
-    private var lastTapT = -10_000L
-    private var lastTapX = 0f
-    private var lastTapY = 0f
-
     // ───────────── 事件 ─────────────
 
     fun down(p: P, t: Long) {
@@ -184,17 +177,13 @@ class Gestures(
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
         moved = false
-        longFired = false
+        touchRightClicked = false
         dragging = false
         looking = false
-        doubleTapDrag = false
         when (mode) {
             // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
-            Mode.TRACKPAD -> {
-                doubleTapDrag = t - lastTapT < DOUBLE_TAP_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
-                if (!doubleTapDrag) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
-            }
+            Mode.TRACKPAD -> longTimer = timers.after(TAP_MS) { onLongPress() }
             Mode.TOUCH -> {
                 // 相对移动时（游戏）按下不挪光标，不然视角会跳一下
                 if (!relative) {
@@ -231,17 +220,12 @@ class Gestures(
     private fun onLongPress() {
         longTimer = null
         if (kind != Kind.ONE || moved || turning) return
-        longFired = true
         out.haptic()
-        when (mode) {
-            // 多点触摸方式在函数开头已经处理完了
-            Mode.MULTITOUCH -> {}
-            Mode.TRACKPAD -> click(RIGHT)
-            Mode.TOUCH -> {
-                out.ripple(startX, startY)
-                click(RIGHT)
-            }
-            Mode.PASSTHROUGH -> {}
+        // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
+        if (mode == Mode.TOUCH) {
+            touchRightClicked = true
+            out.ripple(startX, startY)
+            click(RIGHT)
         }
     }
 
@@ -312,13 +296,13 @@ class Gestures(
             when (mode) {
                 // 多点触摸方式在函数开头已经处理完了
                 Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> if (doubleTapDrag) {
-                    out.haptic()
+                Mode.TRACKPAD -> if (t - startT >= TAP_MS && !turning) {
+                    // 从指针当前位置直接按下左键，不能先单击，否则会取消文件多选。
                     if (!relative) out.move(cursorX, cursorY)
                     out.button(LEFT, true)
                     dragging = true
                 }
-                Mode.TOUCH -> if (!longFired) {
+                Mode.TOUCH -> if (!touchRightClicked) {
                     if (relative && lookGain != null) {
                         looking = true
                     } else {
@@ -463,17 +447,14 @@ class Gestures(
                 Mode.TRACKPAD -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!moved && !longFired && t - startT < TAP_MS) {
-                        click(LEFT)
-                        lastTapT = t
-                        lastTapX = p.x
-                        lastTapY = p.y
+                    } else if (!moved) {
+                        if (t - startT < TAP_MS) click(LEFT) else if (!turning) click(RIGHT)
                     }
                 }
                 Mode.TOUCH -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!longFired && !looking && !(turning && t - startT >= TAP_MS)) {
+                    } else if (!touchRightClicked && !looking && !(turning && t - startT >= TAP_MS)) {
                         out.ripple(startX, startY)
                         click(LEFT)
                     }
@@ -584,9 +565,8 @@ class Gestures(
 
         /** 同时传给对方的触摸点上限（协议的 MAX_TOUCH_POINTS） */
         const val MAX_TOUCH = 10
-        const val LONG_PRESS_MS = 450L
-        const val TAP_MS = 350L
-        const val DOUBLE_TAP_MS = 300L
+        const val LONG_PRESS_MS = 450L // 触屏：按住这么久就点右键
+        const val TAP_MS = 350L // 触控板：从点按转为长按
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L
         const val PASSTHROUGH_DELAY_MS = 60L

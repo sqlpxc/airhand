@@ -367,10 +367,11 @@ final class CodecTests: XCTestCase {
     }
 }
 
-/// 手势：点按、双指点按、双指滚动
+/// 手势：点按、长按拖动、双指点按、双指滚动
 final class GestureTests: XCTestCase {
     final class Out: Gestures.Out {
         var events: [String] = []
+        var onHaptic: (() -> Void)?
         func toRemote(_ p: CGPoint) -> CGPoint? { CGPoint(x: p.x / 1000, y: p.y / 500) }
         func contentSize() -> CGSize { CGSize(width: 1000, height: 500) }
         func move(_ nx: CGFloat, _ ny: CGFloat) { events.append("move") }
@@ -380,7 +381,7 @@ final class GestureTests: XCTestCase {
         func zoom(_ factor: CGFloat, _ focus: CGPoint) { events.append("zoom") }
         func pan(_ dx: CGFloat, _ dy: CGFloat) {}
         func follow() {}
-        func haptic() {}
+        func haptic() { onHaptic?() }
         func ripple(_ p: CGPoint) {}
         func toggleKeyboard() { events.append("keyboard") }
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat) { events.append("touch-\(phase)") }
@@ -393,6 +394,49 @@ final class GestureTests: XCTestCase {
         g.down(.init(id: 1, x: 100, y: 100), 0)
         g.up(.init(id: 1, x: 100, y: 100), 80)
         XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+    }
+
+    func testTrackpadHoldDragsWithoutClickingFirst() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        let held = expectation(description: "长按振动提示")
+        o.onHaptic = { held.fulfill() }
+        g.down(.init(id: 1, x: 100, y: 100), 0)
+        wait(for: [held], timeout: 2)
+        XCTAssertTrue(o.events.isEmpty)
+        XCTAssertFalse(g.pressing)
+        let p = Gestures.P(id: 1, x: 150, y: 100)
+        g.move([p], 400)
+        XCTAssertTrue(g.pressing)
+        g.up(p, 450)
+        XCTAssertEqual(o.events, ["move", "left↓", "move", "left↑"])
+        XCTAssertFalse(g.pressing)
+    }
+
+    func testTrackpadHoldRightClicksOnRelease() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        g.down(.init(id: 1, x: 100, y: 100), 0)
+        let p = Gestures.P(id: 1, x: 103, y: 100)
+        g.move([p], 400)
+        XCTAssertTrue(o.events.isEmpty)
+        g.up(p, 500)
+        XCTAssertEqual(o.events, ["move", "right↓", "right↑"])
+    }
+
+    func testTrackpadTapThenSlideMovesWithoutDragging() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        let p = Gestures.P(id: 1, x: 100, y: 100)
+        g.down(p, 0)
+        g.up(p, 60)
+        g.down(p, 150)
+        g.move([.init(id: 1, x: 150, y: 100)], 200)
+        g.up(.init(id: 1, x: 180, y: 100), 600)
+        XCTAssertEqual(o.events, ["move", "left↓", "left↑", "move", "move"])
     }
 
     func testTwoFingerTapIsRightClick() {

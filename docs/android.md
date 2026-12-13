@@ -55,12 +55,14 @@ Switch between the two **touch input modes** in the main menu. Set the default i
 |---|---|---|---|
 | Slide one finger | Move the pointer (precise when slow, accelerated when fast) | Drag with the left button | Every finger is passed through: taps, long presses, swipes, pinch-to-zoom and multi-finger gestures all happen on the remote phone |
 | Tap | Click; tap twice = double-click | Click under the finger | 〃 |
-| Long press | Right-click | Right-click under the finger | 〃 |
-| Tap, then hold and drag | Drag with the left button (select text, move windows) | — | 〃 |
+| Long press | Right-click on release | Right-click under the finger | 〃 |
+| Hold, then slide | Drag with the left button (select text, move windows or files) | — | 〃 |
 | Two-finger tap | Right-click | Right-click | 〃 |
 | Two-finger drag | Scroll (natural; speed and momentum after lifting are in Settings, momentum is off by default) | Scroll | 〃 |
 | Pinch | Zoom in, the view follows the pointer | Zoom / move the view | 〃 |
 | Three-finger tap | Show / hide the keyboard | Same | 〃 (the keyboard is in the menu) |
+
+To drag multiple files in trackpad mode, move the pointer over any selected file **without tapping first**. Hold for about 0.35 seconds, then slide. Lift your finger to drop the files. Devices with haptic feedback give a light tap when you can start dragging.
 
 When the remote phone runs Android 7 (no continuous multi-finger gestures), only one finger is passed through and pinching zooms the local view.
 
