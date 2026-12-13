@@ -204,8 +204,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.terminal_font_size, s.terminalFont), modifier = Modifier.weight(1f))
                         fun resize(size: Int) {
-                            val current = app.terminal.value
-                            if (current != null) current.setFont(size) else app.updateSettings { it.copy(terminalFont = size) }
+                            app.updateSettings { it.copy(terminalFont = size) }
+                            app.terminals.value.forEach { it.setFont(size) }
                         }
                         IconButton(enabled = s.terminalFont > Settings.TERMINAL_FONT_MIN, onClick = { resize(s.terminalFont - 1) }) {
                             Icon(Icons.Outlined.Remove, stringResource(R.string.terminal_font_smaller))

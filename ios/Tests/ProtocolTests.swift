@@ -110,6 +110,13 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.terminalClose(3, 1), find("terminalClose")))
         // 新开的终端：resume 是 null
         XCTAssertTrue(Commands.terminalOpen(3, 2, cols: 80, rows: 24, resume: nil)["resume"] is NSNull)
+        let local = Commands.terminalOpen(3, 37, cols: 60, rows: 25,
+                                          resume: (token: String(repeating: "0f", count: 16), offset: 1 << 39),
+                                          screen: 1 << 42)
+        XCTAssertEqual(local.str("cmd"), "openScreen")
+        XCTAssertEqual(local.int("term"), 37)
+        XCTAssertEqual(local.int("screen"), 1 << 42)
+        XCTAssertEqual(local.obj("resume")?.int("offset"), 1 << 39)
     }
 
     /// 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面

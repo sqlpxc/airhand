@@ -28,6 +28,11 @@ object Native {
     @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
 
+    @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long
+    @JvmStatic external fun screenRelease(id: Long)
+    @JvmStatic external fun screenAction(id: Long, json: String): String?
+    @JvmStatic external fun screenFrame(id: Long, full: Boolean): ByteArray?
+
     // ── 被控端 ──
     @JvmStatic external fun hostStart(configJson: String): Long
     @JvmStatic external fun hostStop(handle: Long)

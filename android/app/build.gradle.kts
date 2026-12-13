@@ -166,44 +166,9 @@ val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     commandLine(args)
 }
 
-// ───────────── 远程终端的页面：client/mobile-terminal 加上 xterm.js，拷到 build/generated/terminalAssets/terminal/ ─────────────
-// xterm.js 从 client/node_modules 拷（和桌面控制台同一个版本）：先在 client 里 npm ci
-abstract class SyncTerminalAssets : Sync() {
-    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
-}
-
-val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
-    description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
-    group = "build"
-    val client = rootProject.file("../client")
-    val xterm = client.resolve("node_modules/@xterm")
-    val required = listOf(
-        xterm.resolve("xterm/lib/xterm.js"),
-        xterm.resolve("xterm/css/xterm.css"),
-        xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
-    )
-    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
-    into(assetsDir)
-    into("terminal") {
-        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-        from(required)
-    }
-    // 没有拷 .map：去掉指向它的注释
-    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    doFirst {
-        val missing = required.filter { !it.isFile }
-        if (missing.isNotEmpty()) {
-            throw GradleException(
-                "The remote terminal page needs xterm.js from client/node_modules: run `npm ci` in client/ first (missing ${missing.joinToString()})",
-            )
-        }
-    }
-}
-
-// debug 和 release 共用同一份 Rust 库和终端页面；AGP 从生成任务推导依赖，不用挂到 preBuild。
+// debug 和 release 共用同一份 Rust 库；AGP 从生成任务推导依赖，不用挂到 preBuild。
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
-    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
 }
 
 dependencies {

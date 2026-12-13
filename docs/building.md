@@ -100,13 +100,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-The remote terminal's page uses the desktop console's xterm.js, so install the client's dependencies once (`client/node_modules`; `--omit=dev` is enough for this):
-
-```bash
-cd client && npm ci --omit=dev --ignore-scripts && cd ..
-```
-
-Then build in `android/` (Gradle first builds the Rust core in `android/native` with cargo-ndk, and copies `client/mobile-terminal` together with xterm.js into the app's assets). As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
+Build in `android/`. Gradle uses cargo-ndk to build the Rust core in `android/native`, including the native terminal emulator. No desktop client dependencies are needed. As on the desktop, the server address and fingerprint are compiled-in defaults that can be changed later in the app's Settings.
 
 Windows (PowerShell):
 

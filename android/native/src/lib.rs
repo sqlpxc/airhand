@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
+use airhand_mobile::terminal;
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
 use jni::objects::{JByteBuffer, JClass, JString};
@@ -212,6 +213,49 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
     if let Some(c) = ctl(h) {
         c.ack(sid as u32, seq as u32);
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenCreate(
+    _: JNIEnv,
+    _: JClass,
+    cols: jint,
+    rows: jint,
+) -> jlong {
+    guard(0, || terminal::create(cols as usize, rows as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenRelease(
+    _: JNIEnv,
+    _: JClass,
+    id: jlong,
+) {
+    guard((), || terminal::release(id));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenAction(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    json: JString,
+) -> jstring {
+    let json = get_string(&mut env, &json).unwrap_or_default();
+    new_string(&mut env, guard(None, || terminal::action(id, &json)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_screenFrame(
+    env: JNIEnv,
+    _: JClass,
+    id: jlong,
+    full: jboolean,
+) -> jbyteArray {
+    guard(None, || terminal::frame(id, full == JNI_TRUE))
+        .and_then(|b| env.byte_array_from_slice(&b).ok())
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 // ───────────────────────────── 剪贴板里的文件（见 files） ─────────────────────────────

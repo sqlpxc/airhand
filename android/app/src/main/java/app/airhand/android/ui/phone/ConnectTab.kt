@@ -51,6 +51,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +76,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
+import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -100,7 +102,7 @@ import kotlinx.coroutines.launch
  * 连接过的设备不在线时，在设备上显示"等待上线"，对方一上线就自动连上。
  *
  * "终端"（连接方式、设备旁边的终端图标）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
- * 连接的过程和远程画面一样留在这一页。同一时间一个终端，和远程画面互不影响。
+ * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
  */
 @Composable
 fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
@@ -112,8 +114,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val devices by app.devices.flow.collectAsState()
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
-    val terminal by app.terminal.collectAsState()
-    val termPhase = terminal?.phase?.collectAsState()?.value
+    val terminals by app.terminals.collectAsState()
+    val phases = terminals.associateWith { t -> key(t) { t.phase.collectAsState().value } }
 
     var code by rememberSaveable { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -123,9 +125,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
     var askUser by remember { mutableStateOf<Triple<String, Problem, Mode?>?>(null) }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
-    // 开着一个终端又要在别的电脑上开：先问一下（同一时间一个，原来的里面的程序会结束）
-    var replacing by remember { mutableStateOf<String?>(null) }
-    var closingTerminal by remember { mutableStateOf(false) }
+    var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     val clipHasText = rememberClipHasText()
 
     // 第一次连接失败：在原地显示原因，会话作废
@@ -141,15 +141,16 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
     }
     // 终端也一样
-    LaunchedEffect(terminal, termPhase) {
-        val t = terminal ?: return@LaunchedEffect
-        if (termPhase is RemoteSession.Phase.Failed) {
-            error = Messages.problem(ctx, termPhase.reason)
-            errorCode = t.code
-            if (termPhase.reason.needsPairing) askUser = Triple(t.code, termPhase.reason, null)
-            app.endTerminal(t)
+    for ((t, p) in phases) key(t) {
+        LaunchedEffect(p) {
+            if (p is RemoteSession.Phase.Failed) {
+                error = Messages.problem(ctx, p.reason)
+                errorCode = t.code
+                if (p.reason.needsPairing) askUser = Triple(t.code, p.reason, null)
+                app.endTerminal(t)
+            }
+            if (p is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
         }
-        if (termPhase is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
     }
 
     fun connect(c: String, mode: Mode) {
@@ -177,24 +178,25 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         focus.clearFocus()
     }
 
-    /** 在这台电脑上开远程终端。已经开着它的就回到终端；开着别的先问一下（[replacing]） */
-    fun openTerminal(c: String, confirmed: Boolean = false) {
+    fun showTerminal(t: TerminalSession) {
+        t.presented = true
+        app.selectTerminal(t)
+        ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+    }
+
+    fun openTerminal(c: String) {
         val parsed = Code.parse(c)
         if (parsed == null) {
             error = ctx.getString(R.string.problem_invalid_code)
             errorCode = c
             return
         }
-        val cur = app.terminal.value
+        val cur = app.terminals.value.find { it.code == parsed }
         val p = cur?.phase?.value
         if (cur != null && cur.code == parsed && p != null && p !is RemoteSession.Phase.Failed &&
             p !is RemoteSession.Phase.Ended && p !is RemoteSession.Phase.Closed
         ) {
-            if (p is RemoteSession.Phase.Live) ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
-            return
-        }
-        if (!confirmed && (p is RemoteSession.Phase.Live || p is RemoteSession.Phase.Reconnecting)) {
-            replacing = parsed
+            if (p is RemoteSession.Phase.Live || cur.presented) showTerminal(cur)
             return
         }
         error = null
@@ -205,8 +207,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
     val busyCode = session?.code.takeIf { phase is RemoteSession.Phase.Connecting }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
-    val termBusyCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.Connecting }
-    val termWaitingCode = terminal?.code.takeIf { termPhase is RemoteSession.Phase.WaitingHost }
+    val termBusyCode = terminals.find { phases[it] is RemoteSession.Phase.Connecting }?.code
+    // 仅首次连接显示“取消等待”。已经开过的终端离线时仍可通过卡片查看，关闭要确认。
+    val waitingTerminals = terminals.filter { !it.presented && phases[it] is RemoteSession.Phase.WaitingHost }.associateBy { it.code }
 
     // 输满、粘贴和点设备行都按同一模式连接。切到终端时保留原来的仅观看偏好。
     val settings by app.settings.flow.collectAsState()
@@ -249,16 +252,23 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 )
             }
         }
-        val t = terminal
-        if (t != null && (termPhase is RemoteSession.Phase.Live || termPhase is RemoteSession.Phase.Reconnecting)) {
-            item {
+        for ((t, p) in phases) {
+            if (p !is RemoteSession.Phase.Live && p !is RemoteSession.Phase.Reconnecting &&
+                p !is RemoteSession.Phase.Ended && !(p is RemoteSession.Phase.WaitingHost && t.presented)
+            ) continue
+            item(key = "terminal-${t.code}") {
+                val count = t.tabs.collectAsState().value.size
                 ActiveSessionCard(
                     name = t.hostName.collectAsState().value.ifBlank { Code.format(t.code) },
                     os = t.hostOs.collectAsState().value,
-                    status = stringResource(R.string.terminal_active),
-                    action = stringResource(R.string.terminal_close),
-                    onOpen = { ctx.startActivity(Intent(ctx, TerminalActivity::class.java)) },
-                    onDisconnect = { closingTerminal = true },
+                    status = when (p) {
+                        is RemoteSession.Phase.Ended -> stringResource(R.string.session_ended)
+                        is RemoteSession.Phase.Reconnecting, is RemoteSession.Phase.WaitingHost -> stringResource(R.string.session_reconnecting)
+                        else -> stringResource(R.string.terminal_active, count)
+                    },
+                    action = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
+                    onOpen = { showTerminal(t) },
+                    onDisconnect = { closingTerminal = t },
                 )
             }
         }
@@ -364,17 +374,17 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 primary = selected,
                 terminalAvailable = canOpenTerminal,
                 connecting = busyCode == d.code || termBusyCode == d.code,
-                waiting = waitingCode == d.code || termWaitingCode == d.code,
+                waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
                 onClick = {
-                    if (d.code in listOf(waitingCode, busyCode, termWaitingCode, termBusyCode)) return@DeviceRow
+                    if (d.code in listOf(waitingCode, busyCode, termBusyCode) || d.code in waitingTerminals) return@DeviceRow
                     if (selected == null && !canOpenTerminal) {
                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
                     } else go(d.code)
                 },
                 onDesktop = { connect(d.code, it) },
                 onTerminal = { openTerminal(d.code) },
-                onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
+                onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
                     app.clipboard.write(Code.format(d.code))
@@ -409,36 +419,16 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             },
         )
     }
-    replacing?.let { c ->
-        val cur = terminal
+    closingTerminal?.let { cur ->
+        val count = cur.tabs.collectAsState().value.size
         ConfirmDialog(
-            title = stringResource(R.string.terminal_replace_title),
-            text = stringResource(
-                R.string.terminal_replace_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
+            title = stringResource(if (count == 1) R.string.terminal_close_title else R.string.terminal_close_all),
+            text = stringResource(R.string.terminal_close_all_text, cur.hostName.collectAsState().value.ifBlank { Code.format(cur.code) }, count),
+            confirm = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
             destructive = true,
-            onDismiss = { replacing = null },
+            onDismiss = { closingTerminal = null },
             onConfirm = {
-                replacing = null
-                openTerminal(c, confirmed = true)
-            },
-        )
-    }
-    if (closingTerminal) {
-        val cur = terminal
-        ConfirmDialog(
-            title = stringResource(R.string.terminal_close_title),
-            text = stringResource(
-                R.string.terminal_close_text,
-                cur?.hostName?.collectAsState()?.value?.ifBlank { null } ?: Code.format(cur?.code ?: ""),
-            ),
-            confirm = stringResource(R.string.terminal_close),
-            destructive = true,
-            onDismiss = { closingTerminal = false },
-            onConfirm = {
-                closingTerminal = false
+                closingTerminal = null
                 app.endTerminal(cur)
             },
         )

@@ -125,10 +125,9 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     // 远程终端也一样：连上了（或者等的电脑上线了）打开终端界面
     LaunchedEffect(terminal) {
         val s = terminal ?: return@LaunchedEffect
-        var opened = false
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
-                opened = true
+            if (p is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s) {
+                s.presented = true
                 ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
             }
         }

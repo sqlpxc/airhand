@@ -173,7 +173,7 @@ struct SettingsView: View {
         .confirmationDialog(L.t("clear_devices"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(L.t("delete"), role: .destructive) {
                 app.closeSession()
-                app.closeTerminal()
+                app.closeTerminals()
                 app.devices.clear()
             }
         } message: { Text(L.t("clear_devices_confirm")) }
@@ -235,7 +235,7 @@ struct SettingsView: View {
         s.deviceName = name.trimmingCharacters(in: .whitespaces)
         app.settings = s
         app.closeSession()
-        app.closeTerminal()
+        app.closeTerminals()
         app.controller.restart()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }

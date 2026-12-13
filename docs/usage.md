@@ -427,12 +427,13 @@ On Home, select **Terminal**, enter the control code and click **Open terminal**
 - You can open several terminals on the same computer (one per tab). A phone can't be the remote side of a terminal (it has no shell to offer), but it can open one, see below
 - With a lot of output (say, `cat` on a big file) the remote side only sends as much as the console has shown, so nothing piles up and Ctrl+C takes effect right away
 
-**From a phone (Android / iOS)**: on the Remote tab, tap **Terminal** before entering the control code, or tap the terminal icon next to a computer in My devices. The filled button shows the last connection type you chose, which is used when you complete the code. It's the same terminal as on the desktop (xterm.js), full screen:
+**From a phone (Android / iOS)**: on the Remote tab, tap **Terminal** before entering the control code, or tap the terminal icon next to a computer in My devices. The filled button shows the last connection type you chose, which is used when you complete the code. The terminal opens in a native full-screen view:
 
+- Tap **+** to open an independent shell (up to 8 per computer). Tap a tab to switch, hold it to rename, or use Ctrl+Tab / Ctrl+Shift+Tab on a physical keyboard. A green dot means new output. Switching keeps each tab's running programs and scroll position
 - Tap the terminal to bring up the keyboard; Chinese and other input methods work as usual (the text being composed shows above the key bar). The key bar has Esc, Tab, ⇧Tab, Ctrl, Alt, the arrows, ^C, Home / End, PgUp / PgDn, a few symbols and F1–F12; Ctrl and Alt apply to the next key, tap twice to lock (Ctrl then `c` on the keyboard is Ctrl+C). A hardware keyboard works directly
 - The keyboard doesn't resize the terminal: it covers the bottom and the terminal shifts up so the line with the cursor stays visible above it. Programs like claude or codex don't redraw every time the keyboard comes and goes
 - Swipe to scroll back (in full-screen programs such as vim or less a swipe becomes the arrow keys, or the mouse wheel if the program asked for the mouse), pinch to change the text size (remembered), long-press (or **Copy text** in the menu) for a page with the recent output where you can select part of it or copy it all. Paste is on the key bar and in the menu
-- Back returns to the home screen with the terminal still open (a card there takes you back). **Close terminal** in the menu ends it and the programs in it. One terminal at a time; it doesn't affect a remote control session that's open at the same time
+- Back keeps the tabs open. Use the home cards to switch computers without closing any shells. **Close terminal** in the terminal menu ends only the selected tab; closing a computer's card closes all of its tabs after confirmation
 
 ## Language
 

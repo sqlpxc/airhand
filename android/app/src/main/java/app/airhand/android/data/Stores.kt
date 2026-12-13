@@ -204,7 +204,7 @@ data class Settings(
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
 
-        /** 远程终端的字号（和终端页面 client/mobile-terminal/terminal.js 的 FONT_MIN / FONT_MAX 一样） */
+        /** 远程终端的字号（dp） */
         const val TERMINAL_FONT_MIN = 8
         const val TERMINAL_FONT_MAX = 28
         const val TERMINAL_FONT_DEFAULT = 13

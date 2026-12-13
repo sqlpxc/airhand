@@ -59,8 +59,10 @@ class AirhandApp : Application() {
 
     private val _terminal = MutableStateFlow<TerminalSession?>(null)
 
-    /** 当前的远程终端（同一时间一个，和远程画面的会话互不影响） */
+    /** 最近选择的电脑。其它电脑上的终端继续运行。 */
     val terminal: StateFlow<TerminalSession?> = _terminal.asStateFlow()
+    private val _terminals = MutableStateFlow<List<TerminalSession>>(emptyList())
+    val terminals = _terminals.asStateFlow()
 
     override fun onCreate() {
         super.onCreate()
@@ -103,23 +105,26 @@ class AirhandApp : Application() {
         if (s != null && _session.value === s) _session.value = null
     }
 
-    /**
-     * 在一台电脑上开远程终端（不传画面）。之前的终端会话先关掉（界面上先问过用户）。
-     * 主线程上调用（显示终端的页面要在主线程上建）
-     */
+    /** 一台电脑一条连接，一条连接可以开多个标签。 */
     fun startTerminal(code: String, pairing: String? = null): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
-        _terminal.value?.close()
+        _terminals.value.find { it.code == code }?.let { endTerminal(it) }
         val s = TerminalSession(this, code, pairing)
+        _terminals.value += s
         _terminal.value = s
         s.start()
         return s
     }
 
-    /** 关掉终端会话（里面的程序随之结束） */
-    fun endTerminal(s: TerminalSession? = _terminal.value) {
-        s?.close()
-        if (s != null && _terminal.value === s) _terminal.value = null
+    fun selectTerminal(s: TerminalSession) {
+        if (s in _terminals.value) _terminal.value = s
+    }
+
+    /** 结束这台电脑的所有标签，不影响别的电脑。 */
+    fun endTerminal(s: TerminalSession) {
+        s.close()
+        _terminals.value -= s
+        if (_terminal.value === s) _terminal.value = null
     }
 
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
@@ -137,7 +142,7 @@ class AirhandApp : Application() {
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
         if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
             endSession()
-            endTerminal()
+            _terminals.value.forEach { endTerminal(it) }
             controller.restart()
             HostService.restartIfRunning(this)
         }

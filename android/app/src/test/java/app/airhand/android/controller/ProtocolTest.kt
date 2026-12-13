@@ -130,6 +130,11 @@ class ProtocolTest {
         assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
         // 新开的终端：resume 是 null（Rust 那边可以不写）
         assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
+        val local = Commands.terminalOpen(3, 37, 60, 25, "0f".repeat(16) to (1L shl 39), screen = 1L shl 42)
+        assertEquals("openScreen", local.getString("cmd"))
+        assertEquals(37, local.getInt("term"))
+        assertEquals(1L shl 42, local.getLong("screen"))
+        assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(

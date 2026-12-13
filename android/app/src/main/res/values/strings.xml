@@ -308,7 +308,7 @@
     <string name="terminal_open">Open a terminal (no screen)</string>
     <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
-    <string name="terminal_active">Terminal · tap to return</string>
+    <string name="terminal_active">Terminal × %1$d · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
     <string name="terminal_exited">The program in the terminal exited</string>
     <string name="terminal_exited_code">The program in the terminal exited (exit code %1$d)</string>
@@ -317,7 +317,8 @@
     <string name="terminal_gap">… some output while disconnected was too much to keep …</string>
     <string name="terminal_new_shell">(The previous terminal is gone, this is a new one)</string>
     <string name="terminal_expired">The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…</string>
-    <string name="terminal_redrawn">(The display restarted, earlier output isn\'t shown)</string>
+    <string name="terminal_new_tab">New terminal</string>
+    <string name="terminal_rename">Rename tab</string>
     <string name="terminal_font_smaller">Smaller text</string>
     <string name="terminal_font_larger">Larger text</string>
     <string name="terminal_font_size">Text size %1$d</string>
@@ -331,13 +332,13 @@
     <string name="terminal_close">Close terminal</string>
     <string name="terminal_close_title">Close the terminal?</string>
     <string name="terminal_close_text">Programs running in the terminal on “%1$s” will end.</string>
-    <string name="terminal_replace_title">Close the open terminal?</string>
-    <string name="terminal_replace_text">Only one terminal can be open at a time. Programs running in the terminal on “%1$s” will end.</string>
+    <string name="terminal_close_all">Close all terminals</string>
+    <string name="terminal_close_all_text">Close all terminal tabs on “%1$s” (%2$d)? Their running programs will end.</string>
     <string name="terminal_auto_keyboard">Open keyboard on entry</string>
     <string name="terminal_auto_keyboard_desc">Start typing as soon as the terminal is ready.</string>
     <string name="terminal_haptics">Haptic feedback</string>
     <string name="terminal_haptics_desc">Feel key taps, long presses and the terminal bell.</string>
-    <string name="terminal_help">Tap to type directly. Swipe to scroll, pinch to zoom, long-press to copy or search output.\n\nCtrl and Alt affect the next key. Tap twice to lock, again to release. Hold arrows to repeat. Fn opens more keys.\n\nUse the pencil to draft text locally. Insert pastes it; Run also sends Enter. Back keeps the terminal running.</string>
+    <string name="terminal_help">Tap + for another shell (up to 8 per computer). Tap a tab to switch or hold to rename. A green dot means new output. Back keeps all tabs running.\n\nTap to type. Swipe to scroll, pinch to zoom, long-press to copy or search.\n\nCtrl and Alt affect the next key. Tap twice to lock, again to release. Hold arrows to repeat. Fn opens more keys.\n\nUse the pencil to draft locally. Insert pastes; Run also sends Enter.</string>
     <string name="terminal_edit">Compose locally</string>
     <string name="terminal_draft">Draft · not sent</string>
     <string name="terminal_insert">Insert</string>

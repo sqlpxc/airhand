@@ -154,8 +154,8 @@ object Commands {
     private fun size(cols: Int, rows: Int): JSONObject = JSONObject().put("cols", cols).put("rows", rows)
 
     /** 开第 `term` 个终端。`resume`：接回断线前的那个（对方给的凭证，收到了哪里） */
-    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?): JSONObject =
-        cmd("terminalOpen", sid).put("term", term).put("size", size(cols, rows))
+    fun terminalOpen(sid: Int, term: Int, cols: Int, rows: Int, resume: Pair<String, Long>?, screen: Long? = null): JSONObject =
+        cmd(if (screen == null) "terminalOpen" else "openScreen", sid).put("screen", screen).put("term", term).put("size", size(cols, rows))
             .put("resume", resume?.let { JSONObject().put("token", it.first).put("offset", it.second) } ?: JSONObject.NULL)
 
     fun terminalInput(sid: Int, term: Int, data: String): JSONObject = cmd("terminalInput", sid).put("term", term).put("data", data)

@@ -14,10 +14,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
+use airhand_link::controller::{
+    Command, ConnectOptions, ControllerService, Frontend, HostOnline, TerminalResume,
+};
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -131,6 +134,14 @@ pub enum Cmd {
         sid: u32,
         files: Vec<crate::files::FdFile>,
     },
+    /// Bind before sending Open: even the first prompt goes to the local emulator.
+    OpenScreen {
+        sid: u32,
+        term: u32,
+        screen: i64,
+        size: TermSize,
+        resume: Option<TerminalResume>,
+    },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -197,6 +208,27 @@ impl Ctl {
         };
         let r = match cmd {
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
+            Cmd::OpenScreen {
+                sid,
+                term,
+                screen,
+                size,
+                resume,
+            } => {
+                let Some(screen) = crate::terminal::lookup(screen) else {
+                    return err(Problem::failed("terminal screen closed"));
+                };
+                let Some(queue) = self.sessions.lock().unwrap().get(&sid).cloned() else {
+                    return err(Problem::NoSession);
+                };
+                queue.bind(term, &screen);
+                self.svc.command(Command::TerminalOpen {
+                    sid,
+                    term,
+                    size,
+                    resume,
+                })
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -212,6 +244,11 @@ impl Ctl {
                 }
             }
             Cmd::Session(c) => {
+                if let Command::TerminalClose { sid, term } = c
+                    && let Some(q) = self.sessions.lock().unwrap().get(&sid)
+                {
+                    q.unbind(term);
+                }
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
                 {

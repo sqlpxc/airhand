@@ -301,7 +301,7 @@
     <string name="terminal_open">打开终端（不传画面）</string>
     <string name="terminal_computer_only">只有电脑支持终端</string>
     <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
-    <string name="terminal_active">终端 · 点按回到终端</string>
+    <string name="terminal_active">终端 × %1$d · 点按返回</string>
     <string name="terminal_opening">正在打开终端…</string>
     <string name="terminal_exited">终端里的程序已退出</string>
     <string name="terminal_exited_code">终端里的程序已退出（退出码 %1$d）</string>
@@ -310,7 +310,8 @@
     <string name="terminal_gap">……断开期间的输出太多，有一段没有留住……</string>
     <string name="terminal_new_shell">（原来的终端已经不在了，这是一个新的终端）</string>
     <string name="terminal_expired">原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……</string>
-    <string name="terminal_redrawn">（显示重新开始了，之前的输出不再显示）</string>
+    <string name="terminal_new_tab">新建终端</string>
+    <string name="terminal_rename">重命名标签</string>
     <string name="terminal_font_smaller">缩小字号</string>
     <string name="terminal_font_larger">放大字号</string>
     <string name="terminal_font_size">字号 %1$d</string>
@@ -324,13 +325,13 @@
     <string name="terminal_close">关闭终端</string>
     <string name="terminal_close_title">关闭终端？</string>
     <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
-    <string name="terminal_replace_title">关闭现在的终端？</string>
-    <string name="terminal_replace_text">同一时间只能开一个终端。“%1$s”上终端里正在运行的程序会随之结束。</string>
+    <string name="terminal_close_all">关闭全部终端</string>
+    <string name="terminal_close_all_text">将关闭“%1$s”上的 %2$d 个终端，正在运行的程序会随之结束。</string>
     <string name="terminal_auto_keyboard">进入终端时打开键盘</string>
     <string name="terminal_auto_keyboard_desc">终端就绪后自动弹出软键盘。</string>
     <string name="terminal_haptics">触感反馈</string>
     <string name="terminal_haptics_desc">点按快捷键、长按和终端响铃时振动。</string>
-    <string name="terminal_help">点屏幕直接输入，上下滑动看输出，双指缩放改字号，长按可查找和复制文字。\n\nCtrl、Alt 点一次用于下一个键，点两次锁定，再点取消。方向键可长按连发，Fn 打开更多按键。\n\n点铅笔在本机编辑草稿。「插入」只粘贴内容，「执行」还会发送回车。返回首页不会关闭终端。</string>
+    <string name="terminal_help">点 + 新建终端（每台电脑最多 8 个），点标签切换，长按标签改名。绿点表示有新输出。返回首页不会关闭终端。\n\n点屏幕直接输入，上下滑动看输出，双指缩放改字号，长按可查找和复制文字。\n\nCtrl、Alt 点一次用于下一个键，点两次锁定，再点取消。方向键可长按连发，Fn 打开更多按键。\n\n点铅笔在本机编辑草稿。「插入」只粘贴内容，「执行」还会发送回车。</string>
     <string name="terminal_edit">在本机编辑</string>
     <string name="terminal_draft">本机草稿 · 尚未发送</string>
     <string name="terminal_insert">插入</string>

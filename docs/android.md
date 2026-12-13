@@ -22,6 +22,7 @@ On a TV, the phone entry point also switches to the TV interface.
 
 ### Remote terminal
 
+- **Tabs**: tap + to open an independent terminal (up to 8 per computer). Tap a tab to switch, hold to rename. Each tab keeps its own draft, command history and scroll position. Return home to open a terminal on another computer.
 - **Direct input**: tap to type. Hold arrows to repeat. Tap Ctrl or Alt once for the next key, twice to lock, again to release. Fn opens navigation, shortcuts, symbols and F1–F12. In a short landscape window the header hides and the keyboard toggle moves to the end of the key bar.
 - **Local editor**: tap the pencil to draft a command. Enter adds a line locally. Insert pastes the text; Run also sends Enter. Review text with line breaks or control characters before sending: pasting it alone may run commands. The editor remembers up to 40 short single-line commands run in this session, in memory only. Start with a space to skip history. Use direct input for sensitive text; it is never added to this list.
 - **Output**: swipe to scroll, tap the down button to return to the bottom. Long-press or tap Copy to filter the last 2,000 lines, select text or copy all matching lines. On a physical keyboard use Ctrl+Shift+C / V to open the copy panel or paste. Pinch to change text size. See also [Remote terminal](usage.md#remote-terminal).

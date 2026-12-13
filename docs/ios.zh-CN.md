@@ -101,10 +101,8 @@ iOS 不允许 App 自己安装新版本，发布的 IPA 也没有正式签名：
 - Xcode 27 或更新（带 iOS SDK；只能装在 Apple 芯片、macOS 26.6 或更新的 Mac 上；装好的应用仍然支持 iOS 17 及以上）
 - Rust（[rustup](https://rustup.rs)）和两个目标：`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`
 - [XcodeGen](https://github.com/yonaskolb/XcodeGen)（`brew install xcodegen`，或者下载它的发布包）：`ios/project.yml` 生成 Xcode 工程
-- Node.js：远程终端的页面用桌面控制台的 xterm.js（`client/node_modules`），先在 `client/` 里 `npm ci --omit=dev --ignore-scripts` 一次
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 # 没有正式签名的 IPA（只做了 ad-hoc 签名，带着 App Group 等权限）：build/Airhand.ipa
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<指纹> scripts/build-ipa.sh
@@ -114,7 +112,7 @@ TEAM_ID=<团队 ID> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_
 # EXPORT_METHOD 还可以是 ad-hoc（登记过的设备）、app-store-connect（TestFlight / App Store）、enterprise
 ```
 
-在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。编译时构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`），再用 `scripts/terminal-page.sh` 把终端的页面（`client/mobile-terminal` 加上 xterm.js）拷进 App。
+在 Xcode 里开发：`xcodegen generate` 之后打开 `ios/Airhand.xcodeproj`。构建阶段会调用 `scripts/build-rust.sh` 按当前的 SDK 编译包含原生终端模拟器的 Rust 核心（`ios/native`，静态库在 `ios/build/rust/<平台>/`）。
 
 ### 安装
 
