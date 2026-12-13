@@ -11,7 +11,6 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -64,6 +63,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.OsKind
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,7 +79,7 @@ import kotlinx.coroutines.launch
  *
  * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
  */
-class SessionActivity : ComponentActivity(), RemoteView.Host {
+class SessionActivity : AirhandActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
     private var session: RemoteSession? = null
     private lateinit var view: RemoteView

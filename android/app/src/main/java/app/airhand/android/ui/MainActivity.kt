@@ -2,7 +2,6 @@ package app.airhand.android.ui
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
@@ -63,7 +62,7 @@ import kotlinx.coroutines.withContext
  *
  * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : AirhandActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
     override fun onCreate(savedInstanceState: Bundle?) {

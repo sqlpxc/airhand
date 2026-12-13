@@ -10,6 +10,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.of("en-US"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh-CN"))
+        for (language in AppLanguage.entries) {
+            val saved = Settings(language = language).toJson()
+            assertEquals(language, Settings.parse(saved).language)
+            assertEquals(language != AppLanguage.SYSTEM, saved.has("language"))
+        }
+    }
+
     @Test fun customQualityPreservesPreferencesAndMigratesOldPresets() {
         val old = Settings.parse(JSONObject().put("preset", "native").put("codec", "AV1"))
         assertEquals(Preset.NATIVE.quality(Codec.AV1), old.quality())

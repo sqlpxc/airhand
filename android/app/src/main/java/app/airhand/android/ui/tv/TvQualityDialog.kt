@@ -135,7 +135,7 @@ internal fun TvQualityDialog(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun TvOptions(title: String, content: @Composable () -> Unit) {
+internal fun TvOptions(title: String, content: @Composable () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.width(148.dp), style = MaterialTheme.typography.titleMedium)
         Row(
@@ -156,7 +156,7 @@ private fun TvOptions(title: String, content: @Composable () -> Unit) {
 
 /** 白框是遥控器焦点，蓝底是当前值。 */
 @Composable
-private fun TvOption(text: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun TvOption(text: String, selected: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)

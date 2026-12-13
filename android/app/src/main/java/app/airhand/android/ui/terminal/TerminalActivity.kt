@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -123,6 +122,7 @@ import app.airhand.android.controller.TerminalCommands
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.data.Settings
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
@@ -137,7 +137,7 @@ import app.airhand.android.ui.theme.Mono
  * 会话本身在 [TerminalSession] 里（属于整个应用），这个界面只是显示它：返回键回到首页、终端保持打开
  * （首页上点一下回来），菜单里"关闭终端"才结束它（里面的程序随之结束）。
  */
-class TerminalActivity : ComponentActivity() {
+class TerminalActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
     private var tab: TerminalSession.Tab? = null
     private var keys: TerminalKeys? = null

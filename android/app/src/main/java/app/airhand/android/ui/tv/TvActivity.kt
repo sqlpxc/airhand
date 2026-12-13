@@ -3,7 +3,6 @@ package app.airhand.android.ui.tv
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -78,14 +77,18 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.languageName
 import app.airhand.android.ui.phone.validServer
+import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
@@ -97,9 +100,9 @@ import kotlinx.coroutines.delay
  *
  * 左边输入控制码（屏幕上的数字键盘，遥控器的数字键也可以直接输），右边是最近连接过的设备
  * （右边的垃圾桶 / 长按确认键 / 菜单键删除）。
- * 全部可以用方向键 + 确认键操作；右上角是设置（服务器、本机名称）。
+ * 全部可以用方向键 + 确认键操作；右上角是设置（服务器、本机名称、语言等）。
  */
-class TvActivity : ComponentActivity() {
+class TvActivity : AirhandActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
@@ -491,6 +494,8 @@ private fun TvSettings(onBack: () -> Unit) {
     var server by remember { mutableStateOf(s.server) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
+    val currentLanguage by rememberAppLanguage()
+    var language by remember(currentLanguage) { mutableStateOf(currentLanguage) }
     val defaultName = remember { SettingsStore.defaultDeviceName(app) }
     fun serverError(v: String) = if (validServer(v)) null else ctx.getString(R.string.server_address_invalid)
     fun fpError(v: String) = Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) }
@@ -534,8 +539,15 @@ private fun TvSettings(onBack: () -> Unit) {
             value = name,
             emptyText = defaultName,
             supporting = stringResource(R.string.device_name_hint),
-            modifier = Modifier.focusProperties { down = save },
         ) { name = it }
+        Spacer(Modifier.height(12.dp))
+        TvOptions(stringResource(R.string.settings_language)) {
+            AppLanguage.entries.forEach { option ->
+                TvOption(languageName(option), language == option, Modifier.focusProperties { down = save }) {
+                    language = option
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvKey(
@@ -556,6 +568,7 @@ private fun TvSettings(onBack: () -> Unit) {
                         trustedFp = if (reset) "" else it.trustedFp,
                     )
                 }
+                if (language != currentLanguage) app.language = language
                 onBack()
             }
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }

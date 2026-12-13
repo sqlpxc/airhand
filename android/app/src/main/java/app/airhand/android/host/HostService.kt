@@ -8,11 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.LocaleList
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
@@ -319,6 +322,16 @@ class HostService : Service() {
 
     // ───────────────────────────── 通知 ─────────────────────────────
 
+    // 旧版 Android 上语言由 AirhandApp 覆盖。共享过程中切换语言只重发通知，不重启录屏。
+    override fun getResources(): Resources = application?.resources ?: super.getResources()
+
+    private var notificationLocales: LocaleList? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (notificationLocales != resources.configuration.locales) updateNotification()
+    }
+
     private fun startForegroundCompat(n: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -335,6 +348,7 @@ class HostService : Service() {
     }
 
     private fun notification(code: String?, viewers: Int): Notification {
+        notificationLocales = resources.configuration.locales
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -425,6 +439,10 @@ class HostService : Service() {
 
         fun restartIfRunning(context: Context) {
             instance?.restartNative()
+        }
+
+        fun refreshNotification() {
+            instance?.updateNotification()
         }
 
         /** 现在能不能把手机上的文件放进正在控制本机的设备的剪贴板（在共享、有人连着） */

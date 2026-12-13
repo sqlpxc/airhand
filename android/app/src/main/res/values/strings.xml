@@ -241,6 +241,11 @@
     <string name="touch_scroll_fling">Two-finger scroll inertia</string>
     <string name="touch_scroll_fling_desc">Keep gliding briefly after lifting two fingers; off stops immediately</string>
     <string name="percent" translatable="false">%1$d%%</string>
+    <string name="settings_general">General</string>
+    <string name="settings_language">Language / 语言</string>
+    <string name="language_system">Follow system</string>
+    <string name="language_english" translatable="false">English</string>
+    <string name="language_chinese" translatable="false">简体中文</string>
     <string name="settings_data">Data</string>
     <string name="clear_devices">Clear saved devices</string>
     <string name="clear_devices_desc">%1$d saved</string>

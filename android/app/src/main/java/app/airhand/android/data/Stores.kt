@@ -43,6 +43,19 @@ internal object JsonFile {
     }
 }
 
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
+
+    companion object {
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
 /** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 */
 enum class TouchMode(val id: String) {
     AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch");
@@ -80,6 +93,8 @@ data class Settings(
     val trustedFp: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val fps: Int = Preset.DEFAULT.fps,
     val kbps: Int = Preset.DEFAULT.kbps,
     val maxShort: Int = Preset.DEFAULT.maxShort,
@@ -164,6 +179,7 @@ data class Settings(
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
+        .put("language", language.tag.ifEmpty { null })
         .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
         .put("fps", fps)
         .put("bitrateKbps", kbps)
@@ -221,6 +237,7 @@ data class Settings(
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
+                language = AppLanguage.of(o.optStringOrNull("language")),
                 fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
                 kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
                 maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
