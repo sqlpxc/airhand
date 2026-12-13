@@ -10,6 +10,7 @@ import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
 
 /** 所有会话的弹出窗口里的界面 */
@@ -60,7 +61,8 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
-        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen, !s.viewOnly)} />
+        <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button
           className="tb-btn icon"
           title={t("session.popIn")}

@@ -479,6 +479,24 @@ test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，
 
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
 
+test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  assert.equal(s.shortcutMode, "fullscreen");
+  s.setShortcutMode("focus");
+  assert.equal(s.shortcutMode, "focus");
+  assert.equal(h.create("desktop").shortcutMode, "fullscreen");
+  s.state = "live";
+  assert.equal(s.canCaptureKeyboard, false); // hello 比连接结果先到
+  s.sid = 7;
+  assert.equal(s.canCaptureKeyboard, true);
+  s.hostPlatform = "ios";
+  assert.equal(s.canCaptureKeyboard, false);
+  s.hostPlatform = "windows";
+  s.state = "reconnecting";
+  assert.equal(s.canCaptureKeyboard, false);
+});
+
 test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {
@@ -493,6 +511,9 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
     shown: [0], maxStreams: 2, actions: ["home"], codecs: ["h264"] });
   s.setInteractive(true);
   assert.equal(s.input.interactive, false);
+  s.setShortcutMode("focus");
+  assert.equal(s.shortcutMode, "fullscreen");
+  assert.equal(s.canCaptureKeyboard, false);
   assert.equal(s.gamePaused, false);
   s.setScaleMode("native", 2);
   assert.equal(s.nativeScale, true);

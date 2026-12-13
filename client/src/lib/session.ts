@@ -53,6 +53,7 @@ import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { RemoteInput } from "./input";
+import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -227,6 +228,8 @@ export class RemoteSession implements GamepadTarget {
   /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
+  /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
+  shortcutMode: ShortcutMode = "fullscreen";
 
   /** 变化计数，供 React useSyncExternalStore 使用 */
   version = 0;
@@ -1877,6 +1880,18 @@ export class RemoteSession implements GamepadTarget {
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.emit();
+  }
+
+  setShortcutMode(mode: ShortcutMode) {
+    if (this.mode !== "desktop" || this.shortcutMode === mode) return;
+    this.shortcutMode = mode;
+    this.emit();
+  }
+
+  /** 等 hello 和连接结果都到了再占用系统快捷键。主画面和独立窗口还要各自判断焦点。 */
+  get canCaptureKeyboard() {
+    return this.state === "live" && this.sid !== null && !this.disposed && !this.viewOnly && this.hostPlatform !== "ios"
+      && (!this.extension || this.extensionState === "on") && (!this.application || this.appInteractive);
   }
 
   /** 鼠标模式（见 input.ts） */

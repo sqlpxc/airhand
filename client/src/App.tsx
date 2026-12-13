@@ -7,7 +7,7 @@ import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, syncKeyboardLock } from "./lib/actions";
+import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
@@ -133,9 +133,8 @@ function Main() {
   const wasImmersive = useRef(immersive);
   useEffect(() => {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
-    if (wasImmersive.current && immersive) syncKeyboardLock();
     wasImmersive.current = immersive;
-  }, [immersive, view]);
+  }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
 

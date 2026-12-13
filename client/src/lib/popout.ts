@@ -12,6 +12,7 @@
 // 全屏和主窗口一样（actions.ts 的 applyFullscreen）：网页全屏 + 键盘锁定（Win、Alt+Tab 等发给对方）+ 窗口全屏；
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
 import { api } from "./api";
+import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
 
 /** 等弹出窗口的空白页准备好最多这么久 */
@@ -26,8 +27,6 @@ const FULLSCREEN_SETTLE_MS = 1500;
 
 // macOS 桌面版只用窗口全屏（见 actions.ts 的 WEB_FULLSCREEN）
 const WEB_FULLSCREEN = !(api.kind === "desktop" && OS === "mac");
-
-type KeyboardLock = { lock?: (codes?: string[]) => Promise<void>; unlock?: () => void };
 
 let seq = 0;
 /** 开着的弹出窗口：主窗口关掉、刷新时一起关（网页版；桌面版控制台关掉时 Rust 那边也会关） */
@@ -253,20 +252,11 @@ export class Popout {
   }
 
   /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。要进入时在这个窗口里的点击里调用 */
-  async setFullscreen(on: boolean, lockKeyboard = true) {
+  async setFullscreen(on: boolean) {
     if (!this.ready || this.closed) return;
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
-    const doc = this.doc;
-    const keyboard = (this.win.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
-    if (WEB_FULLSCREEN && on) {
-      // 先进入网页全屏（键盘锁定的前提），再让窗口全屏
-      if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      if (lockKeyboard) await keyboard?.lock?.().catch(() => {});
-    } else if (WEB_FULLSCREEN) {
-      keyboard?.unlock?.();
-      if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});
-    }
+    if (WEB_FULLSCREEN) await pageFullscreen(this.doc).setImmersive(on);
     if (this.closed) return;
     await api.popouts?.setFullscreen(this.label, on).catch(() => {});
     this.fsAt = performance.now();
