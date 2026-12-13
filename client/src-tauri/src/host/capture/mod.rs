@@ -46,8 +46,8 @@ use super::pace::Pacer;
 
 #[cfg(windows)]
 pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
-#[cfg(all(windows, test))]
-pub(crate) use dxgi::{Rotation, create_device};
+#[cfg(windows)]
+pub(crate) use dxgi::{Rotation, adapter_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
 

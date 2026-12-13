@@ -49,6 +49,8 @@ pub(crate) use block::blocking_input;
 mod curtain;
 #[cfg(windows)]
 pub(crate) mod device;
+#[cfg(windows)]
+pub(crate) mod gpu;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(windows)]

@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, displays_changed as bump, fail, topology};
+use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, topology};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -147,8 +147,14 @@ fn run() {
                 }
             }
             Step::Enable => {
-                info!(?target, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target) {
+                let gpu = gpu::render_gpu().unwrap_or_else(|e| {
+                    warn!(
+                        "can't select the virtual display GPU ({e:#}), using the driver's default"
+                    );
+                    gpu::DEFAULT.to_owned()
+                });
+                info!(?target, gpu, "enabling the virtual display");
+                if let Err(e) = device::write_settings(target, &gpu) {
                     warn!("{e:#}");
                 }
                 match device::set_enabled(true) {

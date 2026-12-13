@@ -6,7 +6,7 @@
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, toProblem, type HostState, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
@@ -340,7 +340,7 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.preventSleep !== null || awdl) && (
+      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.virtualDisplayGpu != null || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.lockOnEnd !== null && (
             <ToggleRow
@@ -358,6 +358,7 @@ function HostPage({ host }: { host: HostState }) {
               onChange={(on) => hostAction({ cmd: "setRemoteTerminal", on })}
             />
           )}
+          {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}
           {host.preventSleep !== null && (
             <ToggleRow
               title={t("preventSleep.title")}
@@ -426,6 +427,116 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
     </>
+  );
+}
+
+/** 选项来自本机 DXGI，已保存的值以被控端回报的为准（为所有用户安装时由服务写配置）。 */
+function VirtualDisplayGpuRow({ value }: { value: string }) {
+  const t = useT();
+  const id = useId();
+  const [list, setList] = useState<string[] | "failed" | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const saving = useRef<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    if (list !== null) return;
+    let current = true;
+    void api.host!.virtualDisplayGpus().then(
+      (names) => {
+        if (current) setList(names);
+      },
+      () => {
+        if (current) setList("failed");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [list]);
+
+  // 方向键连续选择时不禁用下拉框（会丢焦点）。上次保存确认后只发最后一次选择。
+  useEffect(() => {
+    if (pending === null) return;
+    if (saving.current === value) saving.current = null;
+    if (saving.current === null) {
+      if (pending === value) {
+        setPending(null);
+        return;
+      }
+      saving.current = pending;
+      hostAction({ cmd: "setVirtualDisplayGpu", gpu: pending });
+    }
+    const timer = window.setTimeout(() => {
+      saving.current = null;
+      setPending(null);
+      setSaveFailed(true);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [pending, value]);
+
+  // 手写配置可能大小写不同；显卡拔掉时也保留原选择，不能误显示为“自动”。
+  const names = Array.isArray(list) ? list : [];
+  const selected = pending ?? value;
+  const key = selected.trim().toLowerCase();
+  const match = ["", "default", ...names].find((name) => name.trim().toLowerCase() === key);
+  let warning: MsgKey | null = null;
+  if (saveFailed) warning = "displayGpu.saveFailed";
+  else if (list === "failed") warning = "displayGpu.loadFailed";
+  else if (list && match === undefined) warning = "displayGpu.missing";
+  return (
+    <div className="row stack">
+      <div className="row-text">
+        <label className="row-title" htmlFor={id}>
+          {t("displayGpu.title")}
+        </label>
+        <div className="row-desc" id={`${id}-hint`}>
+          {t("displayGpu.hint")}
+        </div>
+        <div id={`${id}-status`} role="status">
+          {warning && (
+            <div className="row-status warn">
+              <IconWarn size={14} />
+              {t(warning)}
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="row-control">
+        <select
+          className="display-gpu"
+          id={id}
+          name="virtual_display_gpu"
+          aria-describedby={`${id}-hint ${id}-status`}
+          value={match ?? selected}
+          disabled={list === null}
+          aria-busy={pending !== null}
+          onChange={(e) => {
+            setSaveFailed(false);
+            setPending(e.target.value);
+          }}
+        >
+          <option value="">{t("displayGpu.auto")}</option>
+          <option value="default">{t("displayGpu.default")}</option>
+          {match === undefined && <option value={selected} disabled>{selected}</option>}
+          {names.map((name) => (
+            <option key={name} value={name}>{name}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="ghost-btn small"
+          aria-label={t("displayGpu.refresh")}
+          title={t("displayGpu.refresh")}
+          disabled={list === null || pending !== null}
+          onClick={() => {
+            setList(null);
+            setSaveFailed(false);
+          }}
+        >
+          {list === null || pending !== null ? <span className="spinner tiny" /> : <IconRefresh size={15} />}
+        </button>
+      </div>
+    </div>
   );
 }
 

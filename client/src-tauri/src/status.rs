@@ -58,6 +58,9 @@ pub struct HostStatus {
     /// 被控端、服务里的被控端是旧版本），托盘里不显示这一项
     #[serde(default)]
     pub remote_terminal: Option<bool>,
+    /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
+    #[serde(default)]
+    pub virtual_display_gpu: Option<String>,
 }
 
 impl Default for HostStatus {
@@ -72,6 +75,7 @@ impl Default for HostStatus {
             lock_on_end: None,
             prevent_sleep: None,
             remote_terminal: None,
+            virtual_display_gpu: None,
         }
     }
 }
@@ -137,6 +141,7 @@ pub struct HostView {
     pub autostart: Option<AutostartView>,
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
+    pub virtual_display_gpu: Option<String>,
     pub prevent_sleep: Option<bool>,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
@@ -234,6 +239,7 @@ impl HostView {
             autostart: autostart(st),
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
+            virtual_display_gpu: h.virtual_display_gpu.clone(),
             prevent_sleep: h.prevent_sleep,
             pause_awdl: awdl(),
             permissions: permissions(hosting),

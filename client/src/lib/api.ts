@@ -210,6 +210,8 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
+  virtualDisplayGpu: string | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -232,6 +234,7 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
@@ -244,6 +247,7 @@ export type HostAction =
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
 export interface LocalHost {
   state(): Promise<HostState>;
+  virtualDisplayGpus(): Promise<string[]>;
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
   run(action: HostAction): Promise<void>;

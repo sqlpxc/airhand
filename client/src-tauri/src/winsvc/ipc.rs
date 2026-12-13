@@ -107,6 +107,10 @@ pub enum ToAgent {
     SetRemoteTerminal {
         on: bool,
     },
+    /// 虚拟显示器渲染显卡。被控端核对名称并保存后，通过 HostStatus 通知托盘。
+    SetVirtualDisplayGpu {
+        gpu: String,
+    },
     /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
@@ -317,6 +321,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::terminal::save_allowed(&hub, on))
                     .await;
+        }
+        ToAgent::SetVirtualDisplayGpu { gpu } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::virtual_display::gpu::set(&hub, gpu)
+            })
+            .await;
         }
         ToAgent::SetUpdate { channel, check } => {
             let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
@@ -609,6 +620,19 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(true));
         assert!(crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(false);
+
+        // 模拟装好了虚拟显示器。管道里发来的任意字符串不能写进配置；切回自动也要通知托盘。
+        hub.send_modify(|s| s.host.virtual_display_gpu = Some(String::new()));
+        assert_eq!(next().await.host.virtual_display_gpu.as_deref(), Some(""));
+        for gpu in ["not a GPU\n[host]", "default", ""] {
+            send_line(&mut w, &ToAgent::SetVirtualDisplayGpu { gpu: gpu.into() })
+                .await
+                .unwrap();
+            if gpu == "default" || gpu.is_empty() {
+                assert_eq!(next().await.host.virtual_display_gpu.as_deref(), Some(gpu));
+                assert_eq!(crate::host::virtual_display::gpu::preference(), gpu);
+            }
+        }
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

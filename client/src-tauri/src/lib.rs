@@ -447,7 +447,7 @@ fn on_console_destroyed(app: &AppHandle) {
 /// 主窗口里对本机（被控端）和 Airhand 本身的操作（`app_action` 命令）。托盘菜单里的几项也走这里。
 /// 和界面之间的 JSON 是 `{ "cmd": "setLockOnEnd", "on": true }` 这样（见 `client/src/lib/api.ts` 的 `HostAction`）；
 /// 只有某个系统才有的操作在别的系统上什么也不做
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 enum Action {
     /// 断开所有正在控制本机的控制端
@@ -463,6 +463,10 @@ enum Action {
     },
     SetRemoteTerminal {
         on: bool,
+    },
+    #[cfg(windows)]
+    SetVirtualDisplayGpu {
+        gpu: String,
     },
     /// macOS：不自动睡眠
     SetPreventSleep {
@@ -533,6 +537,19 @@ fn do_action(app: &AppHandle, action: Action) {
                 h.set_remote_terminal(&state.hub, on);
             }
         }
+        #[cfg(windows)]
+        Action::SetVirtualDisplayGpu { gpu } => match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetVirtualDisplayGpu { gpu });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::virtual_display::gpu::set(&hub, gpu)
+                });
+            }
+            None => {}
+        },
         Action::SetPreventSleep { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_prevent_sleep(&state.hub, on);
@@ -815,6 +832,18 @@ fn set_theme(app: AppHandle, theme: theme::Theme) {
     apply_theme(&app, theme);
 }
 
+/// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
+#[tauri::command]
+async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(host::virtual_display::gpu::names)
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")));
+    #[cfg(not(windows))]
+    Ok(Vec::new())
+}
+
 /// 主窗口里"本机"显示的（之后的变化是 `host-changed` 事件）
 #[tauri::command]
 fn host_state(state: tauri::State<'_, AppState>) -> status::HostView {
@@ -1057,6 +1086,7 @@ pub fn run() {
             set_language,
             set_theme,
             host_state,
+            virtual_display_gpus,
             app_action,
             clipboard_text,
             set_fullscreen,

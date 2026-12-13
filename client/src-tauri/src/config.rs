@@ -153,6 +153,9 @@ pub struct Settings {
     /// 见 `host::virtual_display`）。
     /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
     pub privacy_mode: bool,
+    /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
+    #[cfg(windows)]
+    pub virtual_display_gpu: Option<String>,
     /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在设置 → 本机里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
@@ -193,6 +196,8 @@ impl Default for Settings {
             language: None,
             theme: crate::theme::Theme::System,
             privacy_mode: true,
+            #[cfg(windows)]
+            virtual_display_gpu: None,
             lock_on_end: false,
             remote_terminal: true,
             terminal_shell: None,
@@ -313,6 +318,12 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
         s.privacy_mode = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("virtual_display_gpu").and_then(Item::as_str)
+        && !v.trim().is_empty()
+    {
+        s.virtual_display_gpu = Some(v.trim().to_string());
     }
     if let Some(v) = doc.get("lock_on_end").and_then(|v| v.as_bool()) {
         s.lock_on_end = v;
@@ -834,6 +845,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
+    #[cfg(windows)]
+    if let Some(gpu) = old.get("virtual_display_gpu").and_then(Item::as_str) {
+        put_virtual_display_gpu(&mut doc, gpu.trim());
+    }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
@@ -1137,6 +1152,29 @@ fn theme_note() -> String {
         "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
         "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
     )
+}
+
+/// 虚拟显示器选卡：空字符串是自动选择，`default` 交给驱动，其他值是 DXGI 显卡名称。
+#[cfg(windows)]
+pub fn save_virtual_display_gpu(gpu: &str) -> Result<()> {
+    edit(|doc| {
+        put_virtual_display_gpu(doc, gpu);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
+    if gpu.is_empty() {
+        remove_setting(doc, "virtual_display_gpu");
+    } else {
+        put_setting(doc, "virtual_display_gpu", toml_edit::value(gpu), || {
+            tr!(
+                "# 虚拟显示器的渲染显卡（设置 → 本机）：DXGI 完整名称，\"default\" 交给驱动，删掉这一项自动选择\n",
+                "# Virtual display GPU (Settings → This device): full DXGI name, \"default\" for the driver's choice. Delete this line for automatic selection\n"
+            )
+        });
+    }
 }
 
 /// 保存"结束远程后锁屏"（托盘菜单或主窗口的设置里切换的）
@@ -1888,6 +1926,34 @@ mod tests {
         // 别的账户 / 别的电脑加密的密钥打不开：当作没有控制码
         let foreign = "[code]\ncode = 123456\nsecret = \"AAAA\"\n";
         assert_eq!(parse(foreign).unwrap().code(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_display_gpu_is_optional() {
+        assert_eq!(parse(&template()).unwrap().virtual_display_gpu, None);
+        assert_eq!(
+            parse("virtual_display_gpu = '  '")
+                .unwrap()
+                .virtual_display_gpu,
+            None
+        );
+        let s = parse("virtual_display_gpu = '  NVIDIA GeForce RTX 4080  '").unwrap();
+        assert_eq!(
+            s.virtual_display_gpu.as_deref(),
+            Some("NVIDIA GeForce RTX 4080")
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        put_virtual_display_gpu(&mut doc, "NVIDIA GeForce RTX 4080");
+        let text = doc.to_string();
+        assert_eq!(parse(&text).unwrap(), s);
+        let mut doc = regenerate(Some(&text)).unwrap();
+        assert_eq!(parse(&doc.to_string()).unwrap(), s);
+        put_virtual_display_gpu(&mut doc, "default");
+        assert_eq!(doc["virtual_display_gpu"].as_str(), Some("default"));
+        put_virtual_display_gpu(&mut doc, "");
+        assert_eq!(doc.to_string(), template());
     }
 
     /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；

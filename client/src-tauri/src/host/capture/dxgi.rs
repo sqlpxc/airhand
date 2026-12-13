@@ -40,10 +40,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1,
-    IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_WAIT_TIMEOUT,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
+    IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -112,6 +113,33 @@ pub(crate) fn adapter_luid(adapter: &IDXGIAdapter) -> Result<u64> {
     let desc = unsafe { adapter.GetDesc() }.context("IDXGIAdapter::GetDesc")?;
     let l = desc.AdapterLuid;
     Ok(((l.HighPart as u32 as u64) << 32) | l.LowPart as u64)
+}
+
+/// 虚拟显示器能用的显卡：包括没接显示器的，不包括软件渲染。编码能力相同时沿用 MttVDD 的显存优先顺序。
+pub(crate) fn hardware_adapters() -> Result<Vec<(String, IDXGIAdapter1)>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
+    let mut adapters = Vec::new();
+    let mut i = 0;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            continue;
+        }
+        let name = desc
+            .Description
+            .split(|&c| c == 0)
+            .next()
+            .unwrap_or_default();
+        let name = String::from_utf16_lossy(name);
+        if !name.trim().is_empty() {
+            adapters.push((desc.DedicatedVideoMemory, (name, adapter)));
+        }
+    }
+    adapters.sort_by_key(|(memory, _)| std::cmp::Reverse(*memory));
+    Ok(adapters.into_iter().map(|(_, gpu)| gpu).collect())
 }
 
 /// GPU 上的一帧画面：没有旋转过的 BGRA 纹理（桌面复制给出的方向），转成用户看到的方向由用的一方做

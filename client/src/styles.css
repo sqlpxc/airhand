@@ -1679,6 +1679,19 @@ label.row-title {
   align-items: center;
   gap: 8px;
 }
+.display-gpu {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding-inline: 9px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r);
+  text-overflow: ellipsis;
+}
 .row-value {
   max-width: 260px;
   font-size: 13px;
