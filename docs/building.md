@@ -19,12 +19,12 @@ Debian / Ubuntu:
 
 ```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
-Wayland hosts also need `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal` at runtime, plus the portal backend for your desktop (e.g. `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`). Check `gst-inspect-1.0 pipewiresrc` with `gstreamer1.0-tools` installed. X11 does not need the capture plugin.
+Wayland hosts using the desktop portal also need `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal` at runtime, plus the portal backend for your desktop (e.g. `xdg-desktop-portal-gnome` or `xdg-desktop-portal-kde`). Check `gst-inspect-1.0 pipewiresrc` with `gstreamer1.0-tools` installed. X11 and native wlr capture do not need this plugin. Native keyboard input uses `libxkbcommon0` and `xkb-data`.
 
 ### Server address and certificate fingerprint
 

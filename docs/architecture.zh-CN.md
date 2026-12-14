@@ -175,7 +175,9 @@ Android 被控端只有一个编码器，但每个观看者分别计在途字节
 
 Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服务)）：
 
-**Wayland** 下 Linux 被控端在控制端确认握手后才单独申请桌面门户会话，共享开始时发出选中的显示器列表。GStreamer 从门户提供的 PipeWire 连接采集画面（`pipewiresrc` → `videoconvert` → `appsink`），只留最新一帧。不同授权不共用采集。键鼠事件交给 RemoteDesktop 门户，按键用 evdev 码，绝对坐标按各流的逻辑尺寸换算，和视频分辨率无关。合成器支持时由它把光标画进画面。下表的 Linux 一栏列的是 X11 路径。
+**Wayland** 下 Linux 被控端等控制端确认握手后才建立独立会话，不同授权不共用采集。默认通过桌面门户选屏，GStreamer 从 PipeWire 采集（`pipewiresrc` → `videoconvert` → `appsink`），键鼠事件交给 RemoteDesktop。选择记住授权时，单次令牌按配对公钥和访问模式隔离，在 `SelectSources`（仅采集）或 `SelectDevices`（远程桌面）中使用，用 `Start` 返回的新令牌替换。
+
+本机明确选择原生 wlr 时，直接通过合成器的 screencopy 和 `wl_shm` 采集，按 `xdg-output` 逻辑布局定位虚拟鼠标，虚拟键盘使用 evdev 键码和 XKB 映射。仅观看会话不创建设备。只在探测不到原生采集协议时改用门户，不在门户拒绝或撤销后切换后端。下表的 Linux 一栏列的是 X11 路径。
 
 | 环节 | Windows | macOS | Linux（X11） | Android |
 |---|---|---|---|---|

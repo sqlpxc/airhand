@@ -137,6 +137,14 @@ libc = "0.2"
 glib = "0.18"
 # Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
 gio = "0.18"
+# 原生 Wayland 被控端（用户选择 wlr 时）：屏幕复制、输出布局、虚拟键鼠
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs", "event", "time"] }
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xtest", "xkb"] }
 # 剪贴板里的文件：对方复制的文件放在一个 FUSE 文件系统里，粘贴时才取（见 src/clipfiles/linux.rs）。
 # 不链接 libfuse：经 fusermount3 挂载
@@ -199,7 +207,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 tempfile = "3"
 
 [profile.release]

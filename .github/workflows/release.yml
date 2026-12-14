@@ -202,7 +202,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates curl git file build-essential cmake pkg-config nasm \
             libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev libpulse-dev libpipewire-0.3-dev \
+            libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - uses: actions/checkout@v6

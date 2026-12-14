@@ -28,7 +28,13 @@ After a network drop the host reconnects automatically with exponential backoff 
 
 **Lock the screen when remote control ends** (off by default): turn this on in Settings → This device to lock this computer as soon as the last controller disconnects. If the connection drops, Airhand waits 30 seconds for the controller to reconnect before locking. Disconnecting all controllers or quitting Airhand while a controller is connected locks it too. In [privacy mode](#privacy-mode), the screen locks before the monitors come back. Changes take effect right away (saved as `lock_on_end` in `config.toml`, see [Configuration file](#configuration-file)).
 
-> **Linux Wayland**: run Airhand in a logged-in desktop session. After each controller authenticates, use the system dialog on the host to select the monitors to share and allow keyboard and mouse access if offered. Cancelling or stopping sharing from the desktop disconnects that controller. Reconnecting requires fresh approval. Desktops with only a ScreenCast portal are view-only. If no dialog appears or sharing fails, check the [runtime dependencies](building.md#requirements). Remote terminals do not request screen sharing.
+**Linux Wayland**: run Airhand in a logged-in desktop session. Choose a mode on the host under **Settings → This device → Wayland desktop sharing**. Changes apply to new connections. Remote terminals do not request screen sharing.
+
+- **Ask every time** (default): select screens and allow keyboard and mouse access locally for each connection. A ScreenCast portal without RemoteDesktop is view-only.
+- **Remember approval**: the first connection still needs approval. If the portal supports and allows it, the same paired device can restore the previous selection. View-only and control sessions have separate grants. Changing modes, forgetting a pairing or changing the control code clears the corresponding saved grants. The portal can refuse restoration or ask again.
+- **Native wlr**: for compositors such as Hyprland and Sway that expose the required protocols. **Authenticated controllers can view all screens, including newly attached ones, and use supported input devices without local confirmation.** Only enable this for devices you trust. Without native screen capture support, Airhand asks through the portal each time.
+
+Cancelling or stopping sharing in the portal disconnects that controller without switching backends. Changing modes does not end existing sessions; disconnect the controllers locally to stop them immediately. If sharing fails, check the [runtime dependencies](building.md#requirements).
 
 > On Linux the tray icon uses AppIndicator. It works out of the box on Ubuntu, KDE, Xfce and similar; stock GNOME needs the "AppIndicator and KStatusNotifierItem Support" extension. Without an AppIndicator library the program still runs as a host and prints the control code to the log (stderr).
 
@@ -148,6 +154,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `pause_awdl` | macOS: pause AirDrop during remote control (see "Periodic stutter over Wi-Fi" under [Host](#host-default)): written when you switch **Pause AirDrop during remote control** in the menu bar or Settings → This device. Without it nothing is paused (`false`). Setting it to `true` by hand doesn't install the helper; turn it on in Airhand |
 | `update_channel` | The [update](#updates) channel: `"stable"` or `"prerelease"`, written when you switch it in Settings → Updates. Without it, stable |
 | `check_updates` | Check for updates automatically, written when you switch it in Settings → Updates. Without it, `true` |
+| `wayland_mode` | Linux host: `"portal"` (ask each time, default), `"remember"` (save portal approvals), or `"wlr"` (native sharing of all screens). Set before the first table and restart after manual edits. Portal tokens are stored in the corresponding `[[paired]]` entries. Do not share your config file |
 | `hw_encoder` | Linux: hardware encoder backend (`"auto"`, `"vaapi"`, `"nvenc"`, or `"software"`). Without it, `"auto"` (prefers the GPU driving the active display). Can also be overridden with `AIRHAND_HW_ENCODER`; restart Airhand after editing |
 | `vaapi_device` | Linux: specific VA-API DRM render node (e.g. `"/dev/dri/renderD128"`). Without it, Airhand selects the display-owning non-NVIDIA render node. Can also be overridden with `AIRHAND_VAAPI_DEVICE`; restart Airhand after editing |
 | `[code]` | This computer's control code, and the secret that gets it back. Delete `code` and `secret` to get a new code |

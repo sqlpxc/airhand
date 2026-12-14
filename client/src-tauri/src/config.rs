@@ -43,6 +43,9 @@ use tracing::{error, info, warn};
 
 use crate::i18n::Lang;
 
+#[cfg(target_os = "linux")]
+pub mod wayland;
+
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
     Some(v) => v,
@@ -203,6 +206,8 @@ pub struct Settings {
     pub update_channel: crate::update::Channel,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
+    #[cfg(target_os = "linux")]
+    pub wayland_mode: wayland::Mode,
     /// Linux 硬件编码后端偏好（`hw_encoder`，模板里没有它：默认 `"auto"`）
     #[cfg(target_os = "linux")]
     pub hw_encoder: HwEncoderPref,
@@ -235,6 +240,8 @@ impl Default for Settings {
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
             check_updates: true,
+            #[cfg(target_os = "linux")]
+            wayland_mode: wayland::Mode::default(),
             #[cfg(target_os = "linux")]
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
@@ -293,7 +300,7 @@ pub fn path() -> Option<PathBuf> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 /// 测试结束时让 [`keep_file`] 的线程退出
 #[cfg(test)]
@@ -401,6 +408,7 @@ fn parse(text: &str) -> Result<Settings> {
     }
     #[cfg(target_os = "linux")]
     {
+        s.wayland_mode = wayland::Mode::read(&doc);
         if let Some(v) = doc.get("hw_encoder").and_then(|v| v.as_str()) {
             match HwEncoderPref::parse(v) {
                 Some(p) => s.hw_encoder = p,
@@ -914,6 +922,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     #[cfg(target_os = "linux")]
     {
+        if old.contains_key("wayland_mode") {
+            wayland::Mode::read(&old).write(&mut doc);
+        }
         if let Some(v) = old
             .get("hw_encoder")
             .and_then(Item::as_str)
@@ -1701,6 +1712,8 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
             .decor_mut()
             .set_prefix(format!("\n{}", paired_comment()));
     }
+    #[cfg(target_os = "linux")]
+    wayland::keep_grants(doc, &mut arr);
     doc.remove("paired");
     if !arr.is_empty() {
         doc.insert("paired", Item::ArrayOfTables(arr));

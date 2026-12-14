@@ -31,6 +31,8 @@ mod sck;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -463,7 +465,7 @@ pub(super) enum Source {
     #[cfg(windows)]
     Window(Arc<window::Target>),
     #[cfg(target_os = "linux")]
-    Wayland(Arc<super::wayland::Session>, u8),
+    Wayland(super::wayland::Share, u8),
 }
 
 /// 哪个显示器、采集时的短边上限、系统画不画光标（后两项只影响 macOS）、门户会话编号。
@@ -556,7 +558,9 @@ impl Source {
             #[cfg(windows)]
             Self::Window(target) => (0, 0, false, target.source),
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, i) => (*i, 0, false, session.id),
+            Self::Wayland(super::wayland::Share::Portal(s), i) => (*i, 0, false, s.id),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(s), i) => (*i, 0, false, s.id),
         }
     }
 
@@ -566,8 +570,12 @@ impl Source {
             #[cfg(windows)]
             Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, i) => {
+            Self::Wayland(super::wayland::Share::Portal(session), i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(desktop), i) => {
+                Ok(Box::new(wlr::Capture::open(desktop, *i)?))
             }
         }
     }
@@ -740,7 +748,7 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
-        "Wayland capture requires a portal session"
+        "Wayland capture requires a sharing session"
     );
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }

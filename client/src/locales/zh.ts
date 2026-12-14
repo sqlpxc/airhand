@@ -158,6 +158,11 @@ export default {
   "privacySettings.saveFailed": "未能保存防窥设置，请重试",
   "privacySettings.invalid": "无法读取图片，请选择不超过 32 MB 的 PNG、JPEG 或 WebP 图片",
   "remoteTerminal.title": "允许远程终端",
+  "wayland.title": "Wayland 桌面共享",
+  "wayland.portal": "每次询问",
+  "wayland.remember": "记住授权",
+  "wayland.wlr": "原生 wlr",
+  "wayland.hint": "下次连接生效。系统支持时可按配对设备记住授权，切换模式会清除记录。原生 wlr 允许已认证的控制端无需本机确认即可查看所有屏幕，并在支持时操作键鼠。仅在信任这些设备时启用。缺少原生采集协议时仍会询问。",
   "remoteTerminal.hint": "配对过的设备可以用登录用户的身份开终端。断开后程序继续运行，可在主页查看。关闭此选项会结束所有终端。",
   "displayGpu.title": "虚拟显示器渲染显卡",
   "displayGpu.hint": "下次启用虚拟显示器时生效，不影响本机显示器",
@@ -600,9 +605,9 @@ export default {
 
   // 被控端发来的提示（类型，见 Rust 的 proto Notice）
   "notice.noDisplays": "对方电脑没有可采集的显示器",
-  "notice.wayland": "Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接",
+  "notice.wayland": "Wayland 屏幕共享失败。请在对方电脑上检查共享模式及合成器支持；使用门户时还需检查 PipeWire 和 gstreamer1.0-pipewire，然后重新连接",
   "notice.waylandWaiting": "正在等待对方在系统对话框中选择屏幕并允许共享",
-  "notice.waylandInput": "对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标",
+  "notice.waylandInput": "对方的 Wayland 桌面未提供完整的键鼠控制。请在对方电脑上检查共享模式、键鼠权限和合成器支持",
   "notice.captureFailed": "对方电脑的屏幕采集失败，正在重试：{detail}",
   "notice.audioFailed": "对方电脑无法采集声音，正在重试：{detail}",
   // 对方是 Mac 且缺少系统权限（两项都已授予时控制台直接撤下提示，不会显示）

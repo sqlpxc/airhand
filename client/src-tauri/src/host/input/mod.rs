@@ -17,6 +17,8 @@ mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use airhand_proto::session::{DisplayInfo, InputEvent};

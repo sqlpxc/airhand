@@ -308,6 +308,7 @@ function HostPage({ host }: { host: HostState }) {
   const t = useT();
   const awdl = host.pauseAwdl;
   const autostart = host.autostart;
+  const waylandHint = useId();
   const running = host.runtime === "running";
   // macOS 的登录项也能在系统设置里改。只在进入本页、切回本页时查，不在后台轮询。
   useEffect(() => {
@@ -349,7 +350,7 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
+      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.lockOnEnd !== null && (
             <ToggleRow
@@ -366,6 +367,23 @@ function HostPage({ host }: { host: HostState }) {
               checked={host.remoteTerminal}
               onChange={(on) => hostAction({ cmd: "setRemoteTerminal", on })}
             />
+          )}
+          {host.waylandMode && (
+            <Row title={t("wayland.title")} desc={<span id={waylandHint}>{t("wayland.hint")}</span>} stack>
+              <div className="segmented wrap" role="group" aria-label={t("wayland.title")} aria-describedby={waylandHint}>
+                {(["portal", "remember", "wlr"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    className={host.waylandMode === mode ? "active" : ""}
+                    aria-pressed={host.waylandMode === mode}
+                    onClick={() => hostAction({ cmd: "setWaylandMode", mode })}
+                  >
+                    {t(`wayland.${mode}`)}
+                  </button>
+                ))}
+              </div>
+            </Row>
           )}
           {host.privacySettings && <PrivacyRows value={host.privacySettings} vdd={host.virtualDisplayGpu != null} />}
           {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}

@@ -152,6 +152,11 @@ const en: Record<MsgKey, Msg> = {
   "privacySettings.saveFailed": "Couldn't save the privacy settings. Try again",
   "privacySettings.invalid": "Couldn't read the image. Choose a PNG, JPEG or WebP file up to 32 MB",
   "remoteTerminal.title": "Allow remote terminal",
+  "wayland.title": "Wayland desktop sharing",
+  "wayland.portal": "Ask every time",
+  "wayland.remember": "Remember approval",
+  "wayland.wlr": "Native wlr",
+  "wayland.hint": "Applies to new connections. Supported desktops can remember approval per paired device. Switching modes clears saved approvals. Native wlr lets authenticated controllers view all screens and use supported input devices without a local prompt. Only enable it for devices you trust. Without native capture support the desktop still prompts.",
   "remoteTerminal.hint": "Paired devices can open terminals as the signed-in user. Programs keep running after disconnecting. View them on Home. Turning this off ends all terminals.",
   "displayGpu.title": "Virtual display GPU",
   "displayGpu.hint": "Applies the next time the virtual display is enabled. Physical monitors are unaffected.",
@@ -584,9 +589,9 @@ const en: Record<MsgKey, Msg> = {
   "combo.screenshotMac": "Screenshot (Command + Shift + 5)",
 
   "notice.noDisplays": "The remote computer has no display to capture",
-  "notice.wayland": "Wayland screen sharing failed. Check the desktop portal, PipeWire and gstreamer1.0-pipewire on the remote computer, then reconnect",
+  "notice.wayland": "Wayland screen sharing failed. Check the sharing mode and compositor support on the remote computer. For portal sharing, also check PipeWire and gstreamer1.0-pipewire, then reconnect",
   "notice.waylandWaiting": "Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog",
-  "notice.waylandInput": "The Wayland desktop did not grant full keyboard and mouse access. To control it, reconnect and allow both devices if offered",
+  "notice.waylandInput": "Full keyboard and mouse control is unavailable. Check the Wayland sharing mode, input permissions and compositor support on the remote computer",
   "notice.captureFailed": "Screen capture failed on the remote computer, retrying: {detail}",
   "notice.audioFailed": "The remote computer can't capture sound, retrying: {detail}",
   "notice.missingPermissions": (p) =>

@@ -147,6 +147,8 @@ The WebSocket protocol between the console and the controller service (the same 
 
 In a logged-in Wayland desktop, run `cargo test --lib wayland_capture -- --ignored --nocapture` from `client/src-tauri/` and approve a monitor in the system dialog. The test prints the granted devices and first frame size without sending input. With the local relay running, use `cargo test --lib e2e_roundtrip -- --ignored --nocapture` on the same desktop to check authorization, encoding and delivery (clipboard checks are skipped on Wayland). With a separate controller, check that cancelling does not trigger repeated prompts, pointer coordinates work on scaled displays and stopping sharing from the desktop disconnects the controller.
 
+`cargo test --lib portal_restore -- --ignored` uses a private `dbus-daemon` and mock portal to check persistence options and token rotation. `cargo test --lib wlr_headless -- --ignored` requires `sway` and `swaymsg`. It checks dual monitors, scaling, view-only access, keyboard and pointer input and layout changes on its own headless desktop without controlling your current desktop.
+
 `bash client/scripts/linux-test.sh` runs all of the tests above (unit, X11 capture and input injection, audio loopback, end to end, frontend). The X11 tests open fullscreen windows and inject input, so the script starts its own Xvfb screen and leaves your desktop alone; audio tests are skipped without PulseAudio / PipeWire. It needs `sudo apt install xvfb x11-apps`.
 
 On Windows you can use WSL2 (tested on Ubuntu 24.04; WSLg ships with PulseAudio):

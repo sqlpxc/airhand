@@ -464,6 +464,10 @@ enum Action {
     SetRemoteTerminal {
         on: bool,
     },
+    #[cfg(target_os = "linux")]
+    SetWaylandMode {
+        mode: config::wayland::Mode,
+    },
     EndTerminal {
         number: u32,
     },
@@ -545,6 +549,19 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetRemoteTerminal { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_remote_terminal(&state.hub, on);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Action::SetWaylandMode { mode } => {
+            if state.services.lock().unwrap().host.is_some() && host::wayland::active() {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if config::wayland::set(mode).is_ok() {
+                        hub.send_modify(|_| {});
+                    } else {
+                        warn!("can't save the Wayland sharing mode");
+                    }
+                });
             }
         }
         Action::EndTerminal { number } => match &state.services.lock().unwrap().host {
@@ -915,7 +932,14 @@ async fn read_terminal(
 
 /// 主窗口里对本机和 Airhand 本身的操作（见 [`Action`]）
 #[tauri::command]
-fn app_action(app: AppHandle, action: Action) {
+fn app_action(app: AppHandle, window: tauri::WebviewWindow, action: Action) {
+    // 可能允许免本机确认的共享方式只在本机主窗口里设置。
+    #[cfg(target_os = "linux")]
+    if matches!(action, Action::SetWaylandMode { .. }) && window.label() != CONSOLE {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
     do_action(&app, action);
 }
 

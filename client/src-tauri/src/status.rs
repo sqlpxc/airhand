@@ -166,6 +166,8 @@ pub struct HostView {
     pub autostart: Option<AutostartView>,
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
+    #[cfg(target_os = "linux")]
+    pub wayland_mode: Option<crate::config::wayland::Mode>,
     pub terminals: Vec<LocalTerm>,
     pub virtual_display_gpu: Option<String>,
     pub privacy_settings: Option<PrivacySettings>,
@@ -266,6 +268,9 @@ impl HostView {
             autostart: autostart(st),
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
+            #[cfg(target_os = "linux")]
+            wayland_mode: (hosting && crate::host::wayland::active())
+                .then(crate::config::wayland::current),
             terminals: h.terminals.clone(),
             virtual_display_gpu: h.virtual_display_gpu.clone(),
             privacy_settings: h.privacy_settings,
