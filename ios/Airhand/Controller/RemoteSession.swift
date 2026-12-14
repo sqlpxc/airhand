@@ -3,6 +3,25 @@ import Foundation
 import Observation
 import UIKit
 
+struct VirtualDisplayStatus {
+    let size: ExtensionResolution
+    let scale: Int
+    let state: String
+    let width, height, actualScale: Int
+    var editable: Bool { state != "shared" && state != "applying" }
+
+    init?(_ v: JSON) {
+        guard let settings = v.obj("settings"), let state = v.str("state") else { return nil }
+        size = ExtensionResolution(width: settings.int("width") ?? 0, height: settings.int("height") ?? 0,
+                                   follow: settings.bool("follow"))
+        scale = settings.int("scale") ?? 0
+        self.state = state
+        width = v.int("width") ?? 0
+        height = v.int("height") ?? 0
+        actualScale = v.int("scale") ?? 0
+    }
+}
+
 /// 远端光标：形状由被控端发来，位置由本机决定（触控板模式下本机画出来）
 struct CursorState {
     var visible = true
@@ -40,6 +59,7 @@ final class RemoteSession {
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
     private(set) var extensionState: ExtensionState?
+    private(set) var virtualDisplay: VirtualDisplayStatus?
     private(set) var extensionSize: ExtensionResolution?
     private(set) var extensionRotatable = false
     private(set) var extensionShared = false
@@ -235,6 +255,7 @@ final class RemoteSession {
                     self.hostMute = nil
                     self.privacyState = nil
                     self.extensionState = nil
+                    self.virtualDisplay = nil
                     self.extensionRotatable = false
                     self.extensionShared = false
                     self.privacyDetail = nil
@@ -317,6 +338,7 @@ final class RemoteSession {
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
             self.extensionState = nil
+            self.virtualDisplay = nil
             self.privacyDetail = nil
             self.gamepadState = nil
             self.gamepadDetail = nil
@@ -487,6 +509,9 @@ final class RemoteSession {
                 self.micState = state
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
+        case "virtualDisplay":
+            let status = e.obj("status").flatMap(VirtualDisplayStatus.init)
+            main { if !self.viewOnly { self.virtualDisplay = status } }
         case "extension":
             let state = ExtensionState.fromWire(e.str("state"))
             let wide = e["landscape"] as? Bool
@@ -660,6 +685,12 @@ final class RemoteSession {
         guard extensionRotatable, extensionState == .on else { return }
         extensionSize?.follow = mode == .follow
         if mode != .follow { orientExtension(mode == .landscape) }
+    }
+
+    func configureVirtualDisplay(_ size: ExtensionResolution, scale: Int) {
+        guard !viewOnly, phase == .live, virtualDisplay?.editable == true,
+              size == ExtensionResolution(width: 0, height: 0) || (extensionSize == nil && size.valid) else { return }
+        command { Commands.virtualDisplay($0, size, scale) }
     }
 
     func orientExtension(_ wide: Bool) {

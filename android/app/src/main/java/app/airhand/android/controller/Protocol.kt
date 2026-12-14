@@ -186,6 +186,9 @@ object Commands {
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
     fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
+    fun virtualDisplay(sid: Int, size: ExtensionResolution, scale: Int): JSONObject =
+        cmd("virtualDisplay", sid).put("settings", JSONObject()
+            .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
 

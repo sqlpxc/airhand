@@ -335,6 +335,15 @@ While the pointer is locked, **hold Esc** (about a second) to free the mouse (in
 
 **Show my cursor when the picture has one** (in the mouse menu, on by default): a Windows host draws its cursor straight into the picture while a window is being dragged or resized. On: this computer's cursor stays visible and follows your hand with no delay, next to the (slightly slower) one in the picture. Off: only the one in the picture is shown. Either way the mouse keeps working by position and isn't locked. Not used in Game mode. Applies to all connections and is remembered on this computer.
 
+### Windows virtual display settings
+
+Install Airhand for all users with the [virtual display driver](#virtual-display) on the Windows host and update both ends. In a session, choose **Virtual display** on the desktop or web toolbar, **Virtual display settings** on the main Android phone/tablet menu, or **Virtual display settings** in the iPhone/iPad session menu.
+
+- **Desktop resolution** defaults to the host primary display. **Follow this screen** uses the controller screen’s pixel dimensions and orientation. **Custom** offers scaled presets or manual width and height (320–8192 each, at most 8192 × 4320 pixels total). Video quality limits only affect the stream.
+- **Windows display scale** starts as close as possible to the host primary display’s scale before switching, or Windows’ recommendation if the primary scale is unknown. Choose the recommended value or 100%, 125%, 150%, 175% or 200% to resize text and controls independently of local zoom. Available steps depend on Windows and the resolution. Per-display scaling may be unavailable, especially with custom system scaling. Check the actual values reported in the menu.
+- Choose **Apply to virtual display**. In a desktop session you can do this before enabling [physical display isolation](#privacy-mode). The same settings apply when filling in for a missing monitor. This does not enable privacy, modify physical displays or change the privacy screen. Active virtual displays try to switch in place. A headless display may briefly disconnect to add a new size. **Airhand won’t remove an isolated display to resize it**: a size missing from the driver’s list takes effect next time you enable isolation in this session. Turning isolation off makes the local desktop visible again.
+- Viewers cannot make changes. Changes are locked while multiple controllers share the display. A new desktop session starts with the defaults. For a [wireless second display](#wireless-second-display), choose the resolution before connecting; you can also adjust Windows scale in the session.
+
 ### Wireless second display
 
 Use a phone, tablet or another computer as an extra monitor. The computer's main screen, keyboard and mouse keep working, and each screen can show different windows.

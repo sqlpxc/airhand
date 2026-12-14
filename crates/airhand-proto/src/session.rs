@@ -330,6 +330,62 @@ pub enum HostMsg {
         #[n(1)]
         failed: bool,
     },
+    /// Windows 被控端确认会话后才报告。None 撤回能力（例如改用了隐私屏保）。
+    #[n(23)]
+    VirtualDisplay(#[n(0)] Option<VirtualDisplayStatus>),
+}
+
+/// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
+/// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplaySettings {
+    #[n(0)]
+    pub width: u32,
+    #[n(1)]
+    pub height: u32,
+    #[n(2)]
+    pub scale: u16,
+    /// 尺寸来自控制端；方向变化时由控制端发送新的绝对尺寸。
+    #[n(3)]
+    pub follow: bool,
+}
+
+impl VirtualDisplaySettings {
+    pub fn valid(self) -> bool {
+        let size = crate::handshake::ExtensionResolution {
+            width: self.width,
+            height: self.height,
+        };
+        (size.valid() || (!self.follow && self.width == 0 && self.height == 0))
+            && matches!(self.scale, 0 | 1 | 100 | 125 | 150 | 175 | 200)
+    }
+}
+
+open_enum! {
+    pub enum VirtualDisplayState {
+        Prepared = 0 => "prepared",
+        Applying = 1 => "applying",
+        Ready = 2 => "ready",
+        Deferred = 3 => "deferred",
+        Failed = 4 => "failed",
+        ScaleFailed = 5 => "scaleFailed",
+        Shared = 6 => "shared",
+    }
+}
+
+/// 请求与读回值分开：没启用、还没有读到或 Windows 不支持时读回值为 0。
+#[derive(Encode, Decode, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplayStatus {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+    #[n(4)]
+    pub scale: u16,
 }
 
 open_enum! {
@@ -508,6 +564,7 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -914,6 +971,9 @@ pub enum ControllerMsg {
         #[n(0)]
         landscape: bool,
     },
+    /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
+    #[n(19)]
+    VirtualDisplay(#[n(0)] VirtualDisplaySettings),
 }
 
 impl ControllerMsg {
@@ -935,6 +995,7 @@ impl ControllerMsg {
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
+            | Self::VirtualDisplay(_)
             | Self::Terminal(_) => SessionLane::Control,
         }
     }

@@ -103,6 +103,8 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
         XCTAssertTrue(same(Commands.extend(3, true), find("extend")))
         XCTAssertTrue(same(Commands.orientExtension(3, false), find("orientExtension")))
+        XCTAssertTrue(same(Commands.virtualDisplay(3, ExtensionResolution(width: 1600, height: 2560, follow: true), 150),
+                           find("virtualDisplay")))
         // 远程终端（TerminalSession）
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))

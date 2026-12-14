@@ -99,6 +99,12 @@ enum Commands {
     static func orientExtension(_ sid: UInt32, _ landscape: Bool) -> JSON {
         var c = cmd("orientExtension", sid); c["landscape"] = landscape; return c
     }
+    static func virtualDisplay(_ sid: UInt32, _ size: ExtensionResolution, _ scale: Int) -> JSON {
+        var c = cmd("virtualDisplay", sid)
+        let settings: JSON = ["width": size.width, "height": size.height, "follow": size.follow, "scale": scale]
+        c["settings"] = settings
+        return c
+    }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 

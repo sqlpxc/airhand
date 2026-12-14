@@ -1,6 +1,15 @@
 import SwiftUI
 import UIKit
 
+extension ExtensionResolution {
+    /// nativeBounds 始终按竖屏报告，按当前屏幕方向排列宽高。
+    @MainActor static func localScreen(_ display: UIScreen? = nil) -> Self {
+        let screen = display ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.screen }.first ?? UIScreen.main
+        let px = screen.nativeBounds.size
+        return Self(width: Int(px.width), height: Int(px.height)).oriented(screen.bounds.width > screen.bounds.height)
+    }
+}
+
 struct ExtensionOrientationPicker: View {
     @Binding var selection: ExtensionOrientation
 
@@ -176,13 +185,7 @@ struct ConnectView: View {
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
     private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
 
-    /// nativeBounds 始终按竖屏报告，按当前屏幕方向排列宽高；不是分屏窗口或安全区的尺寸。
-    private var screenResolution: ExtensionResolution {
-        let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.screen }.first ?? UIScreen.main
-        let px = screen.nativeBounds.size
-        let landscape = screen.bounds.width > screen.bounds.height
-        return ExtensionResolution(width: Int(px.width), height: Int(px.height)).oriented(landscape)
-    }
+    private var screenResolution: ExtensionResolution { .localScreen() }
 
     private func chosenSize(_ screen: ExtensionResolution) -> ExtensionResolution {
         if matchScreen { return screen.selecting(localOrientation, screen: screen) }

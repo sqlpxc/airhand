@@ -51,6 +51,7 @@ import { SessionOverlay } from "./SessionOverlay";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
+import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
@@ -124,6 +125,7 @@ type Menu =
   | "scale"
   | "keys"
   | "display"
+  | "virtualDisplay"
   | "clipboard"
   | "audio"
   | "mic"
@@ -139,10 +141,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
+  useVirtualDisplayFollow(s);
   const immersive = useStore((st) => st.immersive);
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  useEffect(() => {
+    if (!s.virtualDisplay && menu === "virtualDisplay") setMenu(null);
+  }, [s.virtualDisplay, menu]);
   const [toast, setToast] = useState<string | null>(null);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
@@ -302,6 +308,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 </button>
               )}
             </>
+          )}
+          {s.virtualDisplay && (
+            <div className="menu-anchor">
+              <button className="tb-btn" title={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
+                disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>
+                <IconMonitor size={17} /><span>{t("virtual.title")}</span><IconChevron size={14} />
+              </button>
+              {menu === "virtualDisplay" && (
+                <Dropdown onClose={closeMenu}>
+                  <VirtualDisplayPanel s={s} status={s.virtualDisplay} key={JSON.stringify(s.virtualDisplay.settings)} />
+                </Dropdown>
+              )}
+            </div>
           )}
           {s.extension && (
             <div className="menu-anchor">

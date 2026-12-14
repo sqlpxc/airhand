@@ -180,6 +180,7 @@ fun PhoneSession(
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
     val extendedDisplay by session.extensionDisplay.collectAsState()
+    val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
@@ -202,6 +203,15 @@ fun PhoneSession(
     }
     LaunchedEffect(extension) {
         if (extension == ExtensionState.ON) view.fit()
+    }
+    virtual?.takeIf { it.editable && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val local = screenResolution().copy(follow = true)
+        LaunchedEffect(display, local) {
+            if (local.valid && local != display.size) {
+                delay(250)
+                session.configureVirtualDisplay(local, display.scale)
+            }
+        }
     }
     extendedDisplay?.takeIf { it.canRotate && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
         val screen = screenResolution()
@@ -676,6 +686,8 @@ private fun QuickControls(
         }
     }
     if (onFit != null) MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc), onFit)
+    val virtual by session.virtualDisplay.collectAsState()
+    virtual?.let { VirtualDisplayRow(session, it) }
     if (privacy != null) Privacy(session, session.os)
     val danger = MaterialTheme.colorScheme.error
     Row(
@@ -1279,7 +1291,7 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
 }
 
 @Composable
-private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
+internal fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()

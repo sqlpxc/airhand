@@ -163,6 +163,12 @@ struct SessionMenu: View {
                     row("display.2", L.t("menu_displays"))
                 }
             }
+            if session.virtualDisplay != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { VirtualDisplayPage(session: session) } label: {
+                    row("display", L.t("virtual_title"))
+                }
+            }
             if session.hostMute != nil, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 Toggle(isOn: Binding(get: { session.hostMute == true }, set: { session.setHostMute($0) })) {
@@ -430,6 +436,88 @@ struct DisplaysPage: View {
         .toolbar(.visible, for: .navigationBar)
     }
 
+}
+
+private struct VirtualDisplayPage: View {
+    let session: RemoteSession
+    @State private var mode = 0
+    @State private var width = ""
+    @State private var height = ""
+    @State private var scale = 0
+    @State private var invalid = false
+    @State private var screen = ExtensionResolution.localScreen()
+
+    var body: some View {
+        Form {
+            if let display = session.virtualDisplay {
+                if display.width > 0 {
+                    Text("\(display.width) × \(display.height)" + (display.actualScale > 0 ? " · \(display.actualScale)%" : ""))
+                }
+                Text(L.t("virtual_\(display.state)")).font(.footnote).foregroundStyle(Theme.sub)
+                if session.extensionSize == nil {
+                    Section(L.t("virtual_resolution")) {
+                        Picker(L.t("virtual_resolution"), selection: $mode) {
+                            Text(L.t("virtual_primary")).tag(0)
+                            Text(L.t("virtual_follow") + " · \(screen.width) × \(screen.height)").tag(1)
+                            Text(L.t("extension_custom")).tag(2)
+                        }
+                        if mode == 2 {
+                            Menu(L.t("extension_presets")) {
+                                ForEach(screen.presets, id: \.self) { size in
+                                    Button("\(size.width) × \(size.height)") { setCustom(size) }
+                                }
+                            }
+                            HStack {
+                                TextField(L.t("extension_width"), text: $width)
+                                Text("×")
+                                TextField(L.t("extension_height"), text: $height)
+                            }
+                            .keyboardType(.numberPad)
+                        }
+                        if invalid { Text(L.t("extension_invalid")).font(.footnote).foregroundStyle(Theme.bad) }
+                    }
+                }
+                Picker(L.t("virtual_scale"), selection: $scale) {
+                    Text(L.t("virtual_primary")).tag(0)
+                    Text(L.t("virtual_recommended")).tag(1)
+                    ForEach([100, 125, 150, 175, 200], id: \.self) { n in Text("\(n)%").tag(n) }
+                }
+                Button(L.t("virtual_apply")) { apply() }.disabled(!display.editable)
+            } else {
+                Text(L.t("session_reconnecting"))
+            }
+        }
+        .onAppear {
+            guard let d = session.virtualDisplay else { return }
+            setCustom(d.size.valid ? d.size : screen)
+            mode = d.size.follow ? 1 : d.size.valid ? 2 : 0
+            scale = d.scale
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle(L.t("virtual_title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func setCustom(_ size: ExtensionResolution) {
+        width = String(size.width)
+        height = String(size.height)
+        invalid = false
+    }
+
+    private func apply() {
+        let size: ExtensionResolution
+        switch mode {
+        case 0: size = ExtensionResolution(width: 0, height: 0)
+        case 1: size = screen.selecting(.follow, screen: screen)
+        default: size = ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0)
+        }
+        invalid = mode != 0 && !size.valid
+        if !invalid { session.configureVirtualDisplay(size, scale: scale) }
+    }
 }
 
 // ───────────────────────────── 防窥模式 ─────────────────────────────

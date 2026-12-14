@@ -20,7 +20,7 @@ use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
     DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
-    PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
+    PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -315,6 +315,9 @@ pub enum SessionEvent {
     },
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
+    VirtualDisplay {
+        status: Option<VirtualDisplayStatus>,
+    },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
     Extension {
         state: ExtensionState,
@@ -913,6 +916,10 @@ pub(super) async fn run(
                 }
                 HostMsg::HostMute { on, failed } => {
                     let _ = out.event(SessionEvent::HostMute { on, failed });
+                }
+                HostMsg::VirtualDisplay(status) => {
+                    let status = status.filter(|s| s.state.is_known() && s.settings.valid());
+                    let _ = out.event(SessionEvent::VirtualDisplay { status });
                 }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）

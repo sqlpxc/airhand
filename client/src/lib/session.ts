@@ -40,6 +40,8 @@ import {
   type Platform,
   type PrivacyState,
   type ExtensionState,
+  type VirtualDisplaySettings,
+  type VirtualDisplayStatus,
   type GamepadSupport,
   type StreamView,
   type SystemAction,
@@ -213,6 +215,7 @@ export class RemoteSession implements GamepadTarget {
   privacyWanted = false;
   /** 重连沿用被控端确认的宽高。是否跟随本机方向只在控制端保存。 */
   extensionState: ExtensionState | null = null;
+  virtualDisplay: VirtualDisplayStatus | null = null;
   extension?: ExtensionChoice;
   extensionRotatable = false;
   extensionShared = false;
@@ -503,6 +506,7 @@ export class RemoteSession implements GamepadTarget {
     this.privacyDetail = null;
     this.privacyWarning = false;
     this.extensionState = null;
+    this.virtualDisplay = null;
     this.extensionRotatable = this.extensionShared = false;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
@@ -797,6 +801,10 @@ export class RemoteSession implements GamepadTarget {
         this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
+        break;
+      case "virtualDisplay":
+        if (this.viewOnly || this.application) return;
+        this.virtualDisplay = ev.status;
         break;
       case "extension": {
         if (!this.extension) return;
@@ -1465,6 +1473,14 @@ export class RemoteSession implements GamepadTarget {
     if (v) this.micError = null;
     this.syncMic();
     this.emit();
+  }
+
+  configureVirtualDisplay(settings: VirtualDisplaySettings) {
+    const status = this.virtualDisplay;
+    if (!status || status.state === "shared" || status.state === "applying"
+      || this.sid === null || this.disposed || this.state !== "live" || this.viewOnly || this.application
+      || (this.extension && (settings.width !== 0 || settings.height !== 0))) return;
+    this.command({ cmd: "virtualDisplay", sid: this.sid, settings });
   }
 
   get extensionOrientation(): Orientation {

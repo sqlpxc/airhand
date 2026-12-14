@@ -6,6 +6,10 @@
 
 use std::time::{Duration, Instant};
 
+use airhand_proto::session::{
+    VirtualDisplaySettings as Settings, VirtualDisplayState as State,
+    VirtualDisplayStatus as Status,
+};
 use tracing::{info, warn};
 
 use super::block::Blocker;
@@ -47,13 +51,14 @@ fn run() {
     let mut look_failures = 0u32;
     // 最近看到的本机主显示器的分辨率：虚拟显示器用一样的
     let mut mode = Mode::default();
+    let mut primary_scale = None;
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
     let mut configured: Option<Mode> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, size, screen, usable, live) = {
+        let (wants, stopping, size, screen, usable, live, settings, applied) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now) && !w.active_saver,
@@ -61,6 +66,12 @@ fn run() {
                 sessions: w.sessions(now),
                 capture: w.capture(now),
             };
+            let settings = w.controls.settings(wants.extend);
+            let applied = w.controls.result.is_some_and(|(ext, result)| {
+                ext == wants.extend
+                    && result.settings == settings
+                    && result.state != State::Applying
+            });
             (
                 wants,
                 w.stopping,
@@ -68,6 +79,8 @@ fn run() {
                 w.wants_saver(now),
                 w.usable,
                 !w.sessions.is_empty(),
+                settings,
+                applied,
             )
         };
         // 要退出了：什么都不要了，恢复原样
@@ -161,17 +174,25 @@ fn run() {
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
-            && let Some(m) = topology::primary_mode()
+            && !(wants.privacy && enabled == Some(true) && configured.is_some())
+            && let Some((m, scale)) = topology::primary_mode()
         {
             mode = m;
+            primary_scale = scale;
         }
-        // 老控制端仍用 1080p。防窥和补屏照旧跟随本机主屏。
+        // 只有独立扩展屏通过握手指定宽高。普通桌面的选择不会开启防窥或改变本机分辨率。
         let target = if wants.extend && physical {
             size.map_or_else(Mode::default, |s| Mode {
                 width: s.width,
                 height: s.height,
                 hz: 60,
             })
+        } else if settings.width != 0 {
+            Mode {
+                width: settings.width,
+                height: settings.height,
+                hz: 60,
+            }
         } else {
             mode
         };
@@ -187,34 +208,71 @@ fn run() {
                 && facts.as_ref().is_some_and(|f| f.extended)
                 && configured
                     .is_some_and(|old| old.width == target.height && old.height == target.width)
-                && matches!(topology::apply_mode(target), Ok(true))
+                && topology::apply_mode(target).is_ok()
             {
                 configured = Some(target);
-                mode_set = true;
+                mode_set = false;
                 bump();
                 continue;
             }
             step = plan.disable(now);
+        }
+        if step == Step::Idle
+            && live
+            && mode_set
+            && applied
+            && let Some(actual) = facts.as_ref().and_then(|f| f.virtual_mode)
+            && HUB.wants.lock().unwrap().controls.observe(actual)
+        {
+            bump();
+        }
+        if step == Step::Idle
+            && live
+            && (!mode_set || !applied)
+            && let Some(f) = &facts
+            && f.virtual_active
+            && (!physical || f.extended)
+        {
+            let changed = topology::apply_mode(target);
+            let unregistered = settings.width != 0
+                && !configured.is_some_and(|base| {
+                    device::modes(base, Some(mode))
+                        .any(|size| size == (target.width, target.height))
+                });
+            // 驱动只在启用时读模式表。无屏补屏可为新尺寸重建一次；隔离时
+            // 绝不能这样做（Windows 会恢复物理屏）。新模式留给下一次启用。
+            if changed.is_err()
+                && unregistered
+                && plan.can_resize_fill(wants, f)
+                && topology::current_mode().is_ok()
+                && may_rebuild(settings)
+            {
+                step = plan.disable(now);
+            } else {
+                let state = if let Err(e) = changed {
+                    info!("can't change virtual display resolution: {e:#}");
+                    if unregistered && plan.isolated {
+                        State::Deferred
+                    } else {
+                        State::Failed
+                    }
+                } else {
+                    State::Ready
+                };
+                let result = scale_and_read(settings, primary_scale, state);
+                let mut w = HUB.wants.lock().unwrap();
+                if settings == w.controls.settings(wants.extend) && wants.extend == w.extending() {
+                    w.controls.result = Some((wants.extend, result));
+                    mode_set = true;
+                    bump();
+                }
+            }
         }
         let mut busy = true;
         match step {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if !mode_set
-                    && facts
-                        .as_ref()
-                        .is_some_and(|f| f.virtual_active && (!physical || f.extended))
-                {
-                    match topology::apply_mode(target) {
-                        Ok(true) => mode_set = true,
-                        Ok(false) => {}
-                        Err(e) => {
-                            info!("{e:#}");
-                            mode_set = true;
-                        }
-                    }
-                }
             }
             Step::Wait => {
                 // 不是这里启用的（进程启动之前就启用着）：从现在算起
@@ -236,8 +294,7 @@ fn run() {
                     continue;
                 }
                 info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target, &gpu, wants.extend && size.is_some())
-                {
+                if let Err(e) = device::write_settings(target, &gpu, Some(mode)) {
                     warn!("{e:#}");
                 }
                 let result = device::set_enabled(true);
@@ -270,6 +327,9 @@ fn run() {
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
+                        mode_set = false;
+                        configured = None;
+                        HUB.wants.lock().unwrap().controls.result = None;
                         bump();
                     }
                     Err(e) => {
@@ -351,6 +411,10 @@ fn run() {
         // 只留着虚拟显示器、本机的显示器都撤下了，才算开着
         {
             let mut w = HUB.wants.lock().unwrap();
+            if enabled == Some(false) && w.controls.result.take().is_some() {
+                mode_set = false;
+                bump();
+            }
             let on = plan.isolated && step == Step::Idle && w.privacy(now) && !w.active_saver;
             if w.on != on {
                 w.on = on;
@@ -380,6 +444,44 @@ fn run() {
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
+}
+
+fn may_rebuild(settings: Settings) -> bool {
+    let w = HUB.wants.lock().unwrap();
+    !w.stopping
+        && !w.privacy(Instant::now())
+        && !w.extending()
+        && w.controls.desktops.len() == 1
+        && w.controls.desktop == settings
+}
+
+/// 即使 Windows 不支持逐屏 DPI 也不能让防窥失败。实际百分比与请求分开报告，
+/// 主屏倍率超过该分辨率允许的最大值时跟随到最近一档，手选超范围则提示。
+fn scale_and_read(settings: Settings, primary: Option<u16>, mut state: State) -> Status {
+    let scale = match settings.scale {
+        0 => primary,
+        1 => None,
+        percent => Some(percent),
+    };
+    if let Err(e) = topology::apply_scale(scale, settings.scale == 0) {
+        info!("can't change virtual display scale: {e:#}");
+        if state == State::Ready {
+            state = State::ScaleFailed;
+        }
+    }
+    let (width, height, actual) = topology::current_mode().unwrap_or_default();
+    if width == 0 {
+        state = State::Failed;
+    } else if state == State::Ready && settings.scale > 1 && actual != scale {
+        state = State::ScaleFailed;
+    }
+    Status {
+        settings,
+        state,
+        width,
+        height,
+        scale: actual.unwrap_or_default(),
+    }
 }
 
 fn still_empty() -> bool {

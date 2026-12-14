@@ -188,6 +188,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var orientationPortrait: Bool?
     private var manualOrientation = false
     private var requestedLandscape: Bool?
+    private var requestedVirtualSize: ExtensionResolution?
+    private var followingVirtual = false
     private var shownFrames = false
     /// 这台设备接着的手柄：对方能接时插到对方电脑上（见 Gamepads.swift）
     private var gamepads: Gamepads!
@@ -378,7 +380,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.decoder.setLayer(video.displayLayer)
         becomeFirstResponder()
         onScreen = true
-        followExtensionOrientation()
+        followDisplayOrientation()
         gamepadsChanged()
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
@@ -488,7 +490,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        followExtensionOrientation()
+        followDisplayOrientation()
         let b = view.bounds
         overlayHost.view.frame = b
         game.frame = availableRect()
@@ -557,7 +559,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     // ───────────────────────────── 方向、模式 ─────────────────────────────
 
     /// 只按实际屏幕方向切换，不跟随分屏窗口的宽高或对方上一帧视频。
-    private func followExtensionOrientation() {
+    private func followDisplayOrientation() {
+        if onScreen, session.phase == .live, let display = session.virtualDisplay, display.size.follow,
+           display.editable, let screen = view.window?.screen {
+            var local = ExtensionResolution.localScreen(screen)
+            local.follow = true
+            if display.size == local { requestedVirtualSize = nil }
+            else if local.valid && requestedVirtualSize != local {
+                requestedVirtualSize = local
+                session.configureVirtualDisplay(local, scale: display.scale)
+            }
+        } else {
+            requestedVirtualSize = nil
+        }
         guard onScreen, session.phase == .live, session.extensionRotatable, session.extensionState == .on,
               let size = session.extensionSize, size.follow, let bounds = view.window?.screen.bounds else {
             requestedLandscape = nil
@@ -572,7 +586,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 普通会话跟着对方画面走。扩展屏反过来，由本机决定方向。
     private func updateOrientation() {
-        if let size = session.extensionSize {
+        let follow = session.virtualDisplay.flatMap { $0.size.follow && $0.state != "shared" ? $0.size : nil }
+        if followingVirtual != (follow != nil) {
+            followingVirtual = follow != nil
+            manualOrientation = false
+        }
+        if let size = session.extensionSize ?? follow {
             if session.extensionRotatable { manualOrientation = false }
             guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
             if size.follow || size.width == size.height {

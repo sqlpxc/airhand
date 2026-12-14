@@ -10,6 +10,8 @@
 //!   恢复时用的正是这个数据库（`SDC_USE_DATABASE_CURRENT`）；
 //! * 要在控制台会话、当前的输入桌面上调用（调用的线程先 `desktop::follow`）。
 
+mod dpi;
+
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
@@ -247,6 +249,15 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
         if displays.is_virtual(p) {
             f.virtual_connected |= available;
             f.virtual_active |= active(p);
+            if active(p)
+                && let Some(mode) = source_mode(&cfg, p)
+            {
+                f.virtual_mode = Some((
+                    mode.width,
+                    mode.height,
+                    dpi::current(&p.sourceInfo).unwrap_or_default(),
+                ));
+            }
             continue;
         }
         let live = available && displays.monitor(p) != Monitor::Missing;
@@ -409,8 +420,8 @@ pub(super) fn extend(mode: Mode) -> Result<()> {
     Ok(())
 }
 
-/// 本机的主显示器现在的分辨率和刷新率（不在桌面上时为 `None`）：虚拟显示器用一样的，控制端看到的画面大小不变
-pub(super) fn primary_mode() -> Option<Mode> {
+/// 在隔离之前记下物理主屏的像素尺寸、刷新率和实际缩放百分比。
+pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
     let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
     let mut displays = Displays::new();
     cfg.paths.iter().find_map(|p| {
@@ -427,11 +438,14 @@ pub(super) fn primary_mode() -> Option<Mode> {
         } else {
             60
         };
-        Some(Mode {
-            width: m.width,
-            height: m.height,
-            hz,
-        })
+        Some((
+            Mode {
+                width: m.width,
+                height: m.height,
+                hz,
+            },
+            dpi::current(&p.sourceInfo),
+        ))
     })
 }
 
@@ -597,16 +611,59 @@ pub(super) fn virtual_name() -> Option<String> {
     virtual_source().map(|(name, ..)| name.trim_start_matches(r"\\.\").to_string())
 }
 
+/// 每次写入前重新识别 Airhand 的活动源。不能按“第一个显示器”或缓存的
+/// DISPLAY 编号设置；拓扑变化时它可能已经属于本机，镜像源也不能改。
+fn independent_source() -> Result<(DISPLAYCONFIG_PATH_SOURCE_INFO, DISPLAYCONFIG_SOURCE_MODE)> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    independent_source_in(&cfg, &mut Displays::new())
+}
+
+fn independent_source_in(
+    cfg: &Config,
+    displays: &mut Displays,
+) -> Result<(DISPLAYCONFIG_PATH_SOURCE_INFO, DISPLAYCONFIG_SOURCE_MODE)> {
+    let vd = cfg
+        .paths
+        .iter()
+        .find(|p| active(p) && p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p))
+        .context("no active Airhand virtual display")?;
+    let mode = source_mode(cfg, vd).context("missing virtual display mode")?;
+    for p in cfg
+        .paths
+        .iter()
+        .filter(|p| active(p) && target(p) != target(vd))
+    {
+        let pos = source_mode(cfg, p)
+            .context("missing local display mode")?
+            .position;
+        ensure!(
+            source(p) != source(vd) && (pos.x, pos.y) != (mode.position.x, mode.position.y),
+            "virtual display is mirrored"
+        );
+    }
+    Ok((vd.sourceInfo, mode))
+}
+
+pub(super) fn apply_scale(percent: Option<u16>, inherit: bool) -> Result<()> {
+    let (source, _) = independent_source()?;
+    dpi::apply(&source, percent, inherit)
+}
+
+pub(super) fn current_mode() -> Result<(u32, u32, Option<u16>)> {
+    let (source, mode) = independent_source()?;
+    Ok((mode.width, mode.height, dpi::current(&source)))
+}
+
 /// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
 /// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
-/// 返回有没有虚拟显示器在桌面上（没有就是还不用改）
-pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
-    let Some((name, w, h)) = virtual_source() else {
-        return Ok(false);
-    };
-    if (w, h) == (mode.width, mode.height) {
-        return Ok(true);
+pub(super) fn apply_mode(mode: Mode) -> Result<()> {
+    let (source, current) = independent_source()?;
+    if (current.width, current.height) == (mode.width, mode.height) {
+        return Ok(());
     }
+    let name = source_name(source.adapterId, source.id)
+        .filter(|name| !name.is_empty())
+        .context("missing virtual display source name")?;
     let mut dm = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
         dmPelsWidth: mode.width,
@@ -629,7 +686,12 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
         mode.height,
         r.0
     );
-    Ok(true)
+    let (_, current) = independent_source()?;
+    ensure!(
+        (current.width, current.height) == (mode.width, mode.height),
+        "Windows did not apply the requested virtual display size"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -687,6 +749,10 @@ mod tests {
             ]),
         };
         assert!(extension_path(&cfg, &mut displays).is_none());
+        assert!(
+            independent_source_in(&cfg, &mut displays).is_err(),
+            "never write through a clone"
+        );
         let next = extended_config(
             &cfg,
             &mut displays,
@@ -698,6 +764,7 @@ mod tests {
         )
         .unwrap();
         let vd = extension_path(&next, &mut displays).expect("separate desktop");
+        assert_eq!(independent_source_in(&next, &mut displays).unwrap().0.id, 2);
         let m = source_mode(&next, vd).unwrap();
         assert_eq!((m.width, m.height), (1080, 2400));
         assert_eq!(source(vd), (0, 2));
@@ -713,6 +780,11 @@ mod tests {
         assert!(
             extended_config(&cfg, &mut displays, Mode::default()).is_err(),
             "don't steal a local source"
+        );
+        cfg.paths.pop();
+        assert!(
+            independent_source_in(&cfg, &mut displays).is_err(),
+            "no virtual source"
         );
     }
 

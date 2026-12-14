@@ -85,6 +85,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     private lateinit var view: RemoteView
     private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
+    private var followVirtual = false
     private val landscape = mutableStateOf(true)
     private var autoRotate = true
     private var manualLandscape: Boolean? = null
@@ -152,6 +153,17 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
                 app.settings.flow.collect { st ->
                     if (autoRotate != st.autoRotate) {
                         autoRotate = st.autoRotate
+                        manualLandscape = null
+                        applyOrientation()
+                    }
+                }
+            }
+            lifecycleScope.launch {
+                s.virtualDisplay.collect { display ->
+                    // 跟随本机时，不能再按对方上一帧的方向把手机转回去。
+                    val follow = display != null && display.size.follow && display.state != "shared"
+                    if (followVirtual != follow) {
+                        followVirtual = follow
                         manualLandscape = null
                         applyOrientation()
                     }
@@ -234,7 +246,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     private fun applyOrientation() {
         val size = session?.extension
         val manual = manualLandscape ?: size?.takeUnless { it.follow || it.width == it.height }?.landscape
-        if (autoRotate && manual == null) {
+        if ((autoRotate || followVirtual) && manual == null) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             return
@@ -264,7 +276,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
             s.orientExtension(!display.size.landscape)
             return
         }
-        if (autoRotate) {
+        if (autoRotate || followVirtual) {
             manualLandscape = !landscape.value
         } else {
             orientation.toggle()

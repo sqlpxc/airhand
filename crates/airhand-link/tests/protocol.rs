@@ -166,6 +166,18 @@ fn commands() -> Vec<(Value, Command)> {
             },
         ),
         (
+            json!({ "cmd": "virtualDisplay", "sid": 3, "settings": { "width": 1600, "height": 2560, "scale": 150, "follow": true } }),
+            Command::VirtualDisplay {
+                sid: 3,
+                settings: airhand_proto::session::VirtualDisplaySettings {
+                    width: 1600,
+                    height: 2560,
+                    scale: 150,
+                    follow: true,
+                },
+            },
+        ),
+        (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {
                 sid: 3,

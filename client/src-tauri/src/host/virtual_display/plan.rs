@@ -36,6 +36,8 @@ pub(super) struct Facts {
     pub virtual_connected: bool,
     /// 虚拟显示器在桌面上
     pub virtual_active: bool,
+    /// 复用本轮 CCD 查询读回的实际宽、高和缩放，不参与拓扑决策。
+    pub virtual_mode: Option<(u32, u32, u16)>,
     /// 虚拟显示器是本机桌面上的独立副屏，不是镜像
     pub extended: bool,
     /// 有本机的显示器在桌面上（接着的，见 `physical_stale`）
@@ -167,6 +169,20 @@ impl Plan {
         } else {
             Step::Disable
         }
+    }
+
+    /// 新尺寸不在驱动的模式表中时，只有确定没有物理屏的普通补屏才能重建。
+    /// 隔离时即使当前没有一条活动的物理路径，也绝不能靠停用设备来刷新模式。
+    pub(super) fn can_resize_fill(&self, wants: Wants, f: &Facts) -> bool {
+        !self.isolated
+            && !wants.privacy
+            && !wants.extend
+            && wants.sessions
+            && f.enabled
+            && f.virtual_active
+            && !f.physical_active
+            && !f.physical_stale
+            && f.physical_connected.is_empty()
     }
 
     /// SetupAPI 即使返回成功，下一轮也可能仍是 Code 22。看到设备真的启用了才取消退避。
@@ -397,6 +413,41 @@ impl Plan {
 mod tests {
     use super::*;
 
+    #[test]
+    fn custom_size_must_never_restart_an_isolated_or_shared_topology() {
+        let wants = Wants {
+            sessions: true,
+            ..Wants::default()
+        };
+        let mut facts = Facts {
+            enabled: true,
+            virtual_active: true,
+            ..Facts::default()
+        };
+        let plan = Plan::default();
+        assert!(plan.can_resize_fill(wants, &facts));
+        assert!(!plan.can_resize_fill(
+            Wants {
+                privacy: true,
+                ..wants
+            },
+            &facts
+        ));
+        assert!(!plan.can_resize_fill(
+            Wants {
+                extend: true,
+                ..wants
+            },
+            &facts
+        ));
+        assert!(!Plan::new(true).can_resize_fill(wants, &facts));
+        facts.physical_connected.push((1, 1));
+        assert!(!plan.can_resize_fill(wants, &facts));
+        facts.physical_connected.clear();
+        facts.physical_stale = true;
+        assert!(!plan.can_resize_fill(wants, &facts));
+    }
+
     const MONITOR: Target = (1, 7);
 
     fn facts(enabled: bool, virtual_active: bool, physical_active: bool) -> Facts {
@@ -404,6 +455,7 @@ mod tests {
             enabled,
             virtual_connected: enabled,
             virtual_active,
+            virtual_mode: None,
             extended: virtual_active && physical_active,
             physical_active,
             physical_stale: false,

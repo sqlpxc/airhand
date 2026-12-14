@@ -1270,6 +1270,33 @@ kbd {
   margin: 4px 6px;
   background: var(--border);
 }
+.virtual-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  width: min(310px, calc(100vw - 32px));
+  padding: 10px;
+  font-size: 13px;
+  white-space: normal;
+}
+.virtual-size {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.virtual-panel .text-input {
+  width: 100%;
+  min-width: 0;
+}
+.virtual-panel input:user-invalid {
+  border-color: var(--bad);
+}
+@media (pointer: coarse) {
+  .virtual-panel :is(input, select, button) {
+    min-height: 48px;
+    font-size: 1rem;
+  }
+}
 .display-menu {
   width: 340px;
 }

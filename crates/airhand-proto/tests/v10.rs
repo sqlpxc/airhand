@@ -166,6 +166,56 @@ fn signal_and_handshake_layout() {
 }
 
 #[test]
+fn virtual_display_is_independent_of_stream_settings() {
+    let settings = VirtualDisplaySettings {
+        width: 1600,
+        height: 2560,
+        scale: 150,
+        follow: true,
+    };
+    golden(
+        ControllerMsg::VirtualDisplay(settings),
+        "82138184190640190a001896f5",
+    );
+    golden(
+        HostMsg::VirtualDisplay(Some(VirtualDisplayStatus {
+            settings,
+            state: VirtualDisplayState::Ready,
+            width: 1600,
+            height: 2560,
+            scale: 150,
+        })),
+        "8217818584190640190a001896f502190640190a001896",
+    );
+    golden(HostMsg::VirtualDisplay(None), "821780");
+    assert!(settings.valid());
+    assert!(VirtualDisplaySettings::default().valid());
+    assert!(
+        !VirtualDisplaySettings {
+            follow: true,
+            ..Default::default()
+        }
+        .valid()
+    );
+    for (width, height, scale) in [
+        (0, 400, 150),
+        (8192, 4321, 150),
+        (800, 400, 110),
+        (u32::MAX, 640, 1),
+    ] {
+        assert!(
+            !VirtualDisplaySettings {
+                width,
+                height,
+                scale,
+                ..settings
+            }
+            .valid()
+        );
+    }
+}
+
+#[test]
 fn session_messages_layout() {
     golden(HostDatagram::Pong { t: 99 }, "8200811863");
     golden(HostDatagram::Probe { t: 7 }, "82018107");

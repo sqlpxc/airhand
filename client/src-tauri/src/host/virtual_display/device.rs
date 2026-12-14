@@ -199,20 +199,25 @@ const COMMON: [(u32, u32); 10] = [
     (3440, 1440),
 ];
 
+/// 同时登记另一方向和主屏的原尺寸。物理屏幕隔离期间不能停用设备来加模式。
+pub(super) fn modes(mode: Mode, primary: Option<Mode>) -> impl Iterator<Item = (u32, u32)> {
+    [(mode.width, mode.height), (mode.height, mode.width)]
+        .into_iter()
+        .chain(primary.map(|p| (p.width, p.height)))
+        .chain(COMMON)
+        .chain(COMMON.map(|(w, h)| (h, w)))
+}
+
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-fn settings_xml(mode: Mode, gpu: &str, rotatable: bool) -> String {
+fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
     if rates[0] != 60 {
         rates.push(60);
     }
     list.push((mode.width, mode.height, rates));
-    // 扩展屏同时登记另一方向，切换时无需停用设备、移走窗口。
-    if rotatable && mode.width != mode.height {
-        list.push((mode.height, mode.width, vec![60]));
-    }
-    for (w, h) in COMMON {
+    for (w, h) in modes(mode, primary) {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             list.push((w, h, vec![60]));
         }
@@ -281,10 +286,10 @@ fn make_settings_dir() -> Result<PathBuf> {
 }
 
 /// 重写设置文件（启用之前，见模块说明）
-pub(super) fn write_settings(mode: Mode, gpu: &str, rotatable: bool) -> Result<()> {
+pub(super) fn write_settings(mode: Mode, gpu: &str, primary: Option<Mode>) -> Result<()> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode, gpu, rotatable))
+    std::fs::write(&path, settings_xml(mode, gpu, primary))
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -443,7 +448,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(Mode::default(), gpu::DEFAULT, false)?;
+    write_settings(Mode::default(), gpu::DEFAULT, None)?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -556,7 +561,7 @@ mod tests {
                 hz: 144,
             },
             "GPU & <test>",
-            false,
+            None,
         );
         assert!(xml.contains("<friendlyname>GPU &amp; &lt;test&gt;</friendlyname>"));
         let first = xml.find("<width>").unwrap();
@@ -566,16 +571,16 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(xml.matches("<width>").count(), COMMON.len());
+        assert_eq!(xml.matches("<width>").count(), COMMON.len() * 2);
         assert!(!xml.contains("g_refresh_rate"));
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default(), gpu::DEFAULT, false);
+        let plain = settings_xml(Mode::default(), gpu::DEFAULT, None);
         assert!(plain.contains("<friendlyname>default</friendlyname>"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
-            COMMON.len()
+            COMMON.len() * 2
         );
         let rotated = settings_xml(
             Mode {
@@ -584,9 +589,14 @@ mod tests {
                 hz: 60,
             },
             gpu::DEFAULT,
-            true,
+            Some(Mode {
+                width: 3200,
+                height: 2000,
+                hz: 120,
+            }),
         );
         assert!(rotated.contains("<width>2400</width>\n            <height>1080</height>"));
+        assert!(rotated.contains("<width>3200</width>\n            <height>2000</height>"));
         let portrait = settings_xml(
             Mode {
                 width: 1080,
@@ -594,7 +604,7 @@ mod tests {
                 hz: 60,
             },
             gpu::DEFAULT,
-            true,
+            None,
         );
         assert_eq!(
             portrait

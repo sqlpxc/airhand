@@ -115,6 +115,17 @@ class RemoteSession(
         val canRotate get() = supported && !shared && state == ExtensionState.ON
     }
     val extensionDisplay = MutableStateFlow(extension?.let { ExtensionDisplay(it) })
+    data class VirtualDisplay(
+        val size: ExtensionResolution,
+        val scale: Int,
+        val state: String,
+        val width: Int,
+        val height: Int,
+        val actualScale: Int,
+    ) {
+        val editable get() = state != "shared" && state != "applying"
+    }
+    val virtualDisplay = MutableStateFlow<VirtualDisplay?>(null)
     val extension get() = extensionDisplay.value?.size
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
@@ -603,6 +614,16 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "virtualDisplay" -> {
+                if (viewOnly) return
+                virtualDisplay.value = e.optJSONObject("status")?.let { v ->
+                    val p = v.optJSONObject("settings") ?: return@let null
+                    VirtualDisplay(
+                        ExtensionResolution(p.optInt("width"), p.optInt("height"), p.optBoolean("follow")),
+                        p.optInt("scale"), v.optString("state"), v.optInt("width"), v.optInt("height"), v.optInt("scale"),
+                    )
+                }
+            }
             "extension" -> {
                 val state = ExtensionState.fromWire(e.optStringOrNull("state"))
                 val wide = e.opt("landscape") as? Boolean
@@ -659,6 +680,7 @@ class RemoteSession(
 
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
+        virtualDisplay.value = null
         privacyState.value = null
         privacyDetail.value = null
     }
@@ -803,6 +825,12 @@ class RemoteSession(
         decoderFailure.value = null
         negotiate(hello.value?.codecs ?: Codec.PRIORITY)
         command { Commands.keyframe(it) }
+    }
+
+    fun configureVirtualDisplay(size: ExtensionResolution, scale: Int) {
+        if (viewOnly || _phase.value != Phase.Live || virtualDisplay.value?.editable != true) return
+        if (size != ExtensionResolution(0, 0) && (!size.valid || extension != null)) return
+        command { Commands.virtualDisplay(it, size, scale) }
     }
 
     fun followExtension(follow: Boolean) {

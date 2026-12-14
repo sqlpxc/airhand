@@ -284,6 +284,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
+        ControllerMsg::VirtualDisplay(settings) => {
+            if !settings.valid() {
+                return None;
+            }
+            Request::VirtualDisplay(settings)
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
@@ -823,6 +829,23 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::OrientExtension { landscape: false }),
             Some(Request::OrientExtension(false))
+        );
+        let settings = airhand_proto::session::VirtualDisplaySettings {
+            scale: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(settings)),
+            Some(Request::VirtualDisplay(settings))
+        );
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(
+                airhand_proto::session::VirtualDisplaySettings {
+                    scale: 99,
+                    ..settings
+                }
+            )),
+            None
         );
         let wild = QualitySettings {
             fps: 0,
