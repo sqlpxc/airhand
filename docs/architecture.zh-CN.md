@@ -110,10 +110,11 @@ Windows Graphics Capture 按窗口采集，纹理交给原有 D3D11 编码管线
 - **终端会话**：控制端在握手时选择 `SessionMode::Terminal`。被控端不提供终端（手机，或者本机用户关掉了“允许远程终端”，`Gate::terminal`）时在握手的决定里拒绝（`Refusal::TerminalUnavailable`），控制端不自动重连。认证和桌面会话完全一样。被控端只发 `Hello`，不采集、不编码；桌面版的平台部分是另一个类型（`host::Either`，`client/src-tauri/src/host/terminal/`），会话期间只要求系统不空闲睡眠
 - **消息**都在控制通道上（`ControllerMsg::Terminal` / `HostMsg::Terminal`）：开终端、输入、改大小、确认、关掉；输出、开好了、退出了、开不了。一个会话可以开好几个终端，用控制端分配的编号区分。直连通着时控制通道两条路都发，按键和回显走先到的那条
 - **流量控制**：输出按字节编号，被控端发出去、没确认的不超过 128 KiB，再多就不从伪终端读了（终端里的程序写不进去就等着，和 SSH 的通道窗口一样）。控制台的 xterm.js 画完一段才确认（`terminalAck`），所以输出不会在中转、控制端服务、浏览器的队列里越积越多，Ctrl+C 马上起作用
-- **断线重连**：会话断了（不是正常断开）被控端把终端留 30 分钟（`airhand_link::host::terminal::GRACE`），这期间一直读，只留最近的 1 MiB。控制端重连之后带着开好时给的凭证和收到了哪里再开，从那里接着发；凭证绑着控制端的公钥，别人拿不走。正常断开、本机用户断开所有控制端、关掉“允许远程终端”时马上结束
+- **终端归被控端管理**：`TermHost` 持有伪终端。`DetachAll` 或连接结束只解除绑定，继续读取输出。最近 1 MiB 的历史独立于确认窗口，已确认的也可以重放。终端会话确认握手后收到 `Available`，只列出同一公钥的已断开终端。新屏幕带凭证从位置 0 接回，已有屏幕从上次收到的位置继续。`Close`、shell 退出或被控端主动结束才回收终端
+- **本机查看**：`HostStatus` 只同步终端编号、控制端名称和连接状态。主窗口按独立位置读取当前选中的终端，用只读 xterm.js 显示。Windows 服务模式下读取请求和回复走同一登录会话的命名管道，不走中转
 - **伪终端**：macOS / Linux 是 `openpty` + 登录 shell（`setsid`、`TIOCSCTTY`）；Windows 是 ConPTY。服务里的被控端是 SYSTEM，ConPTY 的宿主和里面的程序又得是同一个用户：它以控制台会话里登录的用户的身份（`WTSQueryUserToken`、`CreateEnvironmentBlock`）运行助手 `airhand.exe --terminal`，只让它继承两个管道（`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`），终端开在助手里，经它的标准输入输出收发（`client/src-tauri/src/host/terminal/helper.rs`）
 - 控制端服务把输出解成文字交给界面（一个 UTF-8 字符被拆在两条里时前半截留到下一条），同时告诉界面这些文字是几个字节，界面按字节确认。控制台的终端（`client/src/lib/terminal.ts`）和 xterm.js 一起按需加载
-- **手机上的会话**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：每台电脑一条连接，最多 8 个独立标签。标签持有本地屏幕、接回凭证和字节位置，重连时为每个还在运行的标签分配新的 `term`。`airhand-mobile` 的 `openScreen` 先绑定本地屏幕，再发协议原有的 `TerminalOpen`，无需升级被控端
+- **手机上的会话**（Android 的 `controller/TerminalSession.kt`、iOS 的 `Terminal/TerminalSession.swift`）：每台电脑一条连接，最多 8 个独立标签。首次连接按 `Available` 恢复标签。标签持有本地屏幕、接回凭证和字节位置，重连时为每个还在运行的标签分配新的 `term`。`airhand-mobile` 的 `openScreen` 先绑定本地屏幕，再发 `TerminalOpen`
 - **原生终端**（`crates/airhand-mobile/src/terminal`）：会话信箱合并相邻的小块输出，手机的轮询线程用 `alacritty_terminal` 解析，界面按解析完成的原始字节数确认，不传整段输出 JSON。后台标签照常解析和确认，不绘制；当前标签按需通过 JNI / C ABI 取变化行，Android 用 Canvas，iOS 用 Core Text。原生输入框处理组字，Rust 按终端模式编码按键、括号粘贴和滚轮事件。弹出软键盘时只平移画布让光标可见，不改变远端伪终端大小
 
 ### 协议的演进

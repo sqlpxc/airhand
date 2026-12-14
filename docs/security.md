@@ -55,7 +55,7 @@ TLS to the relay ends at the relay, so sessions get a second, end-to-end layer (
 - The [remote terminal](usage.md#remote-terminal) is authenticated just like remote control: only a paired controller (or one that entered the right pairing code this time) can open one, never the control code alone; its input and output are end-to-end encrypted like the screen, so the relay can't see them
 - The terminal runs as the signed-in user (the host in the Windows service too: it starts a helper process as the user signed in on the console session, which inherits only two pipes), so a controller doesn't get SYSTEM rights this way; nothing can be opened while nobody is signed in
 - On a computer where nobody should open a terminal, turn off "Allow remote terminal" in Settings → This device (`remote_terminal` in `config.toml`): terminal sessions are then refused in the handshake, and open terminals, including ones kept for a dropped connection, end right away. The Home page's list of who is controlling the computer marks the controllers with a terminal; "Disconnect all controllers" and changing the control code end all terminals too
-- A terminal kept after a dropped connection (up to 30 minutes) can only be resumed by the same controller (the same public key)
+- Closing a tab or disconnecting leaves programs running. The host user can view and end terminals on Home. Only the authenticated controller with the original public key can discover and resume its detached terminals. **Browsers using the same web console service share a controller identity.** Don't share it with untrusted users; end sensitive terminals rather than just closing the page
 
 ## Pausing AirDrop during remote control (macOS)
 

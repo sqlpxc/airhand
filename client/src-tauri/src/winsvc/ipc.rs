@@ -4,7 +4,7 @@
 //!   被控端还会核对连上来的进程是不是在同一个会话里；
 //! * 只有交互登录的用户（和 SYSTEM、管理员）能连接，而且不能另开同名管道冒充被控端（见 [`PIPE_SDDL`]）；
 //!   托盘还会核对管道的所有者是 SYSTEM（或管理员），普通用户的程序抢先开了同名管道也骗不了托盘；
-//! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；
+//! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；终端输出只回答请求它的托盘；
 //! * 托盘 → 被控端：[`ToAgent`]。
 
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -38,6 +38,7 @@ use windows::core::HSTRING;
 
 use crate::host::HostCmd;
 use crate::host::gate::DesktopGate;
+use crate::host::terminal::{self, TerminalChunk};
 use crate::status::{HostStatus, ServiceStatus, StatusHub};
 
 /// 管道的访问权限：SYSTEM、管理员和创建者（OW，所有者）完全控制；交互登录的用户（IU）可以读写，
@@ -67,6 +68,13 @@ pub struct AgentStatus {
     /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum FromAgent {
+    Status(Box<AgentStatus>),
+    Terminal { output: Option<TerminalChunk> },
 }
 
 /// 托盘 → 被控端
@@ -106,6 +114,13 @@ pub enum ToAgent {
     /// 托盘菜单里的"允许远程终端"（见 `crate::host::terminal`）：写进 config.toml，马上生效
     SetRemoteTerminal {
         on: bool,
+    },
+    ReadTerminal {
+        number: u32,
+        offset: u64,
+    },
+    EndTerminal {
+        number: u32,
     },
     /// 虚拟显示器渲染显卡。被控端核对名称并保存后，通过 HostStatus 通知托盘。
     SetVirtualDisplayGpu {
@@ -263,7 +278,11 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
-                    Ok(msg) => handle(msg, &agent, &hub).await,
+                    Ok(msg) => {
+                        if let Some(reply) = handle(msg, &agent, &hub).await {
+                            send_line(&mut w, &reply).await?;
+                        }
+                    }
                     Err(e) => warn!("invalid message from the tray: {e}"),
                 }
             }
@@ -271,7 +290,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
     }
 }
 
-async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
+async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgent> {
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
         ToAgent::KickAll => {
@@ -325,6 +344,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
                 tokio::task::spawn_blocking(move || crate::host::terminal::save_allowed(&hub, on))
                     .await;
         }
+        ToAgent::ReadTerminal { number, offset } => {
+            return Some(FromAgent::Terminal {
+                output: terminal::read(number, offset),
+            });
+        }
+        ToAgent::EndTerminal { number } => terminal::host().terminate(number),
         ToAgent::SetVirtualDisplayGpu { gpu } => {
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -391,6 +416,7 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             }
         }
     }
+    None
 }
 
 // ───────────────────────────── 托盘一侧 ─────────────────────────────
@@ -398,20 +424,42 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
 /// 托盘到服务里被控端的连接：断了自动重连，状态写进 [`AppStatus`](crate::status::AppStatus)
 pub struct AgentLink {
     tx: mpsc::UnboundedSender<ToAgent>,
+    reads: mpsc::Sender<TerminalRead>,
     task: JoinHandle<()>,
+}
+
+struct TerminalRead {
+    number: u32,
+    offset: u64,
+    reply: oneshot::Sender<Option<TerminalChunk>>,
 }
 
 impl AgentLink {
     /// `on_stopped`：服务运行过、后来停止了（托盘"退出"、卸载、升级）时调用，托盘随之退出
     pub fn start(hub: StatusHub, on_stopped: impl FnOnce() + Send + 'static) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, rx, on_stopped));
-        Self { tx, task }
+        let (reads, requests) = mpsc::channel(2);
+        let task = tauri::async_runtime::spawn(run(hub, rx, requests, on_stopped));
+        Self { tx, reads, task }
     }
 
     /// 发给被控端（没连上时丢弃）
     pub fn send(&self, msg: ToAgent) {
         let _ = self.tx.send(msg);
+    }
+
+    pub fn read_terminal(
+        &self,
+        number: u32,
+        offset: u64,
+    ) -> oneshot::Receiver<Option<TerminalChunk>> {
+        let (reply, rx) = oneshot::channel();
+        let _ = self.reads.try_send(TerminalRead {
+            number,
+            offset,
+            reply,
+        });
+        rx
     }
 }
 
@@ -424,6 +472,7 @@ impl Drop for AgentLink {
 async fn run(
     hub: StatusHub,
     mut rx: mpsc::UnboundedReceiver<ToAgent>,
+    mut reads: mpsc::Receiver<TerminalRead>,
     on_stopped: impl FnOnce() + Send + 'static,
 ) {
     let name = pipe_name(my_session());
@@ -436,7 +485,9 @@ async fn run(
         match open(&name) {
             Ok(pipe) => {
                 let first = [lang.take(), theme.take(), update.take()];
-                if let Err(e) = talk(pipe, &hub, &mut rx, &mut seen_running, first).await {
+                if let Err(e) =
+                    talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
+                {
                     debug!("lost the connection to the host: {e:#}");
                 }
                 hub.send_modify(|s| {
@@ -544,6 +595,7 @@ async fn talk(
     pipe: NamedPipeClient,
     hub: &StatusHub,
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
+    reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
     first: [Option<ToAgent>; 3],
 ) -> Result<()> {
@@ -552,11 +604,21 @@ async fn talk(
     for msg in first.into_iter().flatten() {
         send_line(&mut w, &msg).await?;
     }
+    // 同时只发一个读取请求，断管时丢掉等待中的回复，不把输出混进全局状态。
+    let mut pending: Option<oneshot::Sender<Option<TerminalChunk>>> = None;
     loop {
         tokio::select! {
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
-                let st: AgentStatus = serde_json::from_str(&line)?;
+                let st = match serde_json::from_str::<FromAgent>(&line)? {
+                    FromAgent::Status(st) => *st,
+                    FromAgent::Terminal { output } => {
+                        if let Some(reply) = pending.take() {
+                            let _ = reply.send(output);
+                        }
+                        continue;
+                    }
+                };
                 *seen_running = true;
                 // 控制台跟着被控端用同一个服务器（控制台里改了服务器设置时，被控端换好了才到这里）
                 if let Some(server) = &st.server {
@@ -575,6 +637,12 @@ async fn talk(
             msg = rx.recv() => {
                 let Some(msg) = msg else { return Ok(()) };
                 send_line(&mut w, &msg).await?;
+            }
+            Some(read) = reads.recv(), if pending.is_none() => {
+                if !read.reply.is_closed() {
+                    send_line(&mut w, &ToAgent::ReadTerminal { number: read.number, offset: read.offset }).await?;
+                    pending = Some(read.reply);
+                }
             }
         }
     }
@@ -730,5 +798,40 @@ mod tests {
         assert_eq!(changed.fingerprint, "ab".repeat(32));
         assert_eq!(current(), changed);
         crate::config::apply_server(&before);
+        assert_eq!(next().await.server.as_ref(), Some(&before));
+
+        // 另一个托盘只拿到状态；读取终端的回复只给请求者，不会当作新状态。
+        let pipe = open_pipe(&name, false).unwrap();
+        let tray = status::new_hub();
+        let (_tx, mut rx) = mpsc::unbounded_channel();
+        let (reads, mut requests) = mpsc::channel(1);
+        let mut seen = false;
+        let link = talk(
+            pipe,
+            &tray,
+            &mut rx,
+            &mut requests,
+            &mut seen,
+            [None, None, None],
+        );
+        let check = async {
+            let (reply, answer) = oneshot::channel();
+            reads
+                .send(TerminalRead {
+                    number: 0,
+                    offset: 0,
+                    reply,
+                })
+                .await
+                .unwrap();
+            assert!(answer.await.unwrap().is_none());
+            assert_eq!(tray.borrow().host.code, Some(123_456));
+            hub.send_modify(|s| s.host.code = Some(654_321));
+            assert_eq!(next().await.host.code, Some(654_321));
+        };
+        tokio::select! {
+            result = link => panic!("tray exited early: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), check) => result.unwrap(),
+        }
     }
 }

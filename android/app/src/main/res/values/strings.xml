@@ -334,7 +334,6 @@
     <string name="terminal_restart">Open the terminal again</string>
     <string name="terminal_gap">… some output while disconnected was too much to keep …</string>
     <string name="terminal_new_shell">(The previous terminal is gone, this is a new one)</string>
-    <string name="terminal_expired">The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…</string>
     <string name="terminal_new_tab">New terminal</string>
     <string name="terminal_rename">Rename tab</string>
     <string name="terminal_font_smaller">Smaller text</string>
@@ -347,11 +346,11 @@
     <string name="terminal_paste">Paste</string>
     <string name="terminal_bottom">Jump to the latest output</string>
     <string name="terminal_minimize">Back (the terminal stays open)</string>
-    <string name="terminal_close">Close terminal</string>
-    <string name="terminal_close_title">Close the terminal?</string>
+    <string name="terminal_close">End terminal</string>
+    <string name="terminal_close_title">End the terminal?</string>
     <string name="terminal_close_text">Programs running in the terminal on “%1$s” will end.</string>
-    <string name="terminal_close_all">Close all terminals</string>
-    <string name="terminal_close_all_text">Close all terminal tabs on “%1$s” (%2$d)? Their running programs will end.</string>
+    <string name="terminal_disconnect">Disconnect and keep all terminals</string>
+    <string name="terminal_close_all_text">Terminal tabs on “%1$s” (%2$d) will keep running and resume next time you connect.</string>
     <string name="terminal_auto_keyboard">Open keyboard on entry</string>
     <string name="terminal_auto_keyboard_desc">Start typing as soon as the terminal is ready.</string>
     <string name="terminal_haptics">Haptic feedback</string>

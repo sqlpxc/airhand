@@ -169,7 +169,7 @@ class AirhandApp : Application() {
         if (s in _terminals.value) _terminal.value = s
     }
 
-    /** 结束这台电脑的所有标签，不影响别的电脑。 */
+    /** 断开这台电脑，保留被控端的终端，不影响别的电脑。 */
     fun endTerminal(s: TerminalSession) {
         s.close()
         _terminals.value -= s

@@ -7,7 +7,7 @@ import UIKit
 /// 键盘上面，画布把光标所在的行挪到它上面。
 ///
 /// 会话本身在 TerminalSession 里（属于整个应用），这个界面只是显示它：左上角的返回回到首页、终端保持打开
-/// （首页上点一下回来），菜单里“关闭终端”才结束它（里面的程序随之结束）。和 Android 的 TerminalActivity 一样
+/// （首页上点一下回来），菜单里“结束终端”才结束它（里面的程序随之结束）。和 Android 的 TerminalActivity 一样
 final class TerminalController: UIViewController {
     let app: AppModel
     let session: TerminalSession
@@ -70,6 +70,10 @@ final class TerminalController: UIViewController {
             bottom: { [weak self] in self?.session.scrollToBottom() },
             rename: { [weak self] tab in self?.rename(tab) },
             help: { [weak self] in self?.showHelp() },
+            disconnect: { [weak self] in
+                guard let self else { return }
+                self.app.closeTerminal(self.session)
+            },
             close: { [weak self] in self?.confirmClose() }
         )))
         topHost.view.backgroundColor = .clear

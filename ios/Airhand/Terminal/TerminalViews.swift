@@ -12,6 +12,7 @@ struct TerminalTopBar: View {
         var bottom: () -> Void
         var rename: (TerminalSession.Tab) -> Void
         var help: () -> Void
+        var disconnect: () -> Void
         var close: () -> Void
     }
 
@@ -123,7 +124,9 @@ struct TerminalTopBar: View {
                     .disabled(session.fontSize <= TerminalSession.fontRange.lowerBound)
                 }
                 Button(action: actions.help) { Label(L.t("menu_help"), systemImage: "questionmark.circle") }
+                Button(action: actions.disconnect) { Label(L.t("terminal_disconnect"), systemImage: "rectangle.portrait.and.arrow.right") }
                 Button(role: .destructive, action: actions.close) { Label(L.t("terminal_close"), systemImage: "power") }
+                    .disabled(session.phase != .live || session.termState != .open)
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 20)).foregroundStyle(.white)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -293,7 +296,7 @@ struct TerminalOverlay: View {
                     .multilineTextAlignment(.center)
             }
             Button(L.t("terminal_restart")) { session.restart(session.active) }.buttonStyle(PrimaryButtonStyle(enabled: true))
-            Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+            Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
         }
         .padding(24)
         .frame(maxWidth: 380)
@@ -306,18 +309,18 @@ struct TerminalOverlay: View {
             switch session.phase {
             case .connecting:
                 spinner(L.t("session_connecting", session.hostName))
-                Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
             case .reconnecting(let p):
                 spinner(L.t("session_reconnecting"))
                 Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
             case .waitingHost:
                 Image(systemName: "icloud.slash").font(.system(size: 44)).foregroundStyle(Theme.sub)
                 Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Text(L.t("session_waiting_host_detail")).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button(L.t("retry")) { session.retryNow() }.buttonStyle(SecondaryButtonStyle())
-                    Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                    Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
                 }
             case .ended(let p), .failed(let p):
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)

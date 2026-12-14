@@ -1,5 +1,5 @@
 // 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type HostState } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
 import { useT, type MsgKey } from "../lib/i18n";
@@ -7,8 +7,10 @@ import { problemText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
-import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconWarn } from "./Icons";
+import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
+
+const LocalTerminals = lazy(() => import("./LocalTerminals"));
 
 export function HomeView() {
   const host = useStore((s) => s.host);
@@ -41,6 +43,11 @@ function ThisDevice({ host }: { host: HostState | null }) {
   const name = useStore((s) => s.app?.hostname);
   const status = hostStatus(host);
   const running = host?.runtime === "running";
+  const [viewing, setViewing] = useState(false);
+  const count = host?.terminals.length ?? 0;
+  useEffect(() => {
+    if (!count) setViewing(false);
+  }, [count]);
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
@@ -49,6 +56,18 @@ function ThisDevice({ host }: { host: HostState | null }) {
       </header>
       {name && <p className="host-name ellipsis" title={name}>{name}</p>}
       {running && host.controllers.length > 0 && <Controllers host={host} />}
+      {running && count > 0 && (
+        <>
+          <button className="ghost-btn small" onClick={() => setViewing(true)}>
+            <IconTerminal size={17} />{t("terminal.viewLocal", { n: count })}
+          </button>
+          {viewing && (
+            <Suspense fallback={<span className="spinner tiny" />}>
+              <LocalTerminals terminals={host.terminals} onClose={() => setViewing(false)} />
+            </Suspense>
+          )}
+        </>
+      )}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
       {running && host.controllers.length === 0 && (

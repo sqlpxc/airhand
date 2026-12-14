@@ -158,7 +158,7 @@ export default {
   "privacySettings.saveFailed": "未能保存防窥设置，请重试",
   "privacySettings.invalid": "无法读取图片，请选择不超过 32 MB 的 PNG、JPEG 或 WebP 图片",
   "remoteTerminal.title": "允许远程终端",
-  "remoteTerminal.hint": "配对过的设备可以不看画面，以登录的用户的身份在这台电脑上开命令行终端",
+  "remoteTerminal.hint": "配对过的设备可以用登录用户的身份开终端。断开后程序继续运行，可在主页查看。关闭此选项会结束所有终端。",
   "displayGpu.title": "虚拟显示器渲染显卡",
   "displayGpu.hint": "下次启用虚拟显示器时生效，不影响本机显示器",
   "displayGpu.auto": "自动选择（优先 AV1 硬件编码，其次 HEVC）",
@@ -245,6 +245,9 @@ export default {
   "confirm.forgetPaired.title": "忘掉已配对的设备？",
   "confirm.forgetPaired.body": "{n} 台设备下次连接本机时要重新输入配对码。",
   "confirm.forgetPaired.ok": "全部忘掉",
+  "confirm.endTerminal.title": "结束终端？",
+  "confirm.endTerminal.body": "终端 #{n} 里正在运行的程序也会结束。要保留任务，请取消并只关闭页面。",
+  "confirm.endTerminal.ok": "结束终端",
   "confirm.quit.title": "退出 Airhand？",
   "confirm.quit.body": "退出后这台电脑不能再被远程控制，正在进行的远程连接也会断开。",
   "confirm.quit.ok": "退出",
@@ -297,7 +300,7 @@ export default {
   "connect.pairingHint": "在对方电脑的 Airhand 主页或手机的“共享本机”页查看 6 位配对码。",
   "connect.customQuality": "自定义画质",
   "connect.terminal": "远程终端",
-  "connect.terminalTip": "仅命令行，不传输桌面画面。需要对方允许远程终端。",
+  "connect.terminalTip": "仅命令行，不传输桌面画面。关标签后程序继续运行，再次打开可接回。",
 
   // 我的设备（主页下面）
   "devices.title": "我的设备",
@@ -474,6 +477,13 @@ export default {
 
   // 远程终端（不传画面，见 lib/terminal.ts）
   "terminal.label": "终端",
+  "terminal.local": "本机终端（只读）",
+  "terminal.viewLocal": "查看本机终端（{n}）",
+  "terminal.attached": "已连接",
+  "terminal.readFailed": "暂时无法读取终端输出，正在重试…",
+  "terminal.choose": "选择要接回的终端",
+  "terminal.new": "新建终端",
+  "terminal.disconnect": "断开连接，保留终端和正在运行的程序",
   "terminal.opening": "正在打开终端…",
   "terminal.exited": (p) =>
     p.code === undefined ? "终端里的程序已退出" : `终端里的程序已退出（退出码 ${p.code}）`,
@@ -481,7 +491,6 @@ export default {
   "terminal.restart": "重新打开终端",
   "terminal.gap": "……断开期间的输出太多，有一段没有留住……",
   "terminal.newShell": "（原来的终端已经不在了，这是一个新的终端）",
-  "terminal.expired": "原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……",
   "terminal.fontSmaller": "缩小字号",
   "terminal.fontLarger": "放大字号",
   "terminal.help": "选中文字后按 Ctrl+C 复制（没选中时 Ctrl+C 照常中断程序），Ctrl+V 或右键粘贴。断线后自动重连，终端里的程序照常运行，重连后接着显示",

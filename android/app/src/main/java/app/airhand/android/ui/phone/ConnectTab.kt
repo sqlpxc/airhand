@@ -337,7 +337,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         is RemoteSession.Phase.Reconnecting, is RemoteSession.Phase.WaitingHost -> stringResource(R.string.session_reconnecting)
                         else -> stringResource(R.string.terminal_active, count)
                     },
-                    action = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
+                    action = stringResource(R.string.disconnect),
                     onOpen = { showTerminal(t) },
                     onDisconnect = { closingTerminal = t },
                 )
@@ -563,10 +563,10 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     closingTerminal?.let { cur ->
         val count = cur.tabs.collectAsState().value.size
         ConfirmDialog(
-            title = stringResource(if (count == 1) R.string.terminal_close_title else R.string.terminal_close_all),
+            title = stringResource(R.string.disconnect_title),
             text = stringResource(R.string.terminal_close_all_text, cur.hostName.collectAsState().value.ifBlank { Code.format(cur.code) }, count),
-            confirm = stringResource(if (count == 1) R.string.terminal_close else R.string.terminal_close_all),
-            destructive = true,
+            confirm = stringResource(R.string.disconnect),
+            destructive = false,
             onDismiss = { closingTerminal = null },
             onConfirm = {
                 closingTerminal = null

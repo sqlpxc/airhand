@@ -117,7 +117,7 @@ use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
 pub use link::{Established, establish};
 pub use receiver::{FromHost, HostReceiver};
-pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
+pub use session::{AvailableTerminal, NoticeView, SessionEvent, SessionUi, UiClosed};
 
 /// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
@@ -420,6 +420,7 @@ struct Live {
 
 struct SessionHandle {
     tx: queue::Sender,
+    terminal: bool,
     /// 大块通道（剪贴板）：编码好的消息
     bulk: mpsc::Sender<Bytes>,
     task: AbortHandle,
@@ -552,7 +553,7 @@ impl ControllerService {
         let (live, grant, link) = self
             .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
-        self.start_session(code, live, grant, link, ui, frontend)
+        self.start_session(code, live, grant, link, ui, frontend, opts.terminal)
     }
 
     /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -654,6 +655,7 @@ impl ControllerService {
         Ok((live, grant, link))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_session(
         &self,
         code: u32,
@@ -662,6 +664,7 @@ impl ControllerService {
         link: Established,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
+        terminal: bool,
     ) -> Result<SessionInfo, Problem> {
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
@@ -746,6 +749,7 @@ impl ControllerService {
             sid,
             SessionHandle {
                 tx,
+                terminal,
                 bulk: bulk_tx,
                 task: handle.abort_handle(),
                 clipboard,
@@ -1009,8 +1013,13 @@ impl ControllerService {
     /// 断开会话（[`Command::Disconnect`]）
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
-            let _ = s.tx.send(queue::input(vec![InputEvent::ReleaseAll]));
-            // 给写任务一点时间把"释放按键"发出去
+            // 关掉终端标签后马上再开，不必等旧连接超时才能看到它。意外断线由被控端的 Drop 兜底。
+            let _ = s.tx.send(if s.terminal {
+                terminal(TermRequest::DetachAll)
+            } else {
+                queue::input(vec![InputEvent::ReleaseAll])
+            });
+            // 给写任务一点时间把最后的请求发出去
             let task = s.task;
             self.inner.rt.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(150)).await;

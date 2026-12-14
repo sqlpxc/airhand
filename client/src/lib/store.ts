@@ -59,6 +59,7 @@ export type Confirm =
   | { kind: "close"; sessions: number }
   | { kind: "newCode" }
   | { kind: "forgetPaired"; n: number }
+  | { kind: "endTerminal"; n: number; session?: TerminalSession }
   | { kind: "quit" };
 
 interface State {
@@ -395,7 +396,8 @@ export function useStore<T>(select: (s: State) => T): T {
 /** 会话显示的名字：在我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码 */
 export function useSessionTitle(s: Session): string {
   const alias = useStore((st) => st.devices.find((d) => d.code === s.code)?.alias ?? null);
-  return alias || s.hostName || fmtCode(s.code);
+  const name = alias || s.hostName || fmtCode(s.code);
+  return s.kind === "terminal" && s.number !== null ? `#${s.number} · ${name}` : name;
 }
 
 /** 订阅单个会话的变化 */

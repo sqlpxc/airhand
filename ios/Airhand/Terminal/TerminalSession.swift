@@ -42,6 +42,7 @@ final class TerminalSession {
         @ObservationIgnored var term = 0
         @ObservationIgnored var token: String?
         @ObservationIgnored var received: Int64 = 0
+        @ObservationIgnored var replay: Int64 = 0
         @ObservationIgnored var acked: Int64 = 0
         @ObservationIgnored var ack: DispatchWorkItem?
         @ObservationIgnored var timeout: DispatchWorkItem?
@@ -137,7 +138,7 @@ final class TerminalSession {
     }
 
     func addTab() {
-        guard !closed, phase == .live, tabs.count < Self.maxTabs else { return }
+        guard !closed, nextTerm > 0, phase == .live, tabs.count < Self.maxTabs else { return }
         nextNumber += 1
         let tab = Tab(nextNumber, cols: active.cols, rows: active.rows)
         tabs.append(tab)
@@ -147,10 +148,10 @@ final class TerminalSession {
 
     func closeTab(_ tab: Tab) {
         guard !closed, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        if tab.state == .open { command { Commands.terminalClose($0, tab.term) } }
         if tabs.count == 1 { app?.closeTerminal(self); return }
         tabs.remove(at: index)
         if active === tab { select(tabs[min(index, tabs.count - 1)]) }
-        command { Commands.terminalClose($0, tab.term) }
         tab.dispose()
     }
 
@@ -302,7 +303,15 @@ final class TerminalSession {
             if !os.isEmpty { self.hostOs = os }
             // 和桌面一样：只记下这台电脑和重连凭证
             self.app?.devices.connected(code: self.code, name: name, os: os, resume: r, hostKey: key)
-            self.tabs.forEach { self.open($0) }
+            if self.nextTerm == 0 {
+                // 新页面先等被控端的列表；旧版不会发列表。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self, self.handle == h, self.sid == Int64(s) else { return }
+                    self.restore([])
+                }
+            } else {
+                self.tabs.forEach { self.open($0) }
+            }
         }
         setPhase(.live)
         Log.info("terminal session connected to \(code) (\(name), \(os))")
@@ -340,6 +349,10 @@ final class TerminalSession {
         case "stats":
             let rtt = e.dbl("rttMs")
             ui { self.rttMs = rtt }
+        case "terminalAvailable":
+            let tokens = (e["terminals"] as? [JSON] ?? []).prefix(Self.maxTabs).compactMap { $0.str("token") }
+            let connectedSid = sid
+            ui { if self.sid == connectedSid { self.restore(tokens) } }
         case "terminalOpened", "terminalUpdate", "terminalExited", "terminalFailed":
             guard let term = e.int("term") else { return }
             ui {
@@ -350,6 +363,17 @@ final class TerminalSession {
     }
 
     // ───────────────────────────── 终端（主线程）─────────────────────────────
+
+    /// 新页面恢复这个控制端留在被控端的标签；网络重连时沿用现有屏幕和字节位置。
+    private func restore(_ tokens: [String]) {
+        guard !closed, nextTerm == 0, sid >= 0 else { return }
+        for _ in tokens.dropFirst() {
+            nextNumber += 1
+            tabs.append(Tab(nextNumber, cols: active.cols, rows: active.rows))
+        }
+        for (tab, token) in zip(tabs, tokens) { tab.token = token }
+        tabs.forEach { open($0) }
+    }
 
     /// 标签 id 不变；线上的 term 每次重新分配，过期的消息不再匹配。
     private func open(_ tab: Tab) {
@@ -363,7 +387,6 @@ final class TerminalSession {
         command { Commands.terminalOpen($0, id, cols: tab.cols, rows: tab.rows, resume: back, screen: tab.screen) }
         let w = DispatchWorkItem { [weak self, weak tab] in
             guard let self, let tab, tab.term == id, tab.state == .opening, self.sid >= 0 else { return }
-            self.command { Commands.terminalClose($0, id) }
             tab.error = TermError(error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)")
             tab.state = .failed
         }
@@ -380,6 +403,8 @@ final class TerminalSession {
             if e.bool("resumed"), offset > tab.received { app?.show("\(tab.label) · " + L.t("terminal_gap")) }
             if !e.bool("resumed"), tab.token != nil { app?.show("\(tab.label) · " + L.t("terminal_new_shell")) }
             tab.token = e.str("token")
+            if tab.label == "#\(tab.id)", let number = e.int("number") { tab.label = "#\(number)" }
+            tab.replay = (e["replay"] as? NSNumber)?.int64Value ?? 0
             tab.received = offset
             tab.acked = offset
             tab.state = .open
@@ -398,7 +423,7 @@ final class TerminalSession {
                 tab.ack = w
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: w)
             }
-            if let reply = e.str("reply"), !reply.isEmpty { send(reply, tab) }
+            if tab.received > tab.replay, let reply = e.str("reply"), !reply.isEmpty { send(reply, tab) }
             if tab === active {
                 refresh?()
                 if e.bool("bell") { onGesture?(.bell) }
@@ -413,13 +438,9 @@ final class TerminalSession {
         case "terminalFailed":
             tab.cancelTimers()
             let error = e.str("error") ?? "unavailable"
-            if error == "expired", tab.token != nil {
-                app?.show("\(tab.label) · " + L.t("terminal_expired"))
-                restart(tab)
-            } else {
-                tab.error = TermError(error: error, detail: e.str("detail"))
-                tab.state = .failed
-            }
+            if error == "expired" { tab.token = nil }
+            tab.error = TermError(error: error, detail: e.str("detail"))
+            tab.state = .failed
         default: break
         }
     }
@@ -531,19 +552,16 @@ final class TerminalSession {
     /// 立即重试（等对方上线时用户点了"重试"）
     func retryNow() { signal() }
 
-    /// 结束：关掉终端（里面的程序随之结束），再断开。主线程上调用
+    /// 断开并释放本地屏幕，终端继续在被控端运行。只有 closeTab 才结束程序。
     func close() {
         if closed { return }
-        let (h, s, ids) = (handle, sid, tabs.map(\.term))
+        let (h, s) = (handle, sid)
         closed = true
         signal()
         handlerIds.forEach { client.removeHandler($0) }
         tabs.forEach { $0.dispose() }
         if h != 0, s >= 0 {
             DispatchQueue.global().async {
-                for id in ids where id != 0 {
-                    _ = Native.ctlCall(h, Json.string(Commands.terminalClose(UInt32(s), id)))
-                }
                 _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s))))
             }
         }

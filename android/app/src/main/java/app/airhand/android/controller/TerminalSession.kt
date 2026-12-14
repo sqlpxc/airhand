@@ -104,7 +104,7 @@ class TerminalSession(
     }
 
     fun addTab() {
-        if (closed || phase.value != RemoteSession.Phase.Live || tabs.value.size >= MAX_TABS) return
+        if (closed || nextTerm == 0 || phase.value != RemoteSession.Phase.Live || tabs.value.size >= MAX_TABS) return
         val tab = Tab(++nextNumber, active.value.size)
         _tabs.value += tab
         select(tab)
@@ -114,6 +114,7 @@ class TerminalSession(
     fun closeTab(tab: Tab) {
         val index = tabs.value.indexOf(tab)
         if (index < 0 || closed) return
+        if (tab.termState.value == TermState.OPEN) command { Commands.terminalClose(it, tab.termId) }
         if (tabs.value.size == 1) return app.endTerminal(this)
         val remaining = tabs.value - tab
         if (active.value === tab) select(remaining[minOf(index, remaining.lastIndex)])
@@ -264,7 +265,14 @@ class TerminalSession(
         connectedOnce = true
         ui {
             if (handle != h || sid != connectedSid) return@ui
-            tabs.value.forEach { it.open() }
+            if (nextTerm == 0) {
+                // 新页面先等被控端的列表；旧版不会发列表。
+                main.postDelayed({
+                    if (!closed && handle == h && sid == connectedSid) restore(emptyList())
+                }, 3_000)
+            } else {
+                tabs.value.forEach { it.open() }
+            }
             _phase.value = RemoteSession.Phase.Live
         }
         Log.i(TAG, "terminal session connected to $code ($name, $os)")
@@ -305,6 +313,12 @@ class TerminalSession(
                 }
             }
             "stats" -> rttMs.value = if (e.isNull("rttMs")) null else e.optDouble("rttMs").toFloat()
+            "terminalAvailable" -> {
+                val list = e.optJSONArray("terminals") ?: return
+                val tokens = (0 until minOf(list.length(), MAX_TABS)).map { list.getJSONObject(it).getString("token") }
+                val connectedSid = sid
+                ui { if (sid == connectedSid) restore(tokens) }
+            }
             "terminalOpened", "terminalUpdate", "terminalExited", "terminalFailed" -> {
                 val term = e.optInt("term")
                 ui { tabs.value.firstOrNull { it.termId == term }?.event(e) }
@@ -313,6 +327,15 @@ class TerminalSession(
     }
 
     // ───────────────────────────── 终端（主线程）─────────────────────────────
+
+    /** 仅在没有本地屏幕的首次连接恢复全部标签；网络重连按每个标签自己的位置补发。 */
+    private fun restore(tokens: List<String>) {
+        if (nextTerm != 0 || sid < 0) return
+        val first = active.value
+        val restored = listOf(first) + tokens.drop(1).map { Tab(++nextNumber, first.size) }
+        _tabs.value = restored
+        restored.forEachIndexed { index, tab -> tab.open(tokens.getOrNull(index)) }
+    }
 
     private fun initialSize(): Pair<Int, Int> {
         val dm = app.resources.displayMetrics
@@ -350,11 +373,11 @@ class TerminalSession(
             private set
         private var token: String? = null
         private var received = 0L
+        private var replay = 0L
         private var acked = 0L
         private var ackPending = false
         private val timeout = Runnable {
             if (sid >= 0 && termState.value == TermState.OPENING) {
-                command { Commands.terminalClose(it, termId) }
                 termError.value = TermError("unavailable", "no answer (the remote Airhand may be too old for terminals)")
                 termState.value = TermState.FAILED
             }
@@ -367,9 +390,10 @@ class TerminalSession(
             }
         }
 
-        internal fun open() {
+        internal fun open(savedToken: String? = null) {
             if (sid < 0 || screen == 0L || termState.value in listOf(TermState.EXITED, TermState.FAILED)) return
             cancelTimers()
+            if (savedToken != null) token = savedToken
             termId = ++nextTerm
             termState.value = TermState.OPENING
             command { Commands.terminalOpen(it, termId, size.first, size.second, token?.let { t -> t to received }, screen) }
@@ -385,6 +409,8 @@ class TerminalSession(
                     if (e.optBoolean("resumed") && offset > received) notice(R.string.terminal_gap)
                     else if (!e.optBoolean("resumed") && token != null) notice(R.string.terminal_new_shell)
                     token = e.optString("token")
+                    if (label.value == "#$number" && !e.isNull("number")) label.value = "#${e.getInt("number")}"
+                    replay = e.optLong("replay")
                     received = offset
                     acked = offset
                     termState.value = TermState.OPEN
@@ -401,7 +427,7 @@ class TerminalSession(
                         ackPending = true
                         main.postDelayed(ack, 30)
                     }
-                    send(e.optString("reply"))
+                    if (received > replay) send(e.optString("reply"))
                     if (active.value !== this) unread.value = true
                     else {
                         refresh?.invoke()
@@ -417,13 +443,9 @@ class TerminalSession(
                 "terminalFailed" -> {
                     cancelTimers()
                     val error = e.optString("error").ifBlank { "unavailable" }
-                    if (error == "expired" && token != null) {
-                        notice(R.string.terminal_expired)
-                        restart()
-                    } else {
-                        termError.value = TermError(error, e.optStringOrNull("detail"))
-                        termState.value = TermState.FAILED
-                    }
+                    if (error == "expired") token = null
+                    termError.value = TermError(error, e.optStringOrNull("detail"))
+                    termState.value = TermState.FAILED
                 }
             }
         }
@@ -451,7 +473,6 @@ class TerminalSession(
 
         internal fun dispose() {
             cancelTimers()
-            if (termId != 0) command { Commands.terminalClose(it, termId) }
             refresh = null
             Native.screenRelease(screen)
             screen = 0
@@ -543,7 +564,7 @@ class TerminalSession(
     /** 立即重试（等对方上线时用户点了"重试"） */
     fun retryNow() = signal()
 
-    /** 结束：关掉终端（里面的程序随之结束），再断开 */
+    /** 断开这台电脑，释放本地屏幕；被控端继续运行。只有 closeTab 才结束程序。 */
     fun close() {
         if (closed) return
         val (h, s) = handle to sid

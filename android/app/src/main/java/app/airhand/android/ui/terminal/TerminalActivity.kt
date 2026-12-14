@@ -135,7 +135,7 @@ import app.airhand.android.ui.theme.Mono
  * 下面是快捷键栏或本机编辑器。弹出输入法时只移动视口，不反复改变对方的终端大小。
  *
  * 会话本身在 [TerminalSession] 里（属于整个应用），这个界面只是显示它：返回键回到首页、终端保持打开
- * （首页上点一下回来），菜单里"关闭终端"才结束它（里面的程序随之结束）。
+ * （首页上点一下回来），菜单里"结束终端"才结束它（里面的程序随之结束）。
  */
 class TerminalActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
@@ -395,6 +395,7 @@ private fun TerminalScreen(
             menu = menu,
             onMenu = { menu = it },
             onBack = onLeave,
+            onDisconnect = { app.endTerminal(session) },
             onCopy = {
                 menu = false
                 openCopy()
@@ -613,6 +614,7 @@ private fun TopBar(
     menu: Boolean,
     onMenu: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onDisconnect: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onHelp: () -> Unit,
@@ -699,7 +701,12 @@ private fun TopBar(
                 )
                 HorizontalDivider()
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.terminal_disconnect)) },
+                    onClick = onDisconnect,
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.terminal_close), color = MaterialTheme.colorScheme.error) },
+                    enabled = live && ready,
                     leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
                     onClick = onClose,
                 )
@@ -756,7 +763,7 @@ private fun TermDone(s: TerminalSession.Tab, state: TerminalSession.TermState, o
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.terminal_restart))
                 }
-                TextButton(onClick = onClose) { Text(stringResource(R.string.terminal_close)) }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
             }
         }
     }
@@ -812,7 +819,7 @@ private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who
                         OutlinedButton(onClick = { s.retryNow() }) { Text(stringResource(R.string.retry)) }
                         Spacer(Modifier.height(8.dp))
                     }
-                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.terminal_close), color = Color.White) }
+                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.close), color = Color.White) }
                 }
             }
         }

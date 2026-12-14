@@ -152,7 +152,7 @@ const en: Record<MsgKey, Msg> = {
   "privacySettings.saveFailed": "Couldn't save the privacy settings. Try again",
   "privacySettings.invalid": "Couldn't read the image. Choose a PNG, JPEG or WebP file up to 32 MB",
   "remoteTerminal.title": "Allow remote terminal",
-  "remoteTerminal.hint": "Paired devices can open a command-line terminal on this computer as the signed-in user, without the screen",
+  "remoteTerminal.hint": "Paired devices can open terminals as the signed-in user. Programs keep running after disconnecting. View them on Home. Turning this off ends all terminals.",
   "displayGpu.title": "Virtual display GPU",
   "displayGpu.hint": "Applies the next time the virtual display is enabled. Physical monitors are unaffected.",
   "displayGpu.auto": "Automatic (prefer AV1 hardware encoding, then HEVC)",
@@ -239,6 +239,9 @@ const en: Record<MsgKey, Msg> = {
   "confirm.forgetPaired.body": (p) =>
     `${p.n} ${plural(p.n, "device needs", "devices need")} the pairing code again next time ${plural(p.n, "it connects", "they connect")} to this computer.`,
   "confirm.forgetPaired.ok": "Forget all",
+  "confirm.endTerminal.title": "End terminal?",
+  "confirm.endTerminal.body": "Programs running in terminal #{n} will end. To keep them running, cancel and just close the view.",
+  "confirm.endTerminal.ok": "End terminal",
   "confirm.quit.title": "Quit Airhand?",
   "confirm.quit.body": "After quitting, this computer can't be controlled remotely, and remote connections in progress end.",
   "confirm.quit.ok": "Quit",
@@ -290,7 +293,7 @@ const en: Record<MsgKey, Msg> = {
   "connect.pairingHint": "Find the 6-digit pairing code on the other computer’s Airhand home page or under Share screen on a phone.",
   "connect.customQuality": "Custom quality",
   "connect.terminal": "Terminal",
-  "connect.terminalTip": "Command line only. The other computer must allow remote terminals.",
+  "connect.terminalTip": "Command line only, no screen. Closing the tab keeps programs running. Open it again to resume.",
 
   "devices.title": "My devices",
   "devices.recent": "Recent connections",
@@ -477,6 +480,13 @@ const en: Record<MsgKey, Msg> = {
 
   // Remote terminal (no screen, see lib/terminal.ts)
   "terminal.label": "Terminal",
+  "terminal.local": "Local terminals (read only)",
+  "terminal.viewLocal": "View local terminals ({n})",
+  "terminal.attached": "Connected",
+  "terminal.readFailed": "Can't read the terminal output right now. Retrying…",
+  "terminal.choose": "Choose a terminal to resume",
+  "terminal.new": "New terminal",
+  "terminal.disconnect": "Disconnect and keep the terminal and its programs running",
   "terminal.opening": "Opening the terminal…",
   "terminal.exited": (p) =>
     p.code === undefined ? "The program in the terminal exited" : `The program in the terminal exited (exit code ${p.code})`,
@@ -484,7 +494,6 @@ const en: Record<MsgKey, Msg> = {
   "terminal.restart": "Open the terminal again",
   "terminal.gap": "… some output while disconnected was too much to keep …",
   "terminal.newShell": "(The previous terminal is gone, this is a new one)",
-  "terminal.expired": "The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…",
   "terminal.fontSmaller": "Smaller text",
   "terminal.fontLarger": "Larger text",
   "terminal.help": "Select text and press Ctrl+C to copy (without a selection Ctrl+C interrupts as usual); Ctrl+V or right-click to paste. Reconnects by itself if the connection drops: the programs keep running and the output catches up",

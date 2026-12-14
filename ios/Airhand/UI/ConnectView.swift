@@ -55,10 +55,10 @@ struct ConnectView: View {
         } message: { d in
             Text(L.t("device_delete_text", d.title))
         }
-        .confirmationDialog(L.t("terminal_close_title"),
+        .confirmationDialog(L.t("disconnect_title"),
                             isPresented: Binding(get: { closingTerminal != nil }, set: { if !$0 { closingTerminal = nil } }),
                             titleVisibility: .visible, presenting: closingTerminal) { t in
-            Button(L.t(t.tabs.count == 1 ? "terminal_close" : "terminal_close_all"), role: .destructive) { app.closeTerminal(t) }
+            Button(L.t("disconnect")) { app.closeTerminal(t) }
         } message: { t in
             Text(L.t("terminal_close_all_text", t.hostName, t.tabs.count))
         }
@@ -123,7 +123,7 @@ struct ConnectView: View {
         .buttonStyle(.plain)
     }
 
-    /// 终端还开着：点一下回到终端，右边的 × 关掉它（先问一下）
+    /// 终端还开着：点一下回到终端，右边的 × 断开连接并保留终端（先问一下）
     private func terminalCard(_ t: TerminalSession) -> some View {
         Button { app.showTerminal(t) } label: {
             HStack(spacing: 12) {
@@ -138,7 +138,7 @@ struct ConnectView: View {
                         .frame(width: 40, height: 40).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L.t(t.tabs.count == 1 ? "terminal_close" : "terminal_close_all"))
+                .accessibilityLabel(L.t("terminal_disconnect"))
             }
             .padding(14)
             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

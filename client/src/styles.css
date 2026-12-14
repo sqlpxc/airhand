@@ -2892,6 +2892,48 @@ label.row-title {
 .term-host .xterm {
   height: 100%;
 }
+.term-choices {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-height: 42vh;
+  overflow-y: auto;
+}
+.dialog.local-terminals[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: calc(100% - 40px);
+  height: calc(100% - 40px);
+  padding: 14px;
+}
+.local-terminals header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.local-terminals select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 6px;
+}
+.local-term-output {
+  flex: 1;
+  overflow: auto;
+  background: #0b0d14;
+  padding: 8px;
+  border-radius: var(--r-md);
+}
+.local-term-output .xterm {
+  width: max-content;
+  min-width: 100%;
+}
 /* 正在打开 / 接回终端：不挡住终端里已有的内容 */
 .term-banner {
   position: absolute;

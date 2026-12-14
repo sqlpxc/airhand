@@ -230,6 +230,12 @@ pub trait SessionUi: Send + Sync + 'static {
 #[derive(Debug, Clone, Copy)]
 pub struct UiClosed;
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailableTerminal {
+    pub number: u32,
+    pub token: String,
+}
+
 /// 发往控制台的会话事件（JSON，camelCase，以 `type` 区分）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(
@@ -324,6 +330,8 @@ pub enum SessionEvent {
     },
     /// 第 `pad` 个手柄该怎么震（大马达、小马达，0-255），直到下一次；都是 0 是停下
     Rumble { pad: u8, large: u8, small: u8 },
+    /// 终端会话握手确认后，可接回的终端（没有时也会收到空列表）
+    TerminalAvailable { terminals: Vec<AvailableTerminal> },
     /// 终端开好了 / 接回来了（`resumed`，见 `airhand_proto::terminal`）。`token`：断线重连之后接回它用的
     /// （32 位十六进制）；`offset`：接下来的输出从第几个字节开始（接回来的比要的晚：中间丢了一段）
     TerminalOpened {
@@ -331,6 +339,8 @@ pub enum SessionEvent {
         token: String,
         offset: u64,
         resumed: bool,
+        number: Option<u32>,
+        replay: u64,
     },
     /// 终端的输出：解好的文字（一个字符被拆在两条里时，前半截留到下一条）。`bytes`：这些文字是几个字节，
     /// 界面显示了就加到收到的位置上，用来确认（[`super::Command::TerminalAck`]）、接回终端
@@ -933,11 +943,22 @@ pub(super) async fn run(
                 }
                 HostMsg::Terminal(Some(e)) => {
                     let event = match e {
+                        TermEvent::Available { terminals } => SessionEvent::TerminalAvailable {
+                            terminals: terminals
+                                .into_iter()
+                                .map(|t| AvailableTerminal {
+                                    number: t.number,
+                                    token: crate::secure::hex(&t.token),
+                                })
+                                .collect(),
+                        },
                         TermEvent::Opened {
                             id,
                             token,
                             offset,
                             resumed,
+                            number,
+                            replay,
                         } => {
                             partial.remove(&id);
                             SessionEvent::TerminalOpened {
@@ -945,6 +966,8 @@ pub(super) async fn run(
                                 token: crate::secure::hex(&token),
                                 offset,
                                 resumed,
+                                number,
+                                replay: replay.unwrap_or(0),
                             }
                         }
                         TermEvent::Output { id, data } => {

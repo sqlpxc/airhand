@@ -325,7 +325,6 @@
     <string name="terminal_restart">重新打开终端</string>
     <string name="terminal_gap">……断开期间的输出太多，有一段没有留住……</string>
     <string name="terminal_new_shell">（原来的终端已经不在了，这是一个新的终端）</string>
-    <string name="terminal_expired">原来的终端已经不在了（断开太久，或者对方重启过），正在打开一个新的……</string>
     <string name="terminal_new_tab">新建终端</string>
     <string name="terminal_rename">重命名标签</string>
     <string name="terminal_font_smaller">缩小字号</string>
@@ -338,11 +337,11 @@
     <string name="terminal_paste">粘贴</string>
     <string name="terminal_bottom">回到最新的输出</string>
     <string name="terminal_minimize">返回（终端保持打开）</string>
-    <string name="terminal_close">关闭终端</string>
-    <string name="terminal_close_title">关闭终端？</string>
+    <string name="terminal_close">结束终端</string>
+    <string name="terminal_close_title">结束终端？</string>
     <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
-    <string name="terminal_close_all">关闭全部终端</string>
-    <string name="terminal_close_all_text">将关闭“%1$s”上的 %2$d 个终端，正在运行的程序会随之结束。</string>
+    <string name="terminal_disconnect">断开并保留全部终端</string>
+    <string name="terminal_close_all_text">“%1$s”上的 %2$d 个终端会继续运行，下次打开时自动接回。</string>
     <string name="terminal_auto_keyboard">进入终端时打开键盘</string>
     <string name="terminal_auto_keyboard_desc">终端就绪后自动弹出软键盘。</string>
     <string name="terminal_haptics">触感反馈</string>

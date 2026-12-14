@@ -7,9 +7,9 @@ import { t, useT } from "../lib/i18n";
 import { pageFullscreen } from "../lib/keyboard-lock";
 import { sessionStateText } from "../lib/messages";
 import { OS } from "../lib/platform";
-import { useSession, useSessionTitle, useStore } from "../lib/store";
+import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
-import { IconInfo, IconPower, IconRefresh, IconTerminal, IconWarn } from "./Icons";
+import { IconInfo, IconPlus, IconPower, IconRefresh, IconTerminal, IconTrash, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SessionOverlay } from "./SessionOverlay";
 
@@ -22,7 +22,7 @@ function TermHost({ s }: { s: TerminalSession }) {
     const unbind = pageFullscreen(host.ownerDocument).bind(host, "fullscreen");
     return () => { unbind(); s.detach(); };
   }, [s]);
-  return <div ref={ref} className="term-stage-host" />;
+  return <div ref={ref} className="term-stage-host" inert={s.termState === "choosing"} />;
 }
 
 export function TerminalView({ s }: { s: TerminalSession }) {
@@ -41,6 +41,7 @@ export function TerminalView({ s }: { s: TerminalSession }) {
   const rtt = s.rttMs != null ? Math.round(s.rttMs) : null;
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
   const live = s.state === "live";
+  const number = s.number;
 
   const fullscreen = async () => {
     await toggleFullscreen();
@@ -100,7 +101,13 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           </button>
           <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
           <span className="tb-sep" />
-          <button className="tb-btn icon danger" title={t("session.disconnect")} aria-label={t("session.disconnect")} onClick={() => closeTab(s.id)}>
+          {live && s.termState === "open" && number !== null && (
+            <button className="tb-btn icon danger" title={t("confirm.endTerminal.ok")} aria-label={t("confirm.endTerminal.ok")}
+              onClick={() => store.setConfirm({ kind: "endTerminal", n: number, session: s })}>
+              <IconTrash size={17} />
+            </button>
+          )}
+          <button className="tb-btn icon" title={t("terminal.disconnect")} aria-label={t("terminal.disconnect")} onClick={() => closeTab(s.id)}>
             <IconPower size={17} />
           </button>
         </div>
@@ -108,6 +115,25 @@ export function TerminalView({ s }: { s: TerminalSession }) {
 
       <div className="stage term-stage">
         <TermHost s={s} />
+
+        {live && s.termState === "choosing" && (
+          <div className="stage-overlay">
+            <div className="overlay-card">
+              <IconTerminal size={28} />
+              <h2 className="overlay-title">{t("terminal.choose")}</h2>
+              <div className="term-choices">
+                {s.choices.map((item, i) => (
+                  <button className="ghost-btn small" key={item.number} autoFocus={i === 0} onClick={() => s.choose(item)}>
+                    {t("terminal.label")} #{item.number}
+                  </button>
+                ))}
+              </div>
+              <button className="primary-btn small" onClick={() => s.choose()}>
+                <IconPlus size={16} />{t("terminal.new")}
+              </button>
+            </div>
+          </div>
+        )}
 
         {live && s.termState === "opening" && (
           <div className="term-banner">
