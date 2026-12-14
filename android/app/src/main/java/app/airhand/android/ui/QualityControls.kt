@@ -1,11 +1,14 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
@@ -109,7 +113,7 @@ internal fun QualityControls(
     var editing by rememberSaveable { mutableStateOf<QualityParameter?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(if (inSession) R.string.menu_quality else R.string.default_quality),
+            Text(stringResource(if (inSession) R.string.quality_presets else R.string.default_quality),
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (preset == null) Text(stringResource(R.string.quality_custom), style = MaterialTheme.typography.labelLarge, color = colors.primary)
         }
@@ -118,7 +122,20 @@ internal fun QualityControls(
                 FilterChip(selected = p == preset, onClick = { onQuality(p.quality(q.codec)) }, label = { Text(presetName(p)) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        // 会话侧栏比设置页窄，三个参数分别占一行，长名称和码率单位不会挤在一起。
+        if (inSession) Column(Modifier.clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = 0.075f))) {
+            QualityParameter.entries.forEach { param ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { editing = param }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(param.label(param.value(q)), style = MaterialTheme.typography.titleSmall, color = colors.primary)
+                    Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             QualityParameter.entries.forEach { param ->
                 Surface(
                     onClick = { editing = param },

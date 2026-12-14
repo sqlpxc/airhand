@@ -97,7 +97,7 @@ class SettingsTest {
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
+    /** 顶部状态浮窗、自动旋转与双击侧边线开关键盘：默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()

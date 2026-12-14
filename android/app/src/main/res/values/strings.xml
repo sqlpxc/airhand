@@ -54,6 +54,7 @@
     <string name="settings_input">Input</string>
     <string name="settings_network">Relay</string>
     <string name="quality_custom">Custom</string>
+    <string name="quality_presets">Presets</string>
     <string name="quality_auto">Auto</string>
     <string name="quality_native">Native</string>
     <string name="quality_short">Short side (px)</string>
@@ -185,8 +186,8 @@
     <string name="cat_mouse_touch">Mouse &amp; touch</string>
     <string name="cat_keyboard">Keyboard &amp; input</string>
     <string name="cat_on_screen_keys">On-screen keys</string>
-    <string name="menu_gaming">Game controls</string>
-    <string name="on_screen_keys_game_note">Set up gamepads and on-screen keys in the session menu → Game controls. Layouts are remembered for each computer.</string>
+    <string name="menu_gaming">Game</string>
+    <string name="on_screen_keys_game_note">Set up gamepads and on-screen keys in the session menu → Game. Layouts are remembered for each computer.</string>
     <string name="settings_server">Server</string>
     <string name="server_address">Server address</string>
     <string name="server_address_hint">The relay server\'s host:port, e.g. relay.example.com:4433</string>
@@ -224,8 +225,8 @@
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
     <string name="auto_rotate">Auto-rotate screen</string>
     <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
-    <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>
-    <string name="double_tap_keyboard_desc">Double-tap the floating button or edge line to toggle the keyboard. A single tap still opens the menu.</string>
+    <string name="double_tap_keyboard">Double-tap edge line for keyboard</string>
+    <string name="double_tap_keyboard_desc">Double-tap the edge line to show or hide the keyboard. Tap or swipe inward to open the menu.</string>
     <string name="nav_keys">Navigation keys for phones</string>
     <string name="nav_keys_desc">Back, Home and Recents below the screen when controlling a phone</string>
     <string name="local_cursor">Local cursor while dragging windows</string>
@@ -399,6 +400,11 @@
     <string name="hud_stall">Stalled</string>
     <string name="clipboard_received">Copied the remote clipboard</string>
     <string name="audio_playback_failed">Can\'t play the sound: %1$s</string>
+    <string name="menu_swap_edge">Move to the other edge</string>
+    <string name="menu_quick">Quick</string>
+    <string name="menu_gestures">Help</string>
+    <string name="menu_keys">Keys</string>
+    <string name="menu_pointer">Pointer</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
@@ -469,7 +475,7 @@
     <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
     <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
     <string name="gamepad_screen">On-screen gamepad (game keys)</string>
-    <string name="gamepad_screen_off">To send gamepad input, turn on Gamepads in Menu → Game controls.</string>
+    <string name="gamepad_screen_off">To send gamepad input, turn on Gamepads in Game → Gamepads.</string>
     <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
@@ -563,7 +569,7 @@
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
     <string name="game_tip_pad">Gamepad buttons</string>
     <string name="game_tip_pad_desc">A B X Y, sticks, D-pad: an on-screen Xbox controller plugged into the remote computer</string>
-    <string name="game_tip_edit">Menu → Game controls → Edit layout: move buttons, change keys and sizes, add your own.</string>
+    <string name="game_tip_edit">Game → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
 
     <!-- Shortcuts -->
     <string name="shortcut_add">Add shortcut</string>
@@ -613,7 +619,7 @@
     <string name="tips_trackpad">Trackpad mode</string>
     <string name="tips_touch">Touch mode</string>
     <string name="tips_passthrough">Just like using your own phone</string>
-    <string name="tips_menu">Drag the menu button to move it. It shrinks to a thin line at the edge. Hover to expand it, or tap the button or line to open the menu.</string>
+    <string name="tips_menu">Swipe inward from the edge line or tap it to open the menu. Swipe outward to close. Drag the line up or down to move it, or hold to switch sides.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
     <string name="g_long_press">Long press</string>
@@ -640,7 +646,7 @@
     <string name="g_nav_keys_desc">Back, Home, Recent apps</string>
     <string name="g_fingers">Two or more fingers</string>
     <string name="g_fingers_desc">Passed through as well: pinch to zoom, multi-finger gestures</string>
-    <string name="g_menu_keyboard">Menu → Keyboard</string>
+    <string name="g_menu_keyboard">Quick → Keyboard</string>
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>

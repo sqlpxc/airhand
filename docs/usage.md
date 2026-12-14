@@ -400,7 +400,7 @@ Privacy mode hides the desktop locally and by default blocks the host keyboard a
 
 On the **Windows or Mac host**, go to **Settings → This device → Privacy mode**:
 
-- **Turn on manually** (default): on the controller, choose the toolbar shield → **Privacy mode**, or on a phone, the round button on the edge of the picture → **Privacy mode**.
+- **Turn on manually** (default): on the controller, choose the toolbar shield → **Privacy mode**. On a phone, tap the thin line at the edge of the picture and choose **Privacy mode**.
 - **Turn on when remote desktop starts**: the host tries once when the first remote desktop controller confirms the connection. If you turn it off, joining from another device or reconnecting within the 30-second grace period won't turn it back on. Disconnect all remote desktop sessions normally and the next connection will try again.
 - **Disallow**: turns privacy mode off immediately and prevents controllers from turning it on. Switching between manual and automatic leaves the current state unchanged.
 

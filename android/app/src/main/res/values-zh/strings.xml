@@ -53,6 +53,7 @@
     <string name="settings_input">操作</string>
     <string name="settings_network">网络</string>
     <string name="quality_custom">自定义</string>
+    <string name="quality_presets">画质预设</string>
     <string name="quality_auto">自动</string>
     <string name="quality_native">原画</string>
     <string name="quality_short">短边上限（像素）</string>
@@ -180,8 +181,8 @@
     <string name="cat_mouse_touch">鼠标与触控</string>
     <string name="cat_keyboard">键盘与输入</string>
     <string name="cat_on_screen_keys">屏幕按键</string>
-    <string name="menu_gaming">游戏与手柄</string>
-    <string name="on_screen_keys_game_note">控制电脑时，在菜单 → 游戏与手柄里设置手柄和屏幕按键。每台电脑分别记住布局。</string>
+    <string name="menu_gaming">游戏</string>
+    <string name="on_screen_keys_game_note">控制电脑时，在菜单 → 游戏里设置手柄和屏幕按键。每台电脑分别记住布局。</string>
     <string name="settings_server">服务器</string>
     <string name="server_address">服务器地址</string>
     <string name="server_address_hint">中转服务器的 地址:端口，例如 relay.example.com:4433</string>
@@ -219,8 +220,8 @@
     <string name="show_stats_desc">在远程画面上方显示走的路、编码格式、帧率、分辨率、码率、解码器、延迟和卡顿帧</string>
     <string name="auto_rotate">重力感应自动旋转</string>
     <string name="auto_rotate_desc">自动跟随手机横竖屏方向，仍可在菜单中手动切换</string>
-    <string name="double_tap_keyboard">双击浮标开关键盘</string>
-    <string name="double_tap_keyboard_desc">双击悬浮圆钮或贴边细线开关键盘，单击仍打开菜单</string>
+    <string name="double_tap_keyboard">双击侧边线开关键盘</string>
+    <string name="double_tap_keyboard_desc">双击侧边细线显示或收起键盘，单击或向内滑动打开菜单</string>
     <string name="nav_keys">控制手机时显示导航键</string>
     <string name="nav_keys_desc">在画面下方显示返回、主页、最近任务</string>
     <string name="local_cursor">拖动窗口时显示本地光标</string>
@@ -390,6 +391,11 @@
     <string name="hud_stall">卡顿帧</string>
     <string name="clipboard_received">已复制对方的剪贴板内容</string>
     <string name="audio_playback_failed">无法播放声音：%1$s</string>
+    <string name="menu_swap_edge">移到另一侧</string>
+    <string name="menu_quick">常用</string>
+    <string name="menu_gestures">手势</string>
+    <string name="menu_keys">按键</string>
+    <string name="menu_pointer">鼠标与触控</string>
     <string name="menu_keyboard">键盘</string>
     <string name="menu_shortcuts">快捷键</string>
     <string name="swap_ctrl_command">互换 Ctrl 和 ⌘ Command</string>
@@ -460,7 +466,7 @@
     <string name="gamepad_refused">手柄没有发给对方：%1$s</string>
     <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
     <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
-    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：请在菜单 → 游戏与手柄里打开手柄开关。</string>
+    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：请在游戏 → 手柄里打开手柄开关。</string>
     <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
@@ -554,7 +560,7 @@
     <string name="game_tip_aim_desc">一边开火一边瞄准</string>
     <string name="game_tip_pad">手柄按钮</string>
     <string name="game_tip_pad_desc">A B X Y、摇杆、方向键：画面上的 Xbox 手柄，插在对方电脑上</string>
-    <string name="game_tip_edit">菜单 → 游戏与手柄 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
+    <string name="game_tip_edit">游戏 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
 
     <!-- 快捷键 -->
     <string name="shortcut_add">添加快捷键</string>
@@ -604,7 +610,7 @@
     <string name="tips_trackpad">触控板模式</string>
     <string name="tips_touch">触屏模式</string>
     <string name="tips_passthrough">像操作自己的手机一样</string>
-    <string name="tips_menu">拖动菜单圆钮可换位置。贴边后会自动收成一条细线，鼠标移上去即可展开，点圆钮或细线都能打开菜单。</string>
+    <string name="tips_menu">从侧边细线向内滑动或轻点打开菜单，向外滑动收起。上下拖动细线可调整位置，长按可换边。</string>
     <string name="g_slide">单指滑动</string>
     <string name="g_tap">单击</string>
     <string name="g_long_press">长按</string>
@@ -631,7 +637,7 @@
     <string name="g_nav_keys_desc">返回、主页、最近任务</string>
     <string name="g_fingers">两个及以上手指</string>
     <string name="g_fingers_desc">也原样传过去：双指缩放、多指手势</string>
-    <string name="g_menu_keyboard">菜单 → 键盘</string>
+    <string name="g_menu_keyboard">常用 → 键盘</string>
 
     <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
