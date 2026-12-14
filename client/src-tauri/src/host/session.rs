@@ -211,14 +211,32 @@ fn ticker(period: Duration) -> Interval {
     t
 }
 
+/// 会话开头等待时和之后的定时检查共用。只给普通桌面报告本次实际列出的结果，不用缓存的旧列表。
+async fn list_displays(fill_in: Option<&Lease>) -> (Vec<DisplayInfo>, VirtualScreen) {
+    let (listed, screen) = tokio::task::spawn_blocking(|| {
+        let listed = capture::try_displays();
+        // 一个输出也没有时无需再查 CCD 来匹配虚拟屏，尤其是 CCD 本身可能正在出错。
+        let screen = if listed.as_ref().is_none_or(Vec::is_empty) {
+            VirtualScreen::default()
+        } else {
+            virtual_display::virtual_screen()
+        };
+        (listed, screen)
+    })
+    .await
+    .unwrap_or_default();
+    if let Some(lease) = fill_in {
+        lease.report_displays(listed.as_deref(), screen.fill_in.as_deref());
+    }
+    (listed.unwrap_or_default(), screen)
+}
+
 /// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
-async fn wait_for_displays(wait: Duration) -> Vec<DisplayInfo> {
+async fn wait_for_displays(wait: Duration, screens: &Lease) -> Vec<DisplayInfo> {
     let deadline = tokio::time::Instant::now() + wait;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let now = tokio::task::spawn_blocking(capture::displays)
-            .await
-            .unwrap_or_default();
+        let (now, _) = list_displays(Some(screens)).await;
         if !now.is_empty() {
             return now;
         }
@@ -512,11 +530,8 @@ impl Desktop {
             // 还在等握手确认，尚未申请扩展屏。
             return Ok(());
         }
-        let (mut now, screen) = tokio::task::spawn_blocking(|| {
-            (capture::displays(), virtual_display::virtual_screen())
-        })
-        .await
-        .unwrap_or_default();
+        let (mut now, screen) =
+            list_displays(self.extension.is_none().then_some(&self.screens)).await;
         // 切换显示模式的瞬间可能列不出来，不用空列表代替上一份，也不能用旧列表确认新屏就绪。
         let index = extension_index(&now, &screen, self.extension);
         if now.is_empty() {
@@ -811,14 +826,20 @@ impl Platform for Desktop {
                 session_id = self.session_id,
                 "no displays, waiting for the virtual display"
             );
-            displays = wait_for_displays(virtual_display::APPEAR_WAIT).await;
+            displays = wait_for_displays(virtual_display::APPEAR_WAIT, &self.screens).await;
+            if displays.is_empty() {
+                warn!(
+                    session_id = self.session_id,
+                    "no display appeared before the initial wait timed out"
+                );
+            }
         } else if displays.is_empty() && cfg!(target_os = "macos") {
             // macOS：睡着的显示器可能列不出来（锁屏之后常见），上面刚叫醒它：等它亮起来，同样不先说"没有显示器"
             info!(
                 session_id = self.session_id,
                 "no displays, waiting for the display to wake up"
             );
-            displays = wait_for_displays(WAKE_WAIT).await;
+            displays = wait_for_displays(WAKE_WAIT, &self.screens).await;
         }
         self.displays = displays;
         let view = if self.extension.is_some() {

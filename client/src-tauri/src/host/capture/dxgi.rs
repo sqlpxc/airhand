@@ -40,7 +40,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_WAIT_TIMEOUT,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
     DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
     DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
     DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
@@ -353,19 +353,28 @@ fn outputs() -> Result<Vec<Output>> {
     // 被控端一启动就已经换掉了（见调用处），这里是保险：DXGI 按显卡偏好搬过的显示器复制不了
     ignore_gpu_preference();
     let mut list = Vec::new();
+    // 枚举到末尾才是 NOT_FOUND。其它错误不影响已经找到的显示器，但不能把失败当成确定的无屏。
+    let mut failure = None;
+    let mut remember = |e: &windows::core::Error| {
+        if e.code() != DXGI_ERROR_NOT_FOUND {
+            failure = Some(e.clone());
+        }
+    };
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
         let mut ai = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(ai) {
+        while let Ok(adapter) = factory.EnumAdapters1(ai).inspect_err(&mut remember) {
             ai += 1;
             let mut oi = 0;
-            while let Ok(output) = adapter.EnumOutputs(oi) {
+            while let Ok(output) = adapter.EnumOutputs(oi).inspect_err(&mut remember) {
                 oi += 1;
-                let Ok(desc) = output.GetDesc() else { continue };
+                let Ok(desc) = output.GetDesc().inspect_err(&mut remember) else {
+                    continue;
+                };
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
-                let Ok(output) = output.cast::<IDXGIOutput1>() else {
+                let Ok(output) = output.cast::<IDXGIOutput1>().inspect_err(&mut remember) else {
                     continue;
                 };
                 list.push(Output {
@@ -375,6 +384,11 @@ fn outputs() -> Result<Vec<Output>> {
                 });
             }
         }
+    }
+    if list.is_empty()
+        && let Some(e) = failure
+    {
+        return Err(e).context("enumerating DXGI outputs");
     }
     // 主显示器排第一，其余按桌面坐标从左到右
     list.sort_by_key(|o| {

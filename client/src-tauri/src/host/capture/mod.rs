@@ -767,28 +767,34 @@ fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<
 
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
+    try_displays().unwrap_or_default()
+}
+
+/// 补屏要区分成功列出的空桌面和枚举失败；后者不能用来决定是否重启设备。
+pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
     #[cfg(windows)]
     {
-        super::dpi_aware(|| dxgi::displays().unwrap_or_default())
+        super::dpi_aware(dxgi::displays)
+            .inspect_err(|e| tracing::debug!("can't list DXGI displays: {e:#}"))
+            .ok()
     }
     #[cfg(target_os = "linux")]
     {
         if super::wayland::active() {
             // 门户只在授权之后才给这个会话的屏幕列表（见 session::Desktop）。
-            return Vec::new();
+            return Some(Vec::new());
         }
-        super::x11::displays().unwrap_or_else(|e| {
-            warn!("can't list displays: {e:#}");
-            Vec::new()
-        })
+        super::x11::displays()
+            .inspect_err(|e| warn!("can't list displays: {e:#}"))
+            .ok()
     }
     #[cfg(target_os = "macos")]
     {
-        super::macos::display_infos()
+        Some(super::macos::display_infos())
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        Vec::new()
+        None
     }
 }
 

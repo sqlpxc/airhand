@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use super::block::Blocker;
-use super::plan::{Plan, Step, Wants};
+use super::plan::{Capture, Plan, Step, Wants};
 use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, saver, topology};
 use crate::host::{capture, desktop, dpi_aware};
 
@@ -53,12 +53,13 @@ fn run() {
     let mut configured = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, size, screen, usable) = {
+        let (wants, stopping, size, screen, usable, live) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now) && !w.active_saver,
                 extend: w.extending(),
                 sessions: w.sessions(now),
+                capture: w.capture(now),
             };
             (
                 wants,
@@ -66,10 +67,11 @@ fn run() {
                 w.extension_size,
                 w.wants_saver(now),
                 w.usable,
+                !w.sessions.is_empty(),
             )
         };
         // 要退出了：什么都不要了，恢复原样
-        let wants = if stopping { Wants::default() } else { wants };
+        let mut wants = if stopping { Wants::default() } else { wants };
         if !wants.privacy || !usable {
             blocker = None;
         }
@@ -109,46 +111,62 @@ fn run() {
             continue;
         }
         desktop::follow();
-        let facts = device::enabled().and_then(topology::facts);
-        let facts = match facts {
+        // Code 22 是设备状态，不依赖 CCD。无屏时即使 QueryDisplayConfig 一直失败也可以重新启用。
+        let state = device::enabled();
+        let enabled = state.as_ref().ok().copied();
+        // 断线重连只保留已有的补屏。恢复过程中最后一个会话走了就不用再启用。
+        if !live && enabled == Some(false) {
+            wants.sessions = false;
+        }
+        let facts = match state.and_then(topology::facts) {
             Ok(f) => {
                 look_failures = 0;
-                f
+                Some(f)
             }
             Err(e) => {
                 look_failures += 1;
                 if look_failures == 1 || look_failures.is_multiple_of(LOOK_TRIES) {
-                    warn!("can't look at the displays: {e:#}");
+                    warn!(?enabled, capture = ?wants.capture, "can't look at the displays: {e:#}");
                 }
                 // 设备没了（例如刚在卸载时删掉了）：不再管了，下一个会话加入时重新看能不能用
-                if stopping {
-                    break;
-                }
-                if !device::usable() {
+                if enabled.is_none() && !device::usable() {
                     let mut w = HUB.wants.lock().unwrap();
                     w.set_usable(false);
                     super::publish(&w);
                     continue;
                 }
-                // 插拔显示器的那一下常常查不到（实测拔掉 HDMI 时 `ERROR_GEN_FAILURE`），马上就好：很快再看，
-                // 不然补屏要晚好几秒。一直查不到就慢下来
-                wait(if look_failures < LOOK_TRIES {
-                    BUSY
-                } else {
-                    Duration::from_secs(5)
-                });
-                continue;
+                None
             }
         };
-        if facts.physical_active
+        // 查询显示设置、探测 GPU 都可能耗时。不能凭过期的无屏报告去改设备。
+        if wants.capture == Capture::Empty && !still_empty() {
+            continue;
+        }
+        let mut step = if let Some(f) = &facts {
+            plan.step(wants, f, now)
+        } else if let Some(step) = enabled.and_then(|on| plan.without_topology(wants, on, now)) {
+            step
+        } else {
+            if stopping {
+                break;
+            }
+            // 插拔时常常查不到（拔掉 HDMI 时见过 ERROR_GEN_FAILURE）。先很快再看，一直查不到就慢下来。
+            wait(if look_failures < LOOK_TRIES {
+                BUSY
+            } else {
+                Duration::from_secs(5)
+            });
+            continue;
+        };
+        let physical = facts.as_ref().is_some_and(|f| f.physical_active);
+        if physical
             && !plan.isolated
             && let Some(m) = topology::primary_mode()
         {
             mode = m;
         }
-        let mut step = plan.step(wants, &facts, now);
         // 老控制端仍用 1080p。防窥和补屏照旧跟随本机主屏。
-        let target = if wants.extend && facts.physical_active {
+        let target = if wants.extend && physical {
             size.map_or_else(Mode::default, |s| Mode {
                 width: s.width,
                 height: s.height,
@@ -159,8 +177,8 @@ fn run() {
         };
         let reload = wants.extend
             && size.is_some()
-            && facts.physical_active
-            && facts.enabled
+            && physical
+            && enabled == Some(true)
             && !plan.isolated
             && configured != Some(target);
         if reload {
@@ -171,7 +189,11 @@ fn run() {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if facts.virtual_active && !mode_set && (!facts.physical_active || facts.extended) {
+                if !mode_set
+                    && facts
+                        .as_ref()
+                        .is_some_and(|f| f.virtual_active && (!physical || f.extended))
+                {
                     match topology::apply_mode(target) {
                         Ok(true) => mode_set = true,
                         Ok(false) => {}
@@ -198,13 +220,20 @@ fn run() {
                     );
                     gpu::DEFAULT.to_owned()
                 });
-                info!(?target, gpu, "enabling the virtual display");
+                if wants.capture == Capture::Empty && !still_empty() {
+                    continue;
+                }
+                info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
                 if let Err(e) = device::write_settings(target, &gpu) {
                     warn!("{e:#}");
                 }
-                match device::set_enabled(true) {
+                let result = device::set_enabled(true);
+                if !wants.privacy && !wants.extend {
+                    plan.fill_attempted(Instant::now());
+                }
+                match result {
                     Ok(()) => {
-                        enabled_at = Some(now);
+                        enabled_at = Some(Instant::now());
                         configured = Some(target);
                         mode_set = false;
                         bump();
@@ -224,7 +253,7 @@ fn run() {
                     // 本机屏已不在桌面，交回补屏逻辑，避免扩展反复启用设备
                     super::fail_extension();
                 }
-                info!("disabling the virtual display");
+                info!(capture = ?wants.capture, ?facts, "disabling the virtual display");
                 match device::set_enabled(false) {
                     Ok(()) => {
                         enabled_at = None;
@@ -236,7 +265,7 @@ fn run() {
                     }
                 }
             }
-            // 停用刚失败过：等着再试（要退出了也等：不然虚拟显示器就留在桌面上了）
+            // 启用或停用刚失败过：等着再试（退出时也等停用）
             Step::Backoff => {}
             Step::Extend => {
                 // Windows 可能记着“复制”或“断开此显示器”，不能只看驱动是否已启用
@@ -276,12 +305,18 @@ fn run() {
                     });
                 }
             }
-            Step::Prune => {
+            Step::Attach | Step::Prune => {
                 // 不记进注册表（不是防窥）：进程意外退出之后停用虚拟显示器就够了，Windows 记着的设置没动过
-                info!(
-                    "the local display was unplugged but is still on the desktop, leaving only the virtual display"
-                );
-                match topology::isolate() {
+                let result = if step == Step::Attach {
+                    info!("attaching the virtual display to the empty desktop");
+                    topology::attach()
+                } else {
+                    info!(
+                        "the local display was unplugged but is still on the desktop, leaving only the virtual display"
+                    );
+                    topology::isolate()
+                };
+                match result {
                     Ok(()) => {
                         mode_set = false;
                         bump();
@@ -317,7 +352,7 @@ fn run() {
         }
         let period = if busy {
             BUSY
-        } else if wants.privacy || wants.sessions || facts.enabled {
+        } else if wants.privacy || wants.sessions || enabled == Some(true) {
             WATCH
         } else {
             IDLE
@@ -332,6 +367,10 @@ fn run() {
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
+}
+
+fn still_empty() -> bool {
+    HUB.wants.lock().unwrap().capture(Instant::now()) == Capture::Empty
 }
 
 /// 等 `period`，有人叫醒（会话加入、离开，开关防窥，要退出了）就提前回来
