@@ -109,7 +109,13 @@ cargo run --release --example encode_bench
 # macOS: log of the helper that pauses AirDrop during remote control (src/awdl/helper.c, runs as root). While it pauses, `ifconfig awdl0` shows no UP flag
 # (cargo test --lib awdl runs the embedded helper as an ordinary user and only checks the protocol: without root it can't take awdl0 down)
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+
+# macOS login item (#194): run the packaged Airhand.app from Applications, then leave only the menu bar icon.
+# Look for bursts of reads every ~2 seconds: there should be none. Repeat with Settings → This device open and idle.
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand'
 ```
+
+Turn off Airhand under Open at Login in macOS System Settings. Switch back to Settings → This device in Airhand and check that the switch turns off and stays off after restarting Airhand. `npm run tauri dev` doesn't run from an app bundle, so it can't exercise login items.
 
 Use release builds when judging smoothness or A/V sync: if the host falls back to CPU scaling, a debug build can take about 0.5 s per frame to shrink 4K to 1080p.
 

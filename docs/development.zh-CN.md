@@ -107,7 +107,13 @@ cargo run --release --example encode_bench
 # macOS：远程控制时暂停隔空投送的组件（src/awdl/helper.c，以 root 运行）的日志。暂停着的时候 `ifconfig awdl0` 的 flags 里没有 UP
 # （cargo test --lib awdl 以普通用户运行编译进来的组件，只检查协议：不是 root 关不上 awdl0）
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+
+# macOS 登录项（#194）：从“应用程序”运行打包的 Airhand.app，启动完成后只留菜单栏图标。
+# 空闲时不应每隔约 2 秒就出现一批读取。停在“设置 → 本机”不操作时再测一次，结果应相同。
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand'
 ```
+
+在 macOS 系统设置中关掉 Airhand 的“登录时打开”，切回 Airhand 的“设置 → 本机”，确认开关随之关闭，重启 Airhand 后也不会自行打开。`npm run tauri dev` 不从 App 包运行，无法验证登录项。
 
 测画面流畅度或音画同步时请用 release 构建：被控端回退到 CPU 缩放时，调试构建从 4K 缩到 1080p 每帧可能要约 0.5 秒。
 

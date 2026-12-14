@@ -265,6 +265,7 @@ export type HostAction =
   | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "refreshAutostart" }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
   | { cmd: "repairAwdl" }

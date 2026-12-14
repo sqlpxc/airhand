@@ -309,6 +309,15 @@ function HostPage({ host }: { host: HostState }) {
   const awdl = host.pauseAwdl;
   const autostart = host.autostart;
   const running = host.runtime === "running";
+  // macOS 的登录项也能在系统设置里改。只在进入本页、切回本页时查，不在后台轮询。
+  useEffect(() => {
+    if (OS !== "mac") return;
+    const refresh = () => hostAction({ cmd: "refreshAutostart" });
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
+
   const autostartTitle = OS === "win" && !host.userInstall ? t("autostart.service") : t("autostart.user");
   const autostartHint =
     autostart?.note === "notInstalled"
