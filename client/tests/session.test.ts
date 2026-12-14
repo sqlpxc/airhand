@@ -176,6 +176,74 @@ test("按显示区域请求分辨率：空闲时马上发，连续变化时停�
   assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }]);
 });
 
+test("本地适应窗口：解除窗口对串流的限制，缩放和指针定位都按实际显示的画面算", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  const area = { width: 1920, height: 946 };
+  const host = { getBoundingClientRect: () => area, classList: { toggle() {} }, scrollLeft: 0, scrollTop: 0 };
+  Object.assign(s, {
+    sid: 7, hostEl: host, settings: { maxShort: 0 },
+    displays: [{ index: 0, name: "A", width: 2560, height: 1440 }],
+    frames: [{ w: 1682, h: 946 }],
+  });
+  const limits = () => h.calls.filter((c) => c[0] === "view").map((c) => c[2][0].maxShort);
+  s.setInteractive(true);
+  assert.equal(s.scaleMode, "fit");
+  assert.deepEqual(limits(), [946], "默认仍按窗口请求");
+
+  s.setScaleMode("localFit");
+  assert.deepEqual(limits(), [946, 0]);
+  s.frames = [{ w: 2560, h: 1440 }]; // 收到原画
+  s.layout();
+  assert.equal(s.screen.style.width, "1681px");
+  assert.equal(s.screen.style.height, "946px");
+  area.width = 1280;
+  s.layout();
+  assert.equal(s.screen.style.width, "1280px");
+  assert.equal(s.screen.style.height, "720px");
+  assert.deepEqual(plain(s.locate(320, 540)), { stream: 0, x: 0.25, y: 0.75 });
+  assert.deepEqual(limits(), [946, 0], "拖动窗口不再改变串流分辨率");
+  assert.equal(h.timers.length, 0, "也没有延迟请求");
+
+  s.setScaleMode("native");
+  host.scrollLeft = 400;
+  host.scrollTop = 200;
+  s.setScaleMode("localFit");
+  assert.deepEqual([host.scrollLeft, host.scrollTop], [0, 0]);
+  assert.deepEqual(limits(), [946, 0], "与 1:1 互切只改变本地显示");
+  s.setScaleMode("fit");
+  assert.deepEqual(limits(), [946, 0, 720]);
+  assert.equal(h.calls.some((c) => c[0] === "settings"), false);
+});
+
+test("本地缩小：50% 和 75% 以收到的画面为准，保留画质上限；总览缩略图仍按窗口请求", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  Object.assign(s, {
+    sid: 7, settings: { maxShort: 1440 },
+    hostEl: { getBoundingClientRect: () => ({ width: 1600, height: 900 }), classList: { toggle() {} } },
+    displays: [{ index: 0, name: "A", width: 3840, height: 2160 }],
+    frames: [{ w: 2560, h: 1440 }],
+  });
+  s.setInteractive(true);
+  s.setScaleMode("native", 0.5);
+  assert.equal(s.screen.style.width, "1280px");
+  assert.equal(s.screen.style.height, "720px");
+  assert.deepEqual(plain(s.locate(640, 360)), { stream: 0, x: 0.5, y: 0.5 });
+  s.setScaleMode("native", 0.75);
+  assert.equal(s.screen.style.width, "1920px");
+  assert.equal(s.screen.style.height, "1080px");
+  s.setScaleMode("localFit");
+  assert.equal(s.screen.style.width, "1600px");
+  assert.equal(s.effectiveSettings().maxShort, 1440);
+  assert.equal(h.calls.some((c) => c[0] === "settings"), false);
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }]);
+  s.setInteractive(false);
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 900 }]);
+  s.setInteractive(true);
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }]);
+});
+
 test("多屏：同时看所有显示器时每一路按它在拼好的画面里的大小要分辨率，选了的那个在第 0 路；切换马上发", () => {
   const h = sessionHarness();
   const s = h.session;
@@ -231,7 +299,7 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   const added: any[] = [];
   Object.assign(s, {
     sid: 7, scaleMode: "fit", interactive: true, viewport: { w: 2880, h: 1080 }, emit() {},
-    hostEl: { getBoundingClientRect: () => ({ width: 2880, height: 1080 }) },
+    hostEl: { getBoundingClientRect: () => ({ width: 2880, height: 1080 }), classList: { toggle() {} } },
     input: { mode: "auto", releaseAll() {}, reset() {}, setRemoteCursorHidden() {} },
     applyCursor() {}, cursorVisible: true,
   });
@@ -280,6 +348,8 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   s.attachPopout("B", q);
   assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 1080 }, { display: 1, maxShort: 720 }]);
   assert.equal(s.canvases[1].home, q);
+  s.setScaleMode("localFit");
+  assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 720 }], "不影响弹出窗口");
   // 对方把 B 拔掉了：关掉它的窗口
   s.onEvent({ type: "displays", displays: [displays[0]], current: 0, shown: [0] });
   assert.equal(q.closed, true);
@@ -436,7 +506,7 @@ test("720p 本地放大保留可见区域中心，不要求被控端改传 4K", 
   assert.equal(host.scrollTop, 0);
 });
 
-test("多屏本地放大：每一路按放大后的位置摆、相邻的正好接上；放大时不按窗口限制每一路的分辨率", () => {
+test("多屏本地缩放：按缩放后的位置摆放和定位指针，不按窗口限制每一路的分辨率", () => {
   const h = sessionHarness();
   const s = h.session;
   // 左边 1080p、右边 1280×1024，底边对齐
@@ -461,13 +531,20 @@ test("多屏本地放大：每一路按放大后的位置摆、相邻的正好�
   assert.deepEqual(b, { left: 2880, top: 84, width: 1920, height: 1536 });
   assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 0 }]);
 
-  // 回到适应窗口：缩进窗口里，又按显示区域限制分辨率
+  s.setScaleMode("native", 0.5);
+  assert.equal(s.screen.style.width, "1600px");
+  assert.deepEqual(plain(s.locate(1120, 284)), { stream: 1, x: 0.25, y: 0.5 });
+  s.setScaleMode("localFit");
+  assert.equal(s.screen.style.width, "2880px");
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 0 }]);
+
+  // 回到默认适应窗口：显示大小不变，又按显示区域限制分辨率
   s.setScaleMode("fit");
   assert.equal(s.screen.style.width, "2880px");
   assert.ok(s.wantedView().every((v: any) => v.maxShort > 0));
 });
 
-test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，适应窗口时不放大", () => {
+test("本地缩放的倍率限制在最小和最大一档之间，不是数的当 1，两种适应窗口都重置倍率", () => {
   const s = sessionHarness().session;
   Object.assign(s, { scaleMode: "fit", zoom: 1, interactive: true, hostEl: null });
   const state = () => [s.scaleMode, s.zoom];
@@ -477,7 +554,9 @@ test("本地放大的倍率夹在 1 和最大一档之间，不是数的当 1，
   assert.deepEqual(state(), ["native", 1]);
   s.setScaleMode("native", 2);
   s.setScaleMode("native", 0.2);
-  assert.deepEqual(state(), ["native", 1]);
+  assert.deepEqual(state(), ["native", 0.5]);
+  s.setScaleMode("localFit", 0.75);
+  assert.deepEqual(state(), ["localFit", 1]);
   s.setScaleMode("native", 3);
   s.setScaleMode("fit", 3);
   assert.deepEqual(state(), ["fit", 1]);

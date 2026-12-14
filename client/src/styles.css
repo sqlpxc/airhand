@@ -1310,9 +1310,13 @@ kbd {
   width: 360px;
 }
 .scale-menu {
-  width: 240px;
+  width: 272px;
   max-height: var(--pop-max-h, calc(100vh - 120px));
   overflow-y: auto;
+}
+.scale-levels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .scale-menu .dd-item:disabled {
   opacity: 0.45;

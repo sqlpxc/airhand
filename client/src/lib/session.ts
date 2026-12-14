@@ -8,7 +8,7 @@
 // * 解码器 optimizeForLatency，帧解码后立即绘制到 desynchronized Canvas，不排队等 vsync；
 // * 鼠标移动按 8ms 合并，按键/点击立即发送；
 // * 切到其它标签时限帧、限码率；控制台隐藏且没有可见弹窗时暂停视频，旧被控端仍按后台画质发送；
-// * 自适应模式尽量只缩放一次：按窗口大小请求分辨率（见 fit.ts）；用户选本地放大时才二次缩放；
+// * 默认按窗口大小请求分辨率，尽量只缩放一次（见 fit.ts）；本地缩放时只按画质上限请求，再由控制端缩放；
 // * 原始大小显示、画面比窗口大时，画面按滚屏方式跟着指针滚动（自动滚动 / 滚动条 / 边缘滚动，见 scroll-style.ts）；
 // * 多屏（可选，默认只看一个显示器）：同时看对方的好几个显示器，每个显示器一路画面、一个 canvas，
 //   按它们在对方桌面上的位置拼在一起（见 screens.ts），鼠标在哪一块上就操作哪个显示器；
@@ -71,10 +71,12 @@ import { ViewScroll } from "./scroll-style";
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
 export type DesktopMode = "desktop" | "viewOnly" | "application" | "extension";
 type VideoMode = "active" | "background" | "paused";
-export type ScaleMode = "fit" | "native";
-export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
-/** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
-export const ZOOM_LEVELS = [1.5, 2, 2.5, 3, 3.5, 4] as const;
+/** fit 和 localFit 都把画面放进窗口，只有 fit 按窗口限制串流分辨率；native 按固定倍率显示。 */
+export const SCALE_MODES = ["fit", "localFit", "native"] as const;
+export type ScaleMode = (typeof SCALE_MODES)[number];
+/** 固定倍率（1:1 单独列为“原始大小”） */
+export const ZOOM_LEVELS = [0.5, 0.75, 1.5, 2, 2.5, 3, 3.5, 4] as const;
+const MIN_ZOOM = ZOOM_LEVELS[0];
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
 
 export interface Stats {
@@ -181,7 +183,7 @@ export class RemoteSession implements GamepadTarget {
   audioError: string | null = null;
   settings: QualitySettings;
   scaleMode: ScaleMode = "fit";
-  /** 本地放大收到的画面；不改变被控端的编码分辨率 */
+  /** 本地缩放收到的画面；不改变画质设置 */
   zoom = 1;
   /** 双向同步剪贴板文本 */
   clipboardSync = true;
@@ -1030,7 +1032,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setScaleMode(m: ScaleMode, zoom = 1) {
-    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(1, Math.min(MAX_ZOOM, zoom)) : 1;
+    const nextZoom = m === "native" && Number.isFinite(zoom) ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom)) : 1;
     if (this.scaleMode === m && this.zoom === nextZoom) return;
     const host = this.hostEl;
     const beforeHost = host?.getBoundingClientRect();
@@ -1046,8 +1048,8 @@ export class RemoteSession implements GamepadTarget {
     this.scaleMode = m;
     this.zoom = nextZoom;
     host?.classList.toggle("native", this.nativeScale);
-    this.layout();
-    if (host && m === "fit") {
+    this.layout(true);
+    if (host && m !== "native") {
       host.scrollLeft = host.scrollTop = 0;
     } else if (host && beforeHost && focus) {
       const after = this.screen.getBoundingClientRect();
@@ -1075,14 +1077,14 @@ export class RemoteSession implements GamepadTarget {
   /**
    * 摆好每一路画面。主窗口：只有一路时和以前一样，画面在显示区域里 1:1 或等比缩放；好几路时按对方的显示器在桌面上的位置
    * 拼在一起、整体缩放到显示区域里（screens.ts），每一路在自己那一块里再 1:1 或等比缩放。
-   * 放在弹出窗口里的各自在自己的窗口里摆（layoutPopout）
+   * 放在弹出窗口里的各自在自己的窗口里摆（layoutPopout）。手动切换显示方式时立即更新请求，不等窗口停止缩放。
    */
-  private layout() {
+  private layout(now = false) {
     const main = this.layoutMain();
     for (const d of this.popouts.values()) this.layoutPopout(d);
     if (!main && !this.popouts.size) return;
     this.applyCursor();
-    this.updateView();
+    this.updateView(now);
   }
 
   /** 摆好主窗口里的那几路画面。画面不在页面上（例如切到了别的标签）时什么也不做，返回 false */
@@ -1092,7 +1094,7 @@ export class RemoteSession implements GamepadTarget {
     const dpr = devicePixelRatio || 1;
     const r = host.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) this.viewport = { w: Math.floor(r.width * dpr), h: Math.floor(r.height * dpr) };
-    // 画面的显示区域（设备像素；原始大小和本地放大时不按窗口缩小）
+    // 两种适应窗口的布局相同；固定倍率不受窗口大小限制。
     const area = this.nativeScale ? null : this.viewport;
     const zoom = this.nativeScale ? this.zoom : 1;
     const enhance = this.enhanceLevel;
@@ -1203,7 +1205,7 @@ export class RemoteSession implements GamepadTarget {
     this.view.setLayout(stream, shown, enhance);
   }
 
-  /** 原始大小（可滚动）显示 */
+  /** 固定倍率显示（包括 1:1，超出窗口时可滚动） */
   private get nativeScale() {
     return this.scaleMode === "native" && this.interactive;
   }
@@ -1312,19 +1314,19 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 想看的显示器，带着每一路按它在显示区域里的大小要的短边上限（见 fit.ts；不用缩小、原始大小显示、
-   * 还不知道显示区域时是 0：不限）。主窗口里的按主窗口算，弹出去的按它的窗口算。对方和画质设置里的上限取较严的
+   * 想看的显示器和每一路按显示区域要的短边上限（见 fit.ts）。0 表示不额外限制，画质设置里的上限仍然生效。
    */
   private wantedView(): StreamView[] {
     const ds = this.wanted();
     const limits = ds.map(() => 0);
-    const vp = this.viewport;
+    // 主窗口只有默认的适应窗口和总览缩略图按显示大小限分辨率。弹出的显示器仍按自己的窗口算。
+    const vp = this.interactive && this.scaleMode !== "fit" ? null : this.viewport;
     // 在主窗口里的是第几项
     const main = ds.map((_, k) => k).filter((k) => !this.homeOf(ds[k]));
     const infos = main.map((k) => this.displays[ds[k]]);
-    if (vp && !this.nativeScale && infos.length === 1) {
+    if (vp && infos.length === 1) {
       limits[main[0]] = viewMaxShort(infos[0].width, infos[0].height, vp.w, vp.h);
-    } else if (vp && !this.nativeScale && infos.length > 1) {
+    } else if (vp && infos.length > 1) {
       const { tiles } = layoutTiles(placeDisplays(infos), vp);
       infos.forEach((d, j) => (limits[main[j]] = viewMaxShort(d.width, d.height, tiles[j].w, tiles[j].h)));
     }
