@@ -720,6 +720,8 @@ class RemoteSession(
 
     fun setSurface(surface: Surface?) = decoder.setSurface(surface)
 
+    internal val surfaceFrames get() = decoder.surfaceFrames
+
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
         if (_phase.value != Phase.Live || (mode != Mode.CONTROL && extensionState.value != ExtensionState.ON)) return

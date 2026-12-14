@@ -2,6 +2,7 @@ package app.airhand.android.ui.session
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.PixelCopy
 import android.view.Surface
 import androidx.core.graphics.createBitmap
@@ -17,6 +18,8 @@ import kotlin.math.min
 
 // 横竖屏都留足采样点：竖着的 20:9 手机上，横向视频可能只占中间四分之一。
 private const val SIZE = 192
+private const val TICK_MS = 300L
+private val RETRY_MS = longArrayOf(1_200, 3_600)
 
 /** 缩略图里的有效区域，右边和下边不含。 */
 internal data class TvCrop(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -51,11 +54,10 @@ internal data class TvCrop(val left: Int, val top: Int, val right: Int, val bott
     }
 }
 
-internal class TvCropDetector {
+internal class TvCropDetector(private var current: TvCrop = TvCrop.FULL) {
     private val rows = IntArray(SIZE)
     private val columns = IntArray(SIZE)
     private var pending: TvCrop? = null
-    private var current = TvCrop.FULL
     val confirming get() = pending != null
 
     /** 连续两次边界相符才切换，忽略一格以内的抖动。黑场保持原样，连续读不到画面则退回完整显示。 */
@@ -129,18 +131,82 @@ internal class TvCropDetector {
 }
 
 /**
+ * PixelCopy 即使在后台发起，也可能让电视的渲染管线等 GPU 回读。平时只看帧计数：
+ * 被控端静止时会停发画面，开始 / 结束连续出帧时优先检查一次，其余时间低频复查。
+ */
+internal class TvCropSampler(initial: TvCrop = TvCrop.FULL) {
+    private val detector = TvCropDetector(initial)
+    private var frames = 0L
+    private var sampledFrames = 0L
+    private var playing = false
+    private var busyAt = 0L
+    private var lastFrameAt = 0L
+    private var nextAt = 0L
+    private var warmup = 0
+    private var quickRetry = false
+    private var failures = 0
+    private var slow = false
+
+    /** 每 [TICK_MS] 调用一次。进入连续播放的门槛比维持播放高，容忍短暂停顿。 */
+    fun due(now: Long, surfaceFrames: Long): Boolean {
+        val count = surfaceFrames - frames
+        frames = surfaceFrames
+        // 暂停的视频直接退回静止桌面，可能只来一帧。
+        val resumed = count > 0 && now - lastFrameAt >= 1_800
+        if (count > 0) lastFrameAt = now
+        if (count >= 2) busyAt = now
+        val active = count >= 3 || (playing && now - busyAt < 900)
+        if ((playing != active || resumed) && failures == 0) {
+            warmup = 0
+            nextAt = 0
+        }
+        playing = active
+        // 静止画面也要允许确认边界或重试失败的读取。
+        return now >= nextAt && (frames != sampledFrames || detector.confirming || failures > 0)
+    }
+
+    fun sample(pixels: IntArray?, now: Long, copyMs: Long): TvCrop {
+        sampledFrames = frames
+        val crop = detector.sample(pixels)
+        failures = if (pixels == null) failures + 1 else 0
+        if (copyMs >= 16) slow = true // 一次取样就用掉了 60 Hz 下约一帧的时间
+        // 一次只追加一次快速确认，避免边界一直变化时反而不停截图。
+        quickRetry = detector.confirming && !quickRetry
+        val interval = when {
+            quickRetry -> TICK_MS
+            failures > 0 -> RETRY_MS.getOrNull(failures - 1) ?: 30_000L
+            // 刚开始播放时可能是黑场，或播放器的控件还挡着黑边。
+            crop == TvCrop.FULL && warmup < RETRY_MS.size -> RETRY_MS[warmup++]
+            // 帧率和分辨率都没变时，也能发现新的黑边或退出视频。
+            slow -> 30_000L
+            else -> 12_000L
+        }
+        nextAt = now + interval
+        return crop
+    }
+}
+
+/**
  * 只取解码 Surface 的原帧，不会把电视菜单、视图缩放产生的黑边或上一次裁剪算进去。
  * 部分系统的 PixelCopy.request 本身会阻塞，取样和检测都不占 UI / 解码线程。
  */
-internal suspend fun watchTvCrop(surface: Surface, onCrop: (TvCrop) -> Unit) = withContext(Dispatchers.Default) {
+internal suspend fun watchTvCrop(
+    surface: Surface,
+    surfaceFrames: () -> Long,
+    initial: TvCrop,
+    onCrop: (TvCrop) -> Unit,
+) = withContext(Dispatchers.Default) {
     val handler = Handler(Looper.getMainLooper())
     val bitmap = createBitmap(SIZE, SIZE)
     val pixels = IntArray(SIZE * SIZE)
-    val detector = TvCropDetector()
-    var shown = TvCrop.FULL
+    val sampler = TvCropSampler(initial)
+    var shown = initial
     try {
-        delay(300)
-        while (isActive && surface.isValid) {
+        while (isActive) {
+            delay(TICK_MS)
+            val start = SystemClock.elapsedRealtime()
+            if (!sampler.due(start, surfaceFrames())) continue
+            if (!surface.isValid) break
             // 即使中途取消，也要等 PixelCopy 写完才能回收或复用同一张位图。
             val copied = try {
                 suspendCoroutine { c ->
@@ -149,13 +215,14 @@ internal suspend fun watchTvCrop(surface: Surface, onCrop: (TvCrop) -> Unit) = w
             } catch (_: RuntimeException) {
                 false
             }
+            if (!isActive || !surface.isValid) break
             if (copied) bitmap.getPixels(pixels, 0, SIZE, 0, 0, SIZE, SIZE)
-            val crop = detector.sample(if (copied) pixels else null)
+            val now = SystemClock.elapsedRealtime()
+            val crop = sampler.sample(if (copied) pixels else null, now, now - start)
             if (crop != shown) {
                 shown = crop
                 withContext(Dispatchers.Main) { onCrop(crop) }
             }
-            delay(if (detector.confirming) 300 else 800)
         }
     } finally {
         bitmap.recycle()

@@ -1,6 +1,7 @@
 package app.airhand.android.ui.session
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -121,5 +122,118 @@ class TvAutoCropTest {
         assertEquals(TvCrop.FULL, detector.sample(null))
         detector.sample(video)
         assertEquals(landscapeInPortrait, detector.sample(video))
+    }
+
+    @Test
+    fun staticSurfaceIsOnlyReadForInitialDetectionAndConfirmation() {
+        val sampler = TvCropSampler()
+        val video = picture(landscapeInPortrait)
+        assertFalse(sampler.due(300, 0))
+        assertTrue(sampler.due(600, 1))
+        assertEquals(TvCrop.FULL, sampler.sample(video, 600, 0))
+        assertTrue(sampler.due(900, 1))
+        assertEquals(landscapeInPortrait, sampler.sample(video, 900, 0))
+        for (now in 1200L..60_000L step 300) assertFalse(sampler.due(now, 1))
+    }
+
+    @Test
+    fun aSingleFrameAfterPausingCanExitTheVideo() {
+        val sampler = TvCropSampler(landscapeInPortrait)
+        val phone = picture(TvCrop.FULL)
+        assertTrue(sampler.due(300, 1))
+        sampler.sample(picture(landscapeInPortrait), 300, 0)
+        for (now in 600L..3000L step 300) assertFalse(sampler.due(now, 1))
+        assertTrue(sampler.due(3300, 2))
+        sampler.sample(phone, 3300, 0)
+        assertTrue(sampler.due(3600, 2))
+        assertEquals(TvCrop.FULL, sampler.sample(phone, 3600, 0))
+    }
+
+    @Test
+    fun unlockingKeepsThePreviousCropUntilTheNewPictureIsConfirmed() {
+        val sampler = TvCropSampler(landscapeInPortrait)
+        val phone = picture(TvCrop.FULL)
+        assertTrue(sampler.due(300, 1200))
+        assertEquals(landscapeInPortrait, sampler.sample(phone, 300, 0))
+        assertTrue(sampler.due(600, 1200))
+        assertEquals(TvCrop.FULL, sampler.sample(phone, 600, 0))
+    }
+
+    @Test
+    fun steadyPlaybackNeedsFewReadbacksEvenWithoutBarsAndBacksOffOnSlowTvs() {
+        fun copiesInFirstMinute(area: TvCrop, copyMs: Long): Int {
+            val sampler = TvCropSampler()
+            val pixels = picture(area)
+            var copies = 0
+            var now = 300L
+            while (now < 60_000) {
+                if (sampler.due(now, now * 30 / 1000)) {
+                    copies++
+                    now += copyMs
+                    sampler.sample(pixels, now, copyMs)
+                }
+                now += 300
+            }
+            return copies
+        }
+        for (area in listOf(landscapeInPortrait, TvCrop.FULL)) {
+            val fast = copiesInFirstMinute(area, 2)
+            val slow = copiesInFirstMinute(area, 40)
+            assertTrue(fast in 2..7)
+            assertTrue(slow in 2..4 && slow < fast)
+        }
+    }
+
+    @Test
+    fun startingAndStoppingPlaybackWakeDetectionWithoutWaitingForPeriodicCheck() {
+        val sampler = TvCropSampler()
+        val phone = picture(TvCrop.FULL)
+        val video = picture(landscapeInPortrait)
+        assertTrue(sampler.due(300, 1))
+        sampler.sample(phone, 300, 0)
+        assertTrue(sampler.due(600, 10))
+        sampler.sample(video, 600, 0)
+        assertTrue(sampler.due(900, 19))
+        assertEquals(landscapeInPortrait, sampler.sample(video, 900, 0))
+        // 短暂停顿不重新截图，退出视频后停在最后一帧也能恢复完整显示。
+        assertFalse(sampler.due(1200, 19))
+        assertFalse(sampler.due(1500, 28))
+        assertFalse(sampler.due(1800, 28))
+        assertFalse(sampler.due(2100, 28))
+        assertTrue(sampler.due(2400, 28))
+        sampler.sample(phone, 2400, 0)
+        assertTrue(sampler.due(2700, 28))
+        assertEquals(TvCrop.FULL, sampler.sample(phone, 2700, 0))
+    }
+
+    @Test
+    fun constantFrameRateStillDetectsChangedBorders() {
+        val sampler = TvCropSampler()
+        val video = picture(landscapeInPortrait)
+        val phone = picture(TvCrop.FULL)
+        var crop = TvCrop.FULL
+        for (now in 300L..33_000L step 300) {
+            if (sampler.due(now, now / 30)) {
+                crop = sampler.sample(if (now < 1500) video else phone, now, 40)
+            }
+            if (now == 1200L) assertEquals(landscapeInPortrait, crop)
+        }
+        assertEquals(TvCrop.FULL, crop)
+    }
+
+    @Test
+    fun repeatedFailuresBackOffButCanRecoverOnTheSameFrame() {
+        val sampler = TvCropSampler()
+        val video = picture(landscapeInPortrait)
+        var copies = 0
+        var crop = TvCrop.FULL
+        for (now in 300L..40_000L step 300) {
+            if (sampler.due(now, 1)) {
+                copies++
+                crop = sampler.sample(if (now < 10_000) null else video, now, 0)
+            }
+            if (now == 9900L) assertEquals(3, copies)
+        }
+        assertEquals(landscapeInPortrait, crop)
     }
 }

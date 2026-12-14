@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,6 +110,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
 
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
+    var cropLocked by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf(true) }
     var confirmExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -127,8 +130,17 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
         video?.let { view.setVideoSize(it.first, it.second) }
         if (settings.tvScale == ScaleMode.AUTO && phase == RemoteSession.Phase.Live && video != null) {
             view.videoSurface.collectLatest { source ->
-                if (source == null) view.setTvScale(ScaleMode.AUTO)
-                else watchTvCrop(source) { view.setTvScale(ScaleMode.AUTO, it) }
+                cropLocked = false
+                view.setTvScale(ScaleMode.AUTO)
+                if (source == null) return@collectLatest
+                // 锁定时停止取样；解锁后从当前裁剪继续，不先闪回整帧。
+                var crop = TvCrop.FULL
+                snapshotFlow { cropLocked }.collectLatest { locked ->
+                    if (!locked) watchTvCrop(source, session::surfaceFrames, crop) {
+                        crop = it
+                        view.setTvScale(ScaleMode.AUTO, it)
+                    }
+                }
             }
         }
     }
@@ -252,6 +264,8 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
                 name,
                 info,
                 onInfo = { info = !info },
+                cropLocked = cropLocked,
+                onCropLock = { cropLocked = !cropLocked },
                 onDisplay = { switchDisplay(1) },
                 onDisconnect = {
                     menu = false
@@ -314,6 +328,8 @@ private fun TvMenu(
     name: String,
     info: Boolean,
     onInfo: () -> Unit,
+    cropLocked: Boolean,
+    onCropLock: () -> Unit,
     onDisplay: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
@@ -379,6 +395,12 @@ private fun TvMenu(
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
             val next = ScaleMode.entries[(settings.tvScale.ordinal + 1) % ScaleMode.entries.size]
             app.updateSettings { it.copy(tvScale = next) }
+        }
+        if (settings.tvScale == ScaleMode.AUTO) {
+            TvMenuItem(
+                Icons.Outlined.Lock, stringResource(R.string.tv_lock_crop),
+                stringResource(if (cropLocked) R.string.on else R.string.off), onClick = onCropLock,
+            )
         }
         TvMenuItem(Icons.Outlined.Info, stringResource(R.string.tv_info), stringResource(if (info) R.string.on else R.string.off)) { onInfo() }
         // 手柄：对方说了它能不能接才显示（电脑能接，手机不能）

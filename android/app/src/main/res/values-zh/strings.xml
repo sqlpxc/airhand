@@ -692,6 +692,7 @@
     <string name="tv_device_delete_hint">删除设备：按设备右边的删除按钮，或者在设备上长按确认键 / 按菜单键</string>
     <string name="tv_scale">画面缩放</string>
     <string name="tv_scale_auto">自动裁黑边</string>
+    <string name="tv_lock_crop">锁定当前裁剪</string>
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
