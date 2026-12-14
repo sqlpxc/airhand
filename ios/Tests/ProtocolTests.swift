@@ -102,6 +102,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertTrue(same(Commands.clipboard(3, "hi"), find("clipboard")))
         XCTAssertTrue(same(Commands.privacy(3, true), find("privacy")))
         XCTAssertTrue(same(Commands.extend(3, true), find("extend")))
+        XCTAssertTrue(same(Commands.orientExtension(3, false), find("orientExtension")))
         // 远程终端（TerminalSession）
         XCTAssertTrue(same(Commands.terminalOpen(3, 1, cols: 120, rows: 40, resume: (token: String(repeating: "0f", count: 16), offset: 4096)),
                            find("terminalOpen")))
@@ -158,6 +159,23 @@ final class ProtocolTests: XCTestCase {
             Input.append(&pending, e)
         }
         XCTAssertEqual(pending.compactMap { $0.int("leftX") }, [2, 3, 0])
+    }
+
+    func testExtensionPresetsAndOrientation() {
+        let phone = ExtensionResolution(width: 1080, height: 2400)
+        let wide = ExtensionResolution(width: 2400, height: 1080)
+        XCTAssertEqual(phone.presets, wide.presets)
+        XCTAssertEqual(Array(phone.presets.prefix(2)), [wide, phone])
+        XCTAssertEqual(phone.presets.count, 8)
+        for size in phone.presets {
+            XCTAssertTrue(size.valid)
+            XCTAssertEqual(max(size.width, size.height) * 9, min(size.width, size.height) * 20)
+        }
+        XCTAssertEqual(phone.selecting(.landscape, screen: phone), wide)
+        XCTAssertTrue(wide.selecting(.follow, screen: phone).follow)
+        XCTAssertFalse(wide.selecting(.follow, screen: phone).landscape)
+        XCTAssertEqual(ExtensionResolution(width: 400, height: 400).presets.count, 1)
+        XCTAssertTrue(ExtensionResolution(width: 0, height: 0).presets.isEmpty)
     }
 
     func testExtensionStates() {

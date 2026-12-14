@@ -8,7 +8,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { closeTab, fmtCode, openSession, toggleFullscreen } from "../lib/actions";
+import { closeTab, fmtCode, openSession, toggleFullscreen, watchLocalScreen } from "../lib/actions";
+import { ORIENTATIONS } from "../lib/connection-form";
 import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
@@ -155,6 +156,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
   }, [s]);
   const toggleMenu = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
 
+  const followScreen = s.extension?.follow && s.extensionRotatable && s.extensionState === "on" && s.state === "live" && s.sid !== null;
+  useEffect(() => {
+    if (followScreen) return watchLocalScreen(({ width, height }) => {
+      if (s.extension?.follow && width !== height) s.orientExtension(width > height);
+    });
+  }, [s, followScreen, s.extension?.width]);
+
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 2400);
@@ -295,9 +303,28 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </>
           )}
-          {s.extension && <span className="badge" title={t("extension.on")}>
-            <IconExtension size={16} />{t("connect.extension")} · {s.extension.width}×{s.extension.height}
-          </span>}
+          {s.extension && (
+            <div className="menu-anchor">
+              <button className="tb-btn" title={t("extension.orientation")} aria-expanded={menu === "display"}
+                disabled={!live || s.extensionState !== "on" || s.extension.width === s.extension.height}
+                onClick={() => toggleMenu("display")}>
+                <IconExtension size={16} /><span>{t("connect.extension")} · {s.extension.width}×{s.extension.height}</span>
+                <IconChevron size={14} />
+              </button>
+              {menu === "display" && (
+                <Dropdown onClose={closeMenu} className="display-menu">
+                  {s.extensionRotatable ? ORIENTATIONS.map((mode) => (
+                    <button key={mode} className={`dd-item ${s.extensionOrientation === mode ? "active" : ""}`}
+                      aria-pressed={s.extensionOrientation === mode}
+                      onClick={() => { s.setExtensionOrientation(mode); closeMenu(); }}>
+                      {t(`extension.${mode}`)}
+                    </button>
+                  )) : <div className="dd-foot muted small">{t(s.extensionShared ? "extension.shared" : "extension.update")}</div>}
+                  <div className="dd-foot muted small">{t("extension.on")}</div>
+                </Dropdown>
+              )}
+            </div>
+          )}
           {!s.extension && s.displays.length > 1 && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>

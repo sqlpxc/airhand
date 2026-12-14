@@ -414,6 +414,14 @@
     <string name="extension_resolution">扩展屏分辨率</string>
     <string name="extension_local">使用本机屏幕分辨率</string>
     <string name="extension_custom">自定义</string>
+    <string name="extension_presets">选择分辨率预设</string>
+    <string name="extension_native">本机</string>
+    <string name="extension_follow">跟随本机</string>
+    <string name="extension_landscape">横屏</string>
+    <string name="extension_portrait">竖屏</string>
+    <string name="extension_auto">扩展屏跟随本机方向</string>
+    <string name="extension_shared">多人共用扩展屏时不能切换方向</string>
+    <string name="extension_update">更新被控端后可在连接中切换扩展屏方向</string>
     <string name="extension_width">宽度 (px)</string>
     <string name="extension_height">高度 (px)</string>
     <string name="extension_invalid">请使用自定义分辨率，宽和高均为 320–8192 的整数，总像素不超过 8192 × 4320。</string>

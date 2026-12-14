@@ -39,7 +39,6 @@ import {
   type MicState,
   type Platform,
   type PrivacyState,
-  type ExtensionResolution,
   type ExtensionState,
   type GamepadSupport,
   type StreamView,
@@ -52,6 +51,7 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
+import { oriented, type ExtensionChoice, type Orientation } from "./connection-form";
 import { RemoteInput } from "./input";
 import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
@@ -211,9 +211,11 @@ export class RemoteSession implements GamepadTarget {
   privacyWarning = false;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
-  /** 状态由被控端确认；分辨率在首次连接和重连的握手中保持不变。 */
+  /** 重连沿用被控端确认的宽高。是否跟随本机方向只在控制端保存。 */
   extensionState: ExtensionState | null = null;
-  readonly extension?: ExtensionResolution;
+  extension?: ExtensionChoice;
+  extensionRotatable = false;
+  extensionShared = false;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
@@ -348,7 +350,7 @@ export class RemoteSession implements GamepadTarget {
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
     pairing?: string | null,
     mode: DesktopMode = "desktop",
-    extension?: ExtensionResolution,
+    extension?: ExtensionChoice,
   ) {
     this.mode = mode;
     if (mode === "extension") {
@@ -501,6 +503,7 @@ export class RemoteSession implements GamepadTarget {
     this.privacyDetail = null;
     this.privacyWarning = false;
     this.extensionState = null;
+    this.extensionRotatable = this.extensionShared = false;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -526,7 +529,7 @@ export class RemoteSession implements GamepadTarget {
           audio,
           view,
           privacy: !this.viewOnly && !this.extension && this.privacyWanted,
-          ...(this.extension && { extension: this.extension }),
+          ...(this.extension && { extension: { width: this.extension.width, height: this.extension.height } }),
           ...(this.viewOnly && { viewOnly: true }),
           ...(this.application && { application: true }),
         },
@@ -798,6 +801,11 @@ export class RemoteSession implements GamepadTarget {
       case "extension": {
         if (!this.extension) return;
         this.extensionState = ev.state;
+        this.extensionShared = !!ev.shared;
+        this.extensionRotatable = typeof ev.landscape === "boolean" && !ev.shared;
+        if (typeof ev.landscape === "boolean") {
+          this.extension = { ...this.extension, ...oriented(this.extension, ev.landscape) };
+        }
         this.applyCursor();
         break;
       }
@@ -1457,6 +1465,26 @@ export class RemoteSession implements GamepadTarget {
     if (v) this.micError = null;
     this.syncMic();
     this.emit();
+  }
+
+  get extensionOrientation(): Orientation {
+    return this.extension?.follow ? "follow"
+      : this.extension && this.extension.width > this.extension.height ? "landscape" : "portrait";
+  }
+
+  setExtensionOrientation(mode: Orientation) {
+    if (!this.extension || !this.extensionRotatable || this.extensionState !== "on") return;
+    this.extension = { ...this.extension, follow: mode === "follow" };
+    if (mode !== "follow") this.orientExtension(mode === "landscape");
+    this.emit();
+  }
+
+  /** 实际方向以被控端确认的为准，重连也用它。 */
+  orientExtension(landscape: boolean) {
+    if (!this.extension || !this.extensionRotatable || this.extensionState !== "on"
+      || this.sid === null || this.disposed || this.state !== "live"
+      || (this.extension.width > this.extension.height) === landscape) return;
+    this.command({ cmd: "orientExtension", sid: this.sid, landscape });
   }
 
   /**

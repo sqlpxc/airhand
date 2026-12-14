@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -73,7 +74,7 @@ class RemoteSession(
     hostKey: String? = null,
     /** 配对码（对方要求配对、或者对方的身份变了要重新配对时用户输入的），只用于这一次连接 */
     pairing: String? = null,
-    val extension: ExtensionResolution? = null,
+    extension: ExtensionResolution? = null,
 ) {
     /** 电视原本就支持手柄，和在握手中明确禁止所有操作的「仅观看」不同。 */
     enum class Mode { CONTROL, VIEW_ONLY, EXTENSION, TV }
@@ -105,7 +106,16 @@ class RemoteSession(
     val hello = MutableStateFlow<HostHello?>(null)
     val displays = MutableStateFlow<List<DisplayInfo>>(emptyList())
     val currentDisplay = MutableStateFlow(0)
-    val extensionState = MutableStateFlow<ExtensionState?>(null)
+    data class ExtensionDisplay(
+        val size: ExtensionResolution,
+        val state: ExtensionState? = null,
+        val supported: Boolean = false,
+        val shared: Boolean = false,
+    ) {
+        val canRotate get() = supported && !shared && state == ExtensionState.ON
+    }
+    val extensionDisplay = MutableStateFlow(extension?.let { ExtensionDisplay(it) })
+    val extension get() = extensionDisplay.value?.size
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
     val decoderStats = MutableStateFlow<DecoderStats?>(null)
@@ -313,7 +323,7 @@ class RemoteSession(
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
                     hostMute.value = null
-                    extensionState.value = null
+                    extensionDisplay.update { it?.let { display -> ExtensionDisplay(display.size) } }
                     resetPrivacy()
                     resetGamepads()
                     decoder.resetStream()
@@ -594,7 +604,14 @@ class RemoteSession(
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
             "extension" -> {
-                if (extension != null) extensionState.value = ExtensionState.fromWire(e.optStringOrNull("state"))
+                val state = ExtensionState.fromWire(e.optStringOrNull("state"))
+                val wide = e.opt("landscape") as? Boolean
+                extensionDisplay.update { old ->
+                    old?.let {
+                        val size = if (wide == null) it.size else it.size.oriented(wide)
+                        ExtensionDisplay(size, state, wide != null, e.optBoolean("shared"))
+                    }
+                }
             }
             "hostMute" -> {
                 if (viewOnly) return
@@ -724,7 +741,7 @@ class RemoteSession(
 
     /** 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并 */
     fun input(events: List<Any>, now: Boolean = true) {
-        if (_phase.value != Phase.Live || (mode != Mode.CONTROL && extensionState.value != ExtensionState.ON)) return
+        if (_phase.value != Phase.Live || (mode != Mode.CONTROL && extensionDisplay.value?.state != ExtensionState.ON)) return
         sender.send(events, now)
         if (events.any { (it as? JSONObject)?.optString("type") == "releaseAll" }) onReleaseAll?.invoke()
     }
@@ -786,6 +803,18 @@ class RemoteSession(
         decoderFailure.value = null
         negotiate(hello.value?.codecs ?: Codec.PRIORITY)
         command { Commands.keyframe(it) }
+    }
+
+    fun followExtension(follow: Boolean) {
+        extensionDisplay.update { d ->
+            if (d?.canRotate == true) d.copy(size = d.size.copy(follow = follow)) else d
+        }
+    }
+
+    fun orientExtension(landscape: Boolean) {
+        val display = extensionDisplay.value ?: return
+        if (_phase.value != Phase.Live || !display.canRotate || display.size.landscape == landscape) return
+        command { Commands.orientExtension(it, landscape) }
     }
 
     fun selectDisplay(index: Int) {

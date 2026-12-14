@@ -159,6 +159,13 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Extend { sid: 3, on: true },
         ),
         (
+            json!({ "cmd": "orientExtension", "sid": 3, "landscape": false }),
+            Command::OrientExtension {
+                sid: 3,
+                landscape: false,
+            },
+        ),
+        (
             json!({ "cmd": "clipboard", "sid": 3, "text": "hi" }),
             Command::Clipboard {
                 sid: 3,

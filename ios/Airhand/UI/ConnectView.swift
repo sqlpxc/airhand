@@ -1,6 +1,19 @@
 import SwiftUI
 import UIKit
 
+struct ExtensionOrientationPicker: View {
+    @Binding var selection: ExtensionOrientation
+
+    var body: some View {
+        Picker(L.t("extension_orientation"), selection: $selection) {
+            ForEach(ExtensionOrientation.allCases, id: \.self) { mode in
+                Text(L.t("extension_\(mode.rawValue)")).tag(mode)
+            }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
 /// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
 struct ConnectView: View {
     @Bindable var app: AppModel
@@ -11,8 +24,11 @@ struct ConnectView: View {
     @State private var deleting: SavedDevice?
     @State private var closingTerminal: TerminalSession?
     @State private var matchScreen = true
-    @State private var width = "1920"
-    @State private var height = "1080"
+    @State private var localOrientation = ExtensionOrientation.follow
+    @State private var measuredScreen: ExtensionResolution?
+    @State private var followCustom = false
+    @State private var width = ""
+    @State private var height = ""
     @State private var sizeError = false
 
     var body: some View {
@@ -41,6 +57,7 @@ struct ConnectView: View {
             .background(background)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in measuredScreen = screenResolution }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
@@ -164,37 +181,80 @@ struct ConnectView: View {
         let screen = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.screen }.first ?? UIScreen.main
         let px = screen.nativeBounds.size
         let landscape = screen.bounds.width > screen.bounds.height
-        return ExtensionResolution(width: Int(landscape ? px.height : px.width), height: Int(landscape ? px.width : px.height))
+        return ExtensionResolution(width: Int(px.width), height: Int(px.height)).oriented(landscape)
+    }
+
+    private func chosenSize(_ screen: ExtensionResolution) -> ExtensionResolution {
+        if matchScreen { return screen.selecting(localOrientation, screen: screen) }
+        let size = ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0, follow: followCustom)
+        return followCustom ? size.oriented(screen.landscape) : size
+    }
+
+    private func setCustom(_ size: ExtensionResolution) {
+        width = String(size.width)
+        height = String(size.height)
+        followCustom = size.follow
+        sizeError = false
+    }
+
+    private func presetTitle(_ size: ExtensionResolution, screen: ExtensionResolution) -> String {
+        var text = "\(size.width) × \(size.height)"
+        if size.width != size.height { text += " · " + L.t(size.landscape ? "extension_landscape" : "extension_portrait") }
+        if size == screen.oriented(size.landscape) { text += " · " + L.t("extension_native") }
+        return text
     }
 
     private var resolutionFields: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let screen = measuredScreen ?? screenResolution
+        let size = chosenSize(screen)
+        return VStack(alignment: .leading, spacing: 8) {
             Text(L.t("extension_resolution")).font(.subheadline.weight(.medium))
             Picker(L.t("extension_resolution"), selection: $matchScreen) {
                 Text(L.t("extension_local")).tag(true)
                 Text(L.t("extension_custom")).tag(false)
             }
             .pickerStyle(.segmented)
-            .onChange(of: matchScreen) { sizeError = false }
+            .onChange(of: matchScreen) {
+                if !matchScreen && width.isEmpty && height.isEmpty {
+                    let local = screen.selecting(localOrientation, screen: screen)
+                    setCustom(local.valid ? ExtensionResolution(width: local.width, height: local.height) : screen.presets.first ?? screen)
+                }
+                sizeError = false
+            }
             if matchScreen {
-                let size = screenResolution
                 Text(verbatim: "\(size.width) × \(size.height) px").monospacedDigit().font(.footnote)
             } else {
-                HStack(spacing: 12) {
-                    dimension("extension_width", value: $width)
-                    dimension("extension_height", value: $height)
+                if !screen.presets.isEmpty {
+                    Menu(L.t("extension_presets")) {
+                        ForEach(screen.presets, id: \.self) { preset in
+                            Button(presetTitle(preset, screen: screen)) { setCustom(preset) }
+                        }
+                    }
                 }
+                HStack(spacing: 12) {
+                    dimension("extension_width", value: $width, shown: size.width, size: size)
+                    dimension("extension_height", value: $height, shown: size.height, size: size)
+                }
+            }
+            if size.valid && size.width != size.height {
+                ExtensionOrientationPicker(selection: Binding(get: { size.orientation }, set: { mode in
+                    if matchScreen { localOrientation = mode }
+                    else { setCustom(size.selecting(mode, screen: screen)) }
+                }))
             }
             Text(L.t(sizeError ? "extension_invalid" : "extension_off"))
                 .font(.footnote).foregroundStyle(sizeError ? Theme.bad : Theme.sub)
         }
     }
 
-    private func dimension(_ label: String, value: Binding<String>) -> some View {
+    private func dimension(_ label: String, value: Binding<String>, shown: Int, size: ExtensionResolution) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(L.t(label)).font(.caption)
-            TextField(L.t(label), text: value).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-                .onChange(of: value.wrappedValue) { sizeError = false }
+            TextField(L.t(label), text: Binding(get: { followCustom ? String(shown) : value.wrappedValue }, set: { text in
+                if followCustom { setCustom(ExtensionResolution(width: size.width, height: size.height)) }
+                value.wrappedValue = text
+                sizeError = false
+            })).keyboardType(.numberPad).textFieldStyle(.roundedBorder)
         }
     }
 
@@ -306,7 +366,7 @@ struct ConnectView: View {
 
     private func openDevice(_ code: String) {
         if app.settings.preferExtension {
-            let size = matchScreen ? screenResolution : ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0)
+            let size = chosenSize(screenResolution)
             guard size.valid else { sizeError = true; return }
             app.connect(code: code, extensionSize: size)
         } else {

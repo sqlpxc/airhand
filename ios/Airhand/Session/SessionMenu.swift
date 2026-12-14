@@ -29,6 +29,19 @@ struct SessionMenu: View {
                 VStack(alignment: .leading, spacing: 18) {
                     header
                     tiles
+                    if let size = session.extensionSize, size.width != size.height, session.extensionState == .on {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(L.t("extension_orientation")) · \(size.width) × \(size.height) px").font(.subheadline)
+                            if session.extensionRotatable {
+                                ExtensionOrientationPicker(selection: Binding(
+                                    get: { size.orientation }, set: session.setExtensionOrientation
+                                ))
+                            } else {
+                                Text(L.t(session.extensionShared ? "extension_shared" : "extension_update"))
+                                    .font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                        }
+                    }
                     pages
                 }
                 .padding(.horizontal, 18)

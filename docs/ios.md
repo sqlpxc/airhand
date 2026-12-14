@@ -20,10 +20,10 @@ The UI follows the system language (Chinese / English), dark theme.
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved device to open a command line without streaming the screen. The filled button shows what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
-- **[Extend display](usage.md#wireless-second-display)**: match this screen or enter a custom width and height before entering the code or tapping a saved computer.
+- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Under **Second display orientation** in the session menu, switch between landscape and portrait or select **Auto-rotate**.
 - The remote screen is full-screen. The **menu button** snaps to the left or right edge when you finish dragging it and shrinks to a thin line after a short pause. Hover over the line to expand it. Tap the button or line to open the menu, or drag either to move it
 - The menu shows the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors), privacy mode (when the remote is Windows or a Mac) and game controls
-- On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
+- Outside **Extend display**, iPhone follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
 
 ### Gestures
 

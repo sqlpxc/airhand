@@ -118,6 +118,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
@@ -178,7 +179,8 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
-    val extension by session.extensionState.collectAsState()
+    val extendedDisplay by session.extensionDisplay.collectAsState()
+    val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
@@ -200,6 +202,15 @@ fun PhoneSession(
     }
     LaunchedEffect(extension) {
         if (extension == ExtensionState.ON) view.fit()
+    }
+    extendedDisplay?.takeIf { it.canRotate && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val screen = screenResolution()
+        LaunchedEffect(display, screen) {
+            if (screen.width != screen.height && display.size.landscape != screen.landscape) {
+                delay(250)
+                if (session.extension?.follow == true) session.orientExtension(screen.landscape)
+            }
+        }
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
@@ -580,6 +591,8 @@ private fun QuickControls(
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
+    val extension by session.extensionDisplay.collectAsState()
+    val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
 
     Row(Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -629,8 +642,8 @@ private fun QuickControls(
             active = audioOn,
         ) { session.setAudio(!audioOn) }
         Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
+            if (rotateFromLandscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            stringResource(if (rotateFromLandscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
             cell,
             onClick = onRotate,
         )
@@ -645,6 +658,21 @@ private fun QuickControls(
             ModeCard(Icons.Outlined.TouchApp, stringResource(R.string.mode_touch),
                 stringResource(if (session.os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
                 mode == UiMode.TOUCH, cell) { onMode(UiMode.TOUCH) }
+        }
+    }
+    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
+        if (display.canRotate) {
+            ToggleRow(
+                title = stringResource(R.string.extension_auto),
+                desc = "${display.size.width} × ${display.size.height} px",
+                checked = display.size.follow,
+                onChange = session::followExtension,
+            )
+        } else {
+            Text(
+                stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
     if (onFit != null) MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc), onFit)
@@ -968,7 +996,7 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
-    ToggleRow(
+    if (session.extension == null) ToggleRow(
         title = stringResource(R.string.auto_rotate),
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,

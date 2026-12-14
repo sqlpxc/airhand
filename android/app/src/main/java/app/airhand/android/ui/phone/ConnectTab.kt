@@ -4,7 +4,6 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.view.Surface
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,7 +71,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,6 +101,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.terminal.TerminalActivity
 import app.airhand.android.ui.theme.Brand
@@ -119,21 +118,6 @@ private val DeviceAction.label get() = when (this) {
 
 private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
 private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsKind.IOS
-
-/** Display.Mode 按设备的自然方向报告物理像素，旋转 90/270 度时交换宽高。 */
-@Composable
-private fun screenResolution(): ExtensionResolution {
-    val display = LocalView.current.display
-    val config = LocalConfiguration.current
-    val metrics = LocalContext.current.resources.displayMetrics
-    return remember(display, config) {
-        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
-        val mode = display.mode
-        if (display.rotation == Surface.ROTATION_90 || display.rotation == Surface.ROTATION_270) {
-            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
-        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
-    }
-}
 
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
@@ -167,10 +151,25 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     // 配对重试沿用原会话的连接方式（null 是终端），不用可能已改变的首页选项。
     var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
     var matchScreen by rememberSaveable { mutableStateOf(true) }
-    var width by rememberSaveable { mutableStateOf("1920") }
-    var height by rememberSaveable { mutableStateOf("1080") }
+    var localLandscape by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var followCustom by rememberSaveable { mutableStateOf(false) }
+    var width by rememberSaveable { mutableStateOf("") }
+    var height by rememberSaveable { mutableStateOf("") }
     var sizeError by remember { mutableStateOf(false) }
     val screen = screenResolution()
+    val presets = remember(screen) { screen.presets() }
+    val custom = ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
+    val chosenSize = when {
+        matchScreen -> screen.oriented(localLandscape ?: screen.landscape, follow = localLandscape == null)
+        followCustom -> custom.oriented(screen.landscape, follow = true)
+        else -> custom
+    }
+    fun setCustom(size: ExtensionResolution) {
+        width = size.width.toString()
+        height = size.height.toString()
+        followCustom = size.follow
+        sizeError = false
+    }
     var deleting by remember { mutableStateOf<SavedDevice?>(null) }
     var closingTerminal by remember { mutableStateOf<TerminalSession?>(null) }
     val clipHasText = rememberClipHasText()
@@ -218,9 +217,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         val resolution = if (mode == Mode.EXTENSION) {
             // 从其他模式的菜单打开扩展屏时，不能使用当前看不见的自定义输入。
-            val size = if (selected != Mode.EXTENSION || matchScreen) screen else {
-                ExtensionResolution(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
-            }
+            val size = if (selected != Mode.EXTENSION) screen.copy(follow = true) else chosenSize
             if (!size.valid) {
                 sizeError = true
                 return
@@ -391,20 +388,31 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                             ModeButton(matchScreen, enabled, { matchScreen = true; sizeError = false }, Modifier.weight(1f)) {
                                 Text(stringResource(R.string.extension_local))
                             }
-                            ModeButton(!matchScreen, enabled, { matchScreen = false; sizeError = false }, Modifier.weight(1f)) {
+                            ModeButton(!matchScreen, enabled, {
+                                if (width.isEmpty() && height.isEmpty()) {
+                                    setCustom(if (chosenSize.valid) chosenSize.copy(follow = false) else presets.firstOrNull() ?: screen)
+                                }
+                                matchScreen = false
+                                sizeError = false
+                            }, Modifier.weight(1f)) {
                                 Text(stringResource(R.string.extension_custom))
                             }
                         }
                         if (matchScreen) {
-                            Text("${screen.width} × ${screen.height} px", style = MaterialTheme.typography.bodySmall)
+                            Text("${chosenSize.width} × ${chosenSize.height} px", style = MaterialTheme.typography.bodySmall)
                         } else {
+                            if (presets.isNotEmpty()) ResolutionPresets(screen, presets, enabled, ::setCustom)
+                            val shownWidth = if (followCustom) chosenSize.width.toString() else width
+                            val shownHeight = if (followCustom) chosenSize.height.toString() else height
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 for (isWidth in listOf(true, false)) {
                                     OutlinedTextField(
-                                        value = if (isWidth) width else height,
+                                        value = if (isWidth) shownWidth else shownHeight,
                                         onValueChange = {
                                             if (it.all(Char::isDigit)) {
-                                                if (isWidth) width = it else height = it
+                                                width = if (isWidth) it else shownWidth
+                                                height = if (isWidth) shownHeight else it
+                                                followCustom = false
                                                 sizeError = false
                                             }
                                         },
@@ -412,6 +420,19 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                         singleLine = true, enabled = enabled, isError = sizeError, modifier = Modifier.weight(1f),
                                     )
+                                }
+                            }
+                        }
+                        if (chosenSize.valid && chosenSize.width != chosenSize.height) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                for ((wide, label) in listOf(null to R.string.extension_follow,
+                                    true to R.string.extension_landscape, false to R.string.extension_portrait)) {
+                                    val active = if (chosenSize.follow) wide == null else wide == chosenSize.landscape
+                                    ModeButton(active, enabled, {
+                                        if (matchScreen) localLandscape = wide
+                                        else setCustom(chosenSize.oriented(wide ?: screen.landscape, follow = wide == null))
+                                        sizeError = false
+                                    }, Modifier.weight(1f)) { Text(stringResource(label)) }
                                 }
                             }
                         }
@@ -623,6 +644,32 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 }) { Text(stringResource(R.string.open_settings)) }
             },
         )
+    }
+}
+
+@Composable
+private fun ResolutionPresets(
+    screen: ExtensionResolution,
+    presets: List<ExtensionResolution>,
+    enabled: Boolean,
+    onSelect: (ExtensionResolution) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) { Text(stringResource(R.string.extension_presets)) }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            for (size in presets) {
+                DropdownMenuItem(
+                    text = {
+                        val direction = if (size.width == size.height) null
+                            else stringResource(if (size.landscape) R.string.extension_landscape else R.string.extension_portrait)
+                        val native = if (size == screen.oriented(size.landscape)) stringResource(R.string.extension_native) else null
+                        Text(listOfNotNull("${size.width} × ${size.height}", direction, native).joinToString(" · "))
+                    },
+                    onClick = { open = false; onSelect(size) },
+                )
+            }
+        }
     }
 }
 

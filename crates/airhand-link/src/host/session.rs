@@ -166,6 +166,8 @@ pub enum Request {
     Privacy(bool),
     /// 打开 / 关闭本会话的无线扩展屏
     Extend(bool),
+    /// 切换独立扩展屏方向（true 横屏，false 竖屏）
+    OrientExtension(bool),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
@@ -890,6 +892,7 @@ mod tests {
             ControllerMsg::Privacy { on: true },
             ControllerMsg::HostMute { on: true },
             ControllerMsg::Extend { on: true },
+            ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Application { id: Some(7) },
             ControllerMsg::SelectDisplay { index: 1 },

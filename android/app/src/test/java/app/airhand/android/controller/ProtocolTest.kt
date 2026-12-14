@@ -125,6 +125,7 @@ class ProtocolTest {
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["extend"], Commands.extend(3, true))
+        assertSame(want["orientExtension"], Commands.orientExtension(3, false))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -144,7 +145,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "hostMute", "clipboard", "privacy", "extend", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "clipboard", "privacy", "extend", "orientExtension", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -227,6 +228,23 @@ class ProtocolTest {
         val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
         assertEquals(1080, ext.getInt("width"))
         assertEquals(2400, ext.getInt("height"))
+    }
+
+    @Test
+    fun extensionPresetsUseBothOrientationsAndKeepAspectRatio() {
+        val phone = ExtensionResolution(1080, 2400)
+        val wide = ExtensionResolution(2400, 1080)
+        assertEquals(wide.presets(), phone.presets())
+        assertEquals(listOf(wide, phone), phone.presets().take(2))
+        assertEquals(8, phone.presets().size)
+        for (size in phone.presets()) {
+            assertTrue(size.valid)
+            assertEquals(maxOf(size.width, size.height) * 9, minOf(size.width, size.height) * 20)
+        }
+        assertEquals(wide.copy(follow = true), phone.oriented(true, follow = true))
+        assertEquals(phone, phone.oriented(false))
+        assertEquals(1, ExtensionResolution(400, 400).presets().size)
+        assertTrue(ExtensionResolution(0, 0).presets().isEmpty())
     }
 
     @Test

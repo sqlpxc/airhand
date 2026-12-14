@@ -96,6 +96,9 @@ enum Commands {
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     static func extend(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("extend", sid); c["on"] = on; return c }
+    static func orientExtension(_ sid: UInt32, _ landscape: Bool) -> JSON {
+        var c = cmd("orientExtension", sid); c["landscape"] = landscape; return c
+    }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 

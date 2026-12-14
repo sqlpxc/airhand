@@ -345,7 +345,7 @@ struct Desktop {
     display_changes: watch::Receiver<u64>,
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
-    extension_sent: Option<ExtensionState>,
+    extension_sent: Option<(ExtensionState, Option<bool>, bool)>,
     extended_view: ExtendedView,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
@@ -517,10 +517,21 @@ impl Desktop {
     fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
         if !self.view_only
             && let Some(state) = state
-            && self.extension_sent != Some(state)
         {
-            self.out.send(&HostMsg::Extension { state })?;
-            self.extension_sent = Some(state);
+            let landscape = self
+                .extension
+                .filter(|s| s.width != s.height)
+                .map(|s| s.width > s.height);
+            let shared = landscape.is_some() && self.screens.extension_shared();
+            let status = (state, landscape, shared);
+            if self.extension_sent != Some(status) {
+                self.out.send(&HostMsg::Extension {
+                    state,
+                    landscape,
+                    shared,
+                })?;
+                self.extension_sent = Some(status);
+            }
         }
         Ok(())
     }
@@ -1074,6 +1085,17 @@ impl Platform for Desktop {
             Request::Extend(on) => {
                 if self.extension_sent.is_some() {
                     self.screens.set_extension(on, None);
+                    self.refresh_displays().await?;
+                }
+            }
+            Request::OrientExtension(landscape) => {
+                if self.extension.is_some()
+                    && let Some(size) = self.screens.orient_extension(landscape)
+                {
+                    self.extension = Some(size);
+                    self.send_extension(Some(ExtensionState::Starting))?;
+                    // 即便显示器编号不变也要停掉旧采集、释放输入。等新尺寸枚举到后再开。
+                    self.apply_view(Vec::new()).await;
                     self.refresh_displays().await?;
                 }
             }

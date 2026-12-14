@@ -147,11 +147,40 @@ enum OsKind: String {
     }
 }
 
-struct ExtensionResolution: Equatable {
+enum ExtensionOrientation: String, CaseIterable {
+    case follow, landscape, portrait
+}
+
+struct ExtensionResolution: Hashable {
     let width: Int
     let height: Int
+    // 仅本机使用，握手只发确定的像素数。
+    var follow = false
+    var landscape: Bool { width > height }
+    var orientation: ExtensionOrientation { follow ? .follow : landscape ? .landscape : .portrait }
     var valid: Bool {
         (320...8192).contains(width) && (320...8192).contains(height) && width * height <= 8192 * 4320
+    }
+
+    func oriented(_ wide: Bool) -> Self {
+        wide == landscape ? self : Self(width: height, height: width, follow: follow)
+    }
+
+    func selecting(_ mode: ExtensionOrientation, screen: Self) -> Self {
+        var size = oriented(mode == .follow ? screen.landscape : mode == .landscape)
+        size.follow = mode == .follow
+        return size
+    }
+
+    var presets: [Self] {
+        var sizes: [Self] = []
+        for scale in [1.0, 0.75, 2.0 / 3, 0.5] {
+            let size = Self(width: Int((Double(width) * scale).rounded()), height: Int((Double(height) * scale).rounded()))
+            guard size.valid else { continue }
+            sizes.append(size.oriented(true))
+            if size.width != size.height { sizes.append(size.oriented(false)) }
+        }
+        return sizes
     }
 }
 

@@ -201,13 +201,17 @@ const COMMON: [(u32, u32); 10] = [
 
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-fn settings_xml(mode: Mode, gpu: &str) -> String {
+fn settings_xml(mode: Mode, gpu: &str, rotatable: bool) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
     if rates[0] != 60 {
         rates.push(60);
     }
     list.push((mode.width, mode.height, rates));
+    // 扩展屏同时登记另一方向，切换时无需停用设备、移走窗口。
+    if rotatable && mode.width != mode.height {
+        list.push((mode.height, mode.width, vec![60]));
+    }
     for (w, h) in COMMON {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             list.push((w, h, vec![60]));
@@ -277,10 +281,10 @@ fn make_settings_dir() -> Result<PathBuf> {
 }
 
 /// 重写设置文件（启用之前，见模块说明）
-pub(super) fn write_settings(mode: Mode, gpu: &str) -> Result<()> {
+pub(super) fn write_settings(mode: Mode, gpu: &str, rotatable: bool) -> Result<()> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode, gpu))
+    std::fs::write(&path, settings_xml(mode, gpu, rotatable))
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -439,7 +443,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(Mode::default(), gpu::DEFAULT)?;
+    write_settings(Mode::default(), gpu::DEFAULT, false)?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -552,6 +556,7 @@ mod tests {
                 hz: 144,
             },
             "GPU & <test>",
+            false,
         );
         assert!(xml.contains("<friendlyname>GPU &amp; &lt;test&gt;</friendlyname>"));
         let first = xml.find("<width>").unwrap();
@@ -566,11 +571,36 @@ mod tests {
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default(), gpu::DEFAULT);
+        let plain = settings_xml(Mode::default(), gpu::DEFAULT, false);
         assert!(plain.contains("<friendlyname>default</friendlyname>"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
             COMMON.len()
+        );
+        let rotated = settings_xml(
+            Mode {
+                width: 1080,
+                height: 2400,
+                hz: 60,
+            },
+            gpu::DEFAULT,
+            true,
+        );
+        assert!(rotated.contains("<width>2400</width>\n            <height>1080</height>"));
+        let portrait = settings_xml(
+            Mode {
+                width: 1080,
+                height: 1920,
+                hz: 60,
+            },
+            gpu::DEFAULT,
+            true,
+        );
+        assert_eq!(
+            portrait
+                .matches("<width>1920</width>\n            <height>1080</height>")
+                .count(),
+            1
         );
     }
 }

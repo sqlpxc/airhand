@@ -150,7 +150,7 @@ struct Wanted {
     report: Option<CaptureReport>,
     /// 要用扩展屏的会话。失败的只记着状态，不再占着屏
     extensions: HashMap<u64, Extension>,
-    /// 第一个使用者决定共享屏的尺寸，直到最后一个使用者离开。旧控制端没有指定尺寸。
+    /// 第一个使用者决定尺寸，独占时可以交换宽高。旧控制端没有指定尺寸。
     extension_size: Option<ExtensionResolution>,
     /// 本机的连接策略，与当前是否正在防窥分开。
     policy: PrivacyPolicy,
@@ -298,6 +298,38 @@ impl Wanted {
         self.extensions
             .values()
             .any(|s| !matches!(s, Extension::Failed))
+    }
+
+    fn extension_shared(&self, id: u64) -> bool {
+        self.extensions
+            .iter()
+            .any(|(&other, s)| other != id && !matches!(s, Extension::Failed))
+    }
+
+    /// 检查和变更在同一把锁里。不能挤掉刚加入的使用者，也不能用重复请求推迟建屏超时。
+    fn orient_extension(
+        &mut self,
+        id: u64,
+        landscape: bool,
+        now: Instant,
+    ) -> Option<ExtensionResolution> {
+        let mut size = self.extension_size?;
+        if !matches!(self.extensions.get(&id), Some(Extension::On))
+            || size.width == size.height
+            || (size.width > size.height) == landscape
+            || self.extension_shared(id)
+            || !self.usable
+            || !self.running
+            || self.stopping
+            || self.privacy(now)
+            || self.on
+        {
+            return None;
+        }
+        std::mem::swap(&mut size.width, &mut size.height);
+        self.extension_size = Some(size);
+        self.extensions.insert(id, Extension::Starting(now));
+        Some(size)
     }
 
     fn set_extension(
@@ -613,6 +645,18 @@ impl Lease {
         displays_changed();
     }
 
+    pub fn extension_shared(&self) -> bool {
+        HUB.wants.lock().unwrap().extension_shared(self.session_id)
+    }
+
+    pub fn orient_extension(&self, landscape: bool) -> Option<ExtensionResolution> {
+        let mut w = HUB.wants.lock().unwrap();
+        let size = w.orient_extension(self.session_id, landscape, Instant::now())?;
+        w.poke();
+        displays_changed();
+        Some(size)
+    }
+
     pub fn extension(&self, ready: bool) -> Option<ExtensionState> {
         cfg!(any(windows, target_os = "macos")).then(|| {
             HUB.wants
@@ -666,7 +710,11 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut w = HUB.wants.lock().unwrap();
+        let extended = w.extensions.contains_key(&self.session_id);
         w.leave(self.session_id, Instant::now());
+        if extended && w.extending() {
+            displays_changed();
+        }
         publish(&w);
         w.poke();
     }
@@ -1073,6 +1121,42 @@ mod tests {
         w.set_extension(2, false, None, now);
         w.set_extension(1, true, wide, now);
         assert_eq!(w.extension_size, wide);
+    }
+
+    #[test]
+    fn orientation_only_swaps_an_exclusive_ready_extension() {
+        let mut w = Wanted {
+            running: true,
+            usable: true,
+            sessions: HashSet::from([1, 2]),
+            ..Wanted::default()
+        };
+        let now = Instant::now();
+        let portrait = Some(ExtensionResolution {
+            width: 1080,
+            height: 2400,
+        });
+        let landscape = Some(ExtensionResolution {
+            width: 2400,
+            height: 1080,
+        });
+        w.set_extension(1, true, portrait, now);
+        assert_eq!(w.orient_extension(1, true, now), None);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        assert_eq!(w.orient_extension(2, true, now), None);
+        assert_eq!(w.orient_extension(1, false, now), None);
+        w.set_extension(2, true, portrait, now);
+        assert_eq!(w.orient_extension(1, true, now), None);
+        assert_eq!(w.extension_size, portrait);
+        w.leave(2, now);
+        assert_eq!(w.orient_extension(1, true, now), landscape);
+        assert_eq!(w.extension(1, false, now), ExtensionState::Starting);
+        assert_eq!(w.orient_extension(1, false, now), None);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        assert_eq!(w.orient_extension(1, false, now), portrait);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        w.on = true;
+        assert_eq!(w.orient_extension(1, true, now), None);
     }
 
     #[test]

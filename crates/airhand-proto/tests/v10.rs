@@ -311,10 +311,24 @@ fn session_messages_layout() {
     golden(ControllerMsg::Extend { on: true }, "820f81f5");
     golden(ControllerMsg::Extend { on: false }, "820f81f4");
     golden(
+        ControllerMsg::OrientExtension { landscape: true },
+        "821281f5",
+    );
+    golden(
         HostMsg::Extension {
             state: ExtensionState::On,
+            landscape: None,
+            shared: false,
         },
         "82128103",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: Some(false),
+            shared: true,
+        },
+        "82128303f4f5",
     );
     golden(
         HostMsg::Gamepad {

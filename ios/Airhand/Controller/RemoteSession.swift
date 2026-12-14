@@ -40,7 +40,9 @@ final class RemoteSession {
     private(set) var displays: [DisplayInfo] = []
     private(set) var currentDisplay = 0
     private(set) var extensionState: ExtensionState?
-    let extensionSize: ExtensionResolution?
+    private(set) var extensionSize: ExtensionResolution?
+    private(set) var extensionRotatable = false
+    private(set) var extensionShared = false
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
     /// 被控端的提示，按类别（capture / audio / permissions / other）各保留一条
@@ -210,13 +212,13 @@ final class RemoteSession {
             if closed { break }
             let h = client.handle
             // 画质、显示器、防窥这些状态都在主线程上改：在主线程上读
-            let (settings, privacy) = DispatchQueue.main.sync { (currentSettings(), privacyWanted) }
+            let (settings, privacy, size) = DispatchQueue.main.sync { (currentSettings(), privacyWanted, extensionSize) }
             sentSettings = settings
             let withAudio = audioOn && !background
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: extensionSize)
+                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: size)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -233,6 +235,8 @@ final class RemoteSession {
                     self.hostMute = nil
                     self.privacyState = nil
                     self.extensionState = nil
+                    self.extensionRotatable = false
+                    self.extensionShared = false
                     self.privacyDetail = nil
                 }
                 decoder.resetStream()
@@ -484,9 +488,16 @@ final class RemoteSession {
                 if state != "ready" && state != "preparing" && self.micOn { self.setMic(false) }
             }
         case "extension":
-            guard extensionSize != nil else { return }
             let state = ExtensionState.fromWire(e.str("state"))
-            main { self.extensionState = state }
+            let wide = e["landscape"] as? Bool
+            let shared = e.bool("shared")
+            main {
+                guard let size = self.extensionSize else { return }
+                self.extensionState = state
+                self.extensionShared = shared
+                self.extensionRotatable = wide != nil && !shared
+                if let wide { self.extensionSize = size.oriented(wide) }
+            }
         case "hostMute":
             guard !requestedViewOnly else { return }
             let on = e.bool("on"), failed = e.bool("failed")
@@ -498,10 +509,11 @@ final class RemoteSession {
                 else { self.hostMuteWanted = on }
             }
         case "privacy":
-            guard !requestedViewOnly, extensionSize == nil else { return }
+            guard !requestedViewOnly else { return }
             let state = PrivacyState.fromWire(e.str("state"))
             let detail = e.str("detail")
             main {
+                guard self.extensionSize == nil else { return }
                 let was = self.privacyState
                 let previousDetail = self.privacyDetail
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
@@ -642,6 +654,18 @@ final class RemoteSession {
             q.codec = next
             setQuality(q)
         }
+    }
+
+    func setExtensionOrientation(_ mode: ExtensionOrientation) {
+        guard extensionRotatable, extensionState == .on else { return }
+        extensionSize?.follow = mode == .follow
+        if mode != .follow { orientExtension(mode == .landscape) }
+    }
+
+    func orientExtension(_ wide: Bool) {
+        guard phase == .live, extensionRotatable, extensionState == .on,
+              let size = extensionSize, size.landscape != wide else { return }
+        command { Commands.orientExtension($0, wide) }
     }
 
     func selectDisplay(_ index: Int) {

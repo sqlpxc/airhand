@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -53,7 +54,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"] };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     store: { get: () => storeState },
@@ -75,6 +76,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
         calls.push(
           c.cmd === "settings" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
@@ -1155,6 +1157,34 @@ test("扩展屏独立握手，保留分辨率，不能开启防窥或切回主�
     assert.equal(opts.privacy, false);
   }
   assert.equal(h.calls.some((c) => ["view", "privacy", "extend"].includes(c[0])), false);
+});
+
+test("仅新版本独占扩展屏可切换方向，重连使用被控端确认的宽高", async () => {
+  const sizes: any[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    sizes.push(plain(opts.extension));
+    return { sid: 8, resume: [] };
+  });
+  const s = h.session;
+  Object.assign(s, { mode: "extension", extension: { width: 1080, height: 2400, follow: true } });
+  await s.start();
+  s.state = "live";
+  h.event({ type: "extension", state: "on" });
+  s.orientExtension(true);
+  h.event({ type: "extension", state: "on", landscape: false, shared: true });
+  s.orientExtension(true);
+  h.event({ type: "extension", state: "on", landscape: false, shared: false });
+  s.orientExtension(false);
+  s.setExtensionOrientation("landscape");
+  h.event({ type: "extension", state: "starting", landscape: true });
+  s.orientExtension(false);
+  h.event({ type: "extension", state: "on", landscape: true });
+  assert.equal(s.extensionOrientation, "landscape");
+  assert.deepEqual(h.calls.filter((c) => c[0] === "orientExtension"), [["orientExtension", 8, true]]);
+  s.sid = null;
+  await s.start();
+  assert.deepEqual(sizes, [{ width: 1080, height: 2400 }, { width: 2400, height: 1080 }]);
+  assert.equal(s.extensionRotatable, false);
 });
 
 test("被控端静音和声音播放独立；只在对方支持时发送，重连等待新会话确认支持", async () => {

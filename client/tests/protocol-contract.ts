@@ -81,6 +81,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "orientExtension",
+      "landscape": false,
+      "sid": 3
+    },
+    {
       "cmd": "clipboard",
       "sid": 3,
       "text": "hi"

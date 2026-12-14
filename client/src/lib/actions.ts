@@ -1,6 +1,6 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
 import { api, toProblem, type ExtensionResolution, type HostAction, type QualitySettings, type SavedDevice } from "./api";
-import { extensionResolution, screenResolution } from "./connection-form";
+import { extensionResolution, followsScreen, screenResolution, type ExtensionChoice } from "./connection-form";
 import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
@@ -26,26 +26,58 @@ export async function localScreen() {
   return (await api.frame?.monitorSize().catch(() => null)) ?? screenResolution();
 }
 
+/** 拖到另一块显示器、系统旋转时重新读屏幕像素，不根据窗口宽高判方向。 */
+export function watchLocalScreen(update: (size: ExtensionResolution) => void) {
+  let timer: number;
+  let revision = 0;
+  const refresh = () => {
+    const current = ++revision;
+    clearTimeout(timer);
+    timer = window.setTimeout(async () => {
+      const size = await localScreen();
+      if (current === revision && size.width > 0 && size.height > 0) update(size);
+    }, 150);
+  };
+  refresh();
+  const unlisten = api.frame?.onMoved(refresh);
+  window.addEventListener("resize", refresh);
+  window.addEventListener("focus", refresh);
+  window.screen.orientation?.addEventListener("change", refresh);
+  return () => {
+    revision++;
+    clearTimeout(timer);
+    unlisten?.();
+    window.removeEventListener("resize", refresh);
+    window.removeEventListener("focus", refresh);
+    window.screen.orientation?.removeEventListener("change", refresh);
+  };
+}
+
 /**
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionResolution } = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
   const st = store.get();
   const mode = opts.mode ?? "desktop";
-  const local = mode === "extension" && !opts.extension && st.draft.resolution.local;
-  const screen = local ? await localScreen() : undefined;
-  // 读系统显示器期间可能换了目标，或者已经从另一个入口发起连接。
-  if (store.get().draft !== st.draft || store.get().view !== st.view) return;
-  const extension = mode === "extension" ? opts.extension ?? extensionResolution(st.draft.resolution, screen) : undefined;
-  if (extension === null) {
-    store.patchDraft({ mode, resolutionError: true });
-    return;
+  let extension = mode === "extension" ? opts.extension : undefined;
+  if (mode === "extension" && !extension) {
+    const draft = st.draft.resolution;
+    const follow = followsScreen(draft);
+    const screen = draft.local || follow ? await localScreen() : undefined;
+    // 读系统显示器期间可能换了目标，或者已经从另一个入口发起连接。
+    if (store.get().draft !== st.draft || store.get().view !== st.view) return;
+    const size = extensionResolution(draft, screen);
+    if (!size) {
+      store.patchDraft({ mode, resolutionError: true });
+      return;
+    }
+    extension = { ...size, follow };
   }
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && s.code === code);
   if (dup && dup.state === "closed" && extension &&
-      (dup.extension?.width !== extension.width || dup.extension.height !== extension.height)) {
+      (dup.extension?.width !== extension.width || dup.extension.height !== extension.height || dup.extension.follow !== extension.follow)) {
     store.remove(dup.id);
   } else if (dup) {
     store.setView(dup.id);

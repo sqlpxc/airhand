@@ -2,6 +2,7 @@ package app.airhand.android.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
@@ -233,8 +234,22 @@ enum class OsKind(val wire: String) {
     }
 }
 
-data class ExtensionResolution(val width: Int, val height: Int) {
+/** follow 只在本机使用，握手始终传确定的宽高。 */
+data class ExtensionResolution(val width: Int, val height: Int, val follow: Boolean = false) {
     val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
+    val landscape get() = width > height
+
+    fun oriented(wide: Boolean, follow: Boolean = this.follow) =
+        if (wide == landscape) copy(follow = follow) else ExtensionResolution(height, width, follow)
+
+    fun presets(): List<ExtensionResolution> = buildList {
+        for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {
+            val size = ExtensionResolution((width * scale).roundToInt(), (height * scale).roundToInt())
+            if (!size.valid) continue
+            add(size.oriented(true))
+            if (size.width != size.height) add(size.oriented(false))
+        }
+    }
 }
 
 /** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */

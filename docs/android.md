@@ -20,7 +20,7 @@ On a TV, the phone entry point also switches to the TV interface.
   - Both devices need a version of Airhand that supports device actions. Requests don't open a desktop or terminal, wait for an offline device or retry after a disconnect. A receipt means the request was submitted; the OS can still block it, for example because of permissions or unsaved work. On a Mac, the first restart or shutdown request may ask for local permission to control System Events.
 - A card at the top leads back to a session that's still running
 - **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
-- **[Extend display](usage.md#wireless-second-display)**: match this screen or enter a custom width and height before entering the code or tapping a saved computer.
+- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. In the session menu, tap **To landscape / To portrait** or enable **Rotate the second display with this device**.
 - **Terminal**: select this before entering a code or tapping a saved computer to open a shell without streaming its screen. The subtitle shows what tapping a device will do. Back keeps the terminal running; tap the card at the top to return.
 
 ### Remote terminal
@@ -45,7 +45,7 @@ Choose a category at the side and a tab at the top. **Quick** shows the device n
 - **Game**: game keys and gamepads for computers. For phones, **Keys** controls the navigation bar instead.
 - **Help**: gestures for the current input mode.
 
-Portrait or landscape: by default the screen follows how you hold the phone (the orientation sensor, even with the system's auto-rotate off); with "Auto-rotate screen" off in Settings it follows the remote picture (landscape for computers, portrait for a phone held upright). The menu can switch to the other orientation, which then stays for the rest of the connection.
+Portrait or landscape: by default the screen follows how you hold the phone (the orientation sensor, even with the system's auto-rotate off); with "Auto-rotate screen" off in Settings it follows the remote picture (landscape for computers, portrait for a phone held upright). The menu can switch to the other orientation, which then stays for the rest of the connection. **Extend display** uses its own orientation setting on the connection page or in the session menu.
 
 **Files**: files copied on the other side go on the phone's clipboard, so you can paste them in other apps, and the notification can "Save to Downloads" (the only way for folders). To send files from the phone, use **Share → Send to the other device** in a file manager or the gallery, then paste on the other side (this also works while the phone shares its screen: they go to the device controlling it). Copying only sends a list; the contents travel when you paste (see [Usage → Copying and pasting files](usage.md#copying-and-pasting-files)).
 

@@ -50,7 +50,7 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
-    let mut configured = None;
+    let mut configured: Option<Mode> = None;
     loop {
         let now = Instant::now();
         let (wants, stopping, size, screen, usable, live) = {
@@ -182,6 +182,18 @@ fn run() {
             && !plan.isolated
             && configured != Some(target);
         if reload {
+            // 只对已经独立的扩展屏原地切换，失败时仍可按新尺寸重建设备。
+            if step == Step::Idle
+                && facts.as_ref().is_some_and(|f| f.extended)
+                && configured
+                    .is_some_and(|old| old.width == target.height && old.height == target.width)
+                && matches!(topology::apply_mode(target), Ok(true))
+            {
+                configured = Some(target);
+                mode_set = true;
+                bump();
+                continue;
+            }
             step = plan.disable(now);
         }
         let mut busy = true;
@@ -224,7 +236,8 @@ fn run() {
                     continue;
                 }
                 info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target, &gpu) {
+                if let Err(e) = device::write_settings(target, &gpu, wants.extend && size.is_some())
+                {
                     warn!("{e:#}");
                 }
                 let result = device::set_enabled(true);
