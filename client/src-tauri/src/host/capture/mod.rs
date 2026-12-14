@@ -808,6 +808,71 @@ pub(crate) fn raise_priority() {
 mod tests {
     use anyhow::Context;
 
+    /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
+    /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。
+    #[tokio::test]
+    async fn suspending_video_releases_capture_and_resumes_with_a_keyframe() {
+        use super::super::pipeline::{Config, Pipeline};
+        use super::*;
+        use airhand_link::{flow::Flow, host::queue};
+        use airhand_proto::{media::VideoHeader, session::QualitySettings};
+        use tokio::sync::mpsc;
+
+        let settings = QualitySettings::default();
+        let source = Source::Display(u8::MAX);
+        let key = source.key(settings.max_short, false);
+        let shared = Arc::new(CaptureShared {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::default(),
+        });
+        HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
+        let _other = source.subscribe(settings.fps, settings.max_short, false);
+        let (out, _control, _bulk) = queue::channel();
+        let (video, mut rx) = mpsc::channel(4);
+        let flow = Arc::new(Flow::default());
+        let start = || {
+            Pipeline::start(Config {
+                stream: 0,
+                display: source.clone(),
+                settings,
+                video: video.clone(),
+                out: out.clone(),
+                flow: flow.clone(),
+                cursor: Arc::default(),
+            })
+        };
+        for color in [0, 255] {
+            shared.slot.publish(CaptureUpdate {
+                frame: Some(Arc::new(Frame::from_pixels(
+                    640,
+                    480,
+                    vec![color; 640 * 480 * 4],
+                    Instant::now(),
+                ))),
+                ..Default::default()
+            });
+            assert!(rx.try_recv().is_err());
+            let next = flow.next_seq();
+            let mut slot = Some(start());
+            let packet = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let header = VideoHeader::decode(&packet[4..]).unwrap();
+            assert!(header.key && header.reference.is_none());
+            assert_eq!(header.seq, next);
+            assert_eq!(shared.subs.lock().unwrap().len(), 2);
+            // 不确认最后一帧。暂停仍应退出并清空在途窗口，但不重置帧序号。
+            Pipeline::suspend(&mut slot).await;
+            assert!(slot.is_none() && flow.next_seq() > next);
+            assert!(flow.wait_room(1 << 30, &AtomicBool::new(false), Duration::ZERO));
+            assert_eq!(shared.subs.lock().unwrap().len(), 1);
+            while rx.try_recv().is_ok() {}
+        }
+    }
+
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝
     #[test]
     fn nv12_with_padded_rows() {

@@ -216,8 +216,7 @@ impl Platform for Phone {
                 })))?;
             }
         }
-        sh.video
-            .subscribe(self.id, self.video.clone(), start.settings);
+        sh.video.set_settings(self.id, &self.video, start.settings);
         if start.audio {
             sh.audio
                 .subscribe(self.id, self.audio.clone(), self.out.clone());
@@ -230,7 +229,7 @@ impl Platform for Phone {
         match req {
             // 晚到太久的输入已经换成了"释放所有按键"
             Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
-            Request::Settings(s) => sh.video.set_settings(self.id, s),
+            Request::Settings(s) => sh.video.set_settings(self.id, &self.video, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面

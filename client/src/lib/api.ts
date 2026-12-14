@@ -17,6 +17,7 @@ import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
+import type { VisibilityWindow } from "./visibility";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -33,6 +34,8 @@ export interface QualitySettings {
    * （session.ts 的 effectiveSettings），保存的画质里没有它
    */
   drawCursor?: boolean;
+  /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
+  videoPaused?: boolean;
 }
 
 /**
@@ -743,6 +746,8 @@ export interface Backend {
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
 export interface WindowFrame {
+  /** 不传 label 是控制台，传了是对应的弹出窗口。 */
+  visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
   /** 当前窗口所在显示器的物理像素，不受 WebView 缩放影响。 */
   monitorSize(): Promise<ExtensionResolution | null>;
   onMoved(cb: () => void): () => void;

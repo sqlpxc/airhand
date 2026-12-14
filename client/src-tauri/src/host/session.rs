@@ -628,54 +628,56 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
-        if moved && let Some(injector) = &mut self.injector {
-            // 按着的鼠标键、按键不要带到另一个显示器上
-            injector.release_all();
-        }
-        self.cursor.lock().unwrap().set_streams(self.view.len());
-        for stream in 0..self.pipelines.len() {
-            let (was, now) = (old.get(stream).copied(), self.view.get(stream).copied());
-            let running = self.pipelines[stream].is_some();
-            match (was, now) {
-                (_, None) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                        // 不再看的一路：在途的帧不用等了（不然再看它时，很久以前没确认的帧会被当成画面停住了）
-                        if let Some(f) = self.flows.get(stream as u8) {
-                            f.stopped();
-                        }
-                    }
-                }
-                (Some(w), Some(n)) if running && w.display == n.display => {
-                    // 序号没变也可能刚切换了扩展模式（要不要把光标画进画面）
-                    if let Some(p) = &self.pipelines[stream] {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
-                (_, Some(n)) => {
-                    if let Some(p) = self.pipelines[stream].take() {
-                        p.stop().await;
-                    }
-                    self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
-                        stream: stream as u8,
-                        display: self.source(n.display),
-                        settings: self.stream_settings(stream),
-                        video: self.video[stream].clone(),
-                        out: self.out.clone(),
-                        flow: self
-                            .flows
-                            .get(stream as u8)
-                            .expect("one per stream")
-                            .clone(),
-                        cursor: self.cursor.clone(),
-                    }));
+        if moved {
+            if let Some(injector) = &mut self.injector {
+                // 按着的鼠标键、按键不要带到另一个显示器上
+                injector.release_all();
+            }
+            for (stream, (was, now)) in old.iter().zip(&self.view).enumerate() {
+                if was.display != now.display
+                    && let Some(p) = self.pipelines[stream].take()
+                {
+                    p.stop().await;
                 }
             }
-        }
-        if moved {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
+        self.sync_video().await;
         moved
+    }
+
+    /// 选屏和视频订阅分开：暂停期间仍跟踪显示器和尺寸变化，但不启动采集。
+    /// 握手、更新画质、切屏和恢复共用这里，恢复时每一路都按最新设置从关键帧开始。
+    async fn sync_video(&mut self) {
+        let active = if self.settings.video_paused {
+            0
+        } else {
+            self.view.len()
+        };
+        self.cursor.lock().unwrap().set_streams(active);
+        for slot in &mut self.pipelines[active..] {
+            Pipeline::suspend(slot).await;
+        }
+        for stream in 0..active {
+            let settings = self.stream_settings(stream);
+            if let Some(p) = &self.pipelines[stream] {
+                p.update_settings(settings);
+            } else {
+                self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
+                    stream: stream as u8,
+                    display: self.source(self.view[stream].display),
+                    settings,
+                    video: self.video[stream].clone(),
+                    out: self.out.clone(),
+                    flow: self
+                        .flows
+                        .get(stream as u8)
+                        .expect("one per stream")
+                        .clone(),
+                    cursor: self.cursor.clone(),
+                }));
+            }
+        }
     }
 
     fn source(&self, index: u8) -> capture::Source {
@@ -983,11 +985,7 @@ impl Platform for Desktop {
             }
             Request::Settings(s) => {
                 self.settings = s;
-                for (stream, p) in self.pipelines.iter().enumerate() {
-                    if let Some(p) = p {
-                        p.update_settings(self.stream_settings(stream));
-                    }
-                }
+                self.sync_video().await;
             }
             // 控制端要的：那一路；被控端自己要的（直连断了）：每一路
             Request::Keyframe(Some((stream, after))) => {

@@ -196,6 +196,7 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         codec,
         // 画不画光标跟着鼠标模式走（上面的 `mouse`），不算画质
         draw_cursor: false,
+        video_paused: false,
     })
 }
 
@@ -365,6 +366,7 @@ mod tests {
                 adaptive: true,
                 codec: Codec::H265,
                 draw_cursor: false,
+                video_paused: false,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,

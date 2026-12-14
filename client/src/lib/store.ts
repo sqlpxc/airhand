@@ -66,6 +66,8 @@ interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
   view: View;
+  /** 控制台最小化或网页隐藏，只影响视频，不改变选中的标签。 */
+  consoleHidden: boolean;
   /** 从哪里打开的设置（关掉设置时回去） */
   settingsFrom: View;
   settingsSection: SettingsSection;
@@ -177,6 +179,7 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   view: "home",
+  consoleHidden: false,
   settingsFrom: "home",
   settingsSection: "general",
   draft: emptyDraft(),
@@ -211,10 +214,10 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 只有正在显示的会话保持全帧率；只有当前查看的会话（不含多屏总览）播放声音 */
+/** 视频还要看窗口是否隐藏；声音、麦克风和手柄归属只跟随标签。 */
 function syncVisibility() {
   for (const s of state.sessions) {
-    s.setVisible(state.view === "grid" || state.view === s.id);
+    if (isDesktop(s)) s.setVisible(state.view === "grid" || state.view === s.id, state.consoleHidden);
     s.setForeground(state.view === s.id);
   }
 }
@@ -280,6 +283,9 @@ export const store = {
   setHost: (host: HostState) => set({ host }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setConsoleHidden: (consoleHidden: boolean) => {
+    if (consoleHidden !== state.consoleHidden) set({ consoleHidden });
+  },
   setView: (view: View) => {
     if (view === "settings") return store.openSettings();
     const isSession = state.sessions.some((s) => s.id === view);

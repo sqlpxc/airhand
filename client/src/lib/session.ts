@@ -7,7 +7,7 @@
 //   改发相对移动并锁定本机指针；游戏模式一直这样，并让被控端把光标画进画面里（QualitySettings.drawCursor）；
 // * 解码器 optimizeForLatency，帧解码后立即绘制到 desynchronized Canvas，不排队等 vsync；
 // * 鼠标移动按 8ms 合并，按键/点击立即发送；
-// * 不可见的会话自动降到最多 5 fps，码率上限同比降低，节省带宽与对端 CPU；
+// * 切到其它标签时限帧、限码率；控制台隐藏且没有可见弹窗时暂停视频，旧被控端仍按后台画质发送；
 // * 自适应模式尽量只缩放一次：按窗口大小请求分辨率（见 fit.ts）；用户选本地放大时才二次缩放；
 // * 原始大小显示、画面比窗口大时，画面按滚屏方式跟着指针滚动（自动滚动 / 滚动条 / 边缘滚动，见 scroll-style.ts）；
 // * 多屏（可选，默认只看一个显示器）：同时看对方的好几个显示器，每个显示器一路画面、一个 canvas，
@@ -70,6 +70,7 @@ import { ViewScroll } from "./scroll-style";
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
 export type DesktopMode = "desktop" | "viewOnly" | "application" | "extension";
+type VideoMode = "active" | "background" | "paused";
 export type ScaleMode = "fit" | "native";
 export const SCALE_MODES: ScaleMode[] = ["fit", "native"];
 /** 本地放大的倍率（原始大小的几倍，显示方式菜单里列的几档）：只放大控制端已收到的画面，不改变被控端的分辨率 */
@@ -314,7 +315,9 @@ export class RemoteSession implements GamepadTarget {
 
   // 输入
   private interactive = false;
-  private visible = true;
+  /** 新会话握手时还没加入标签列表，默认它会被选中。 */
+  private mainVideo: VideoMode = store.get().consoleHidden ? "paused" : "active";
+  private videoMode = this.mainVideo;
   private readonly input: RemoteInput;
   /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
   private readonly scroller = new ViewScroll(
@@ -555,7 +558,11 @@ export class RemoteSession implements GamepadTarget {
     this.retries = 0;
     this.closedReason = null;
     // 连接过程中设置变了（例如 Hello 先到，换了编码格式，那时还没有 sid 发不出去）：重发
-    if (!sameQuality(this.effectiveSettings(), sent)) this.pushSettings();
+    const current = this.effectiveSettings();
+    if (!sameQuality(current, sent)) {
+      this.pushSettings();
+      if (sent.videoPaused && !current.videoPaused) this.view.requestKeyframe();
+    }
     // 看哪几个显示器：对方按握手里的开始（空的是主显示器）。Hello 先到了的话，现在想看的可能已经不一样了
     if (view.length) this.sentView = view;
     this.updateView(true);
@@ -1361,12 +1368,30 @@ export class RemoteSession implements GamepadTarget {
 
   // ───────────────────────── 可见性 / 设置 ─────────────────────────
 
-  /** 不可见（例如切到其它会话）时降帧率和码率，节省带宽 */
-  setVisible(v: boolean) {
-    if (this.visible === v) return;
-    this.visible = v;
+  /** 标签在控制台中可见（包括总览）和控制台本身可见是两件事。 */
+  setVisible(inView: boolean, consoleHidden = false) {
+    const mode = consoleHidden ? "paused" : inView ? "active" : "background";
+    if (mode === this.mainVideo) return;
+    this.mainVideo = mode;
+    this.syncVideo();
+  }
+
+  /** 每个会话单独判断：有任一弹窗可见就保持原画质。单窗口会话弹出后，主窗口里没有画面。 */
+  private syncVideo() {
+    if (this.disposed) return;
+    let mode: VideoMode = this.application && this.popouts.size ? "paused" : this.mainVideo;
+    for (const { popout } of this.popouts.values()) {
+      if (!popout.hidden) {
+        mode = "active";
+        break;
+      }
+    }
+    const previous = this.videoMode;
+    if (mode === previous) return;
+    this.videoMode = mode;
+    if (this.sid === null) return; // 握手完成时统一补发
     this.pushSettings();
-    if (v) this.view.requestKeyframe();
+    if (mode === "active" || previous === "paused") this.view.requestKeyframe();
   }
 
   /** 是否为当前正在查看的会话（只有它播放声音、只有它收本机的麦克风） */
@@ -1559,7 +1584,8 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 实际发给被控端的画质：不可见时降帧率和码率（有弹出窗口时不算不可见：那里还看着）。分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
+   * 实际发给被控端的画质：暂停和后台限速放在同一份设置里，旧端忽略暂停标记也能限速。
+   * 分辨率不超过画面的显示区域另外按每一路说（view 命令，见 updateView），
    * 对方和这里的短边上限取较严的
    */
   private effectiveSettings(): QualitySettings {
@@ -1568,7 +1594,9 @@ export class RemoteSession implements GamepadTarget {
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
     if (this.viewOnly || this.input.mode === "game") s.drawCursor = true;
-    if (!this.visible && !this.popouts.size && s.fps > BACKGROUND_FPS) {
+    delete s.videoPaused;
+    if (this.videoMode === "paused") s.videoPaused = true;
+    if (this.videoMode !== "active" && s.fps > BACKGROUND_FPS) {
       // 保持每帧的字节预算不变：只降帧率时，恒定码率编码器会把静止画面的补帧也填得很大。
       s.bitrateKbps = Math.max(MIN_BITRATE_KBPS, Math.round(s.bitrateKbps * BACKGROUND_FPS / s.fps));
       s.fps = BACKGROUND_FPS;
@@ -1760,6 +1788,7 @@ export class RemoteSession implements GamepadTarget {
       this.popoutsChanged();
     };
     popout.onResize = () => this.layout();
+    popout.onVisibilityChange = () => this.syncVideo();
     popout.onChange = () => this.emit();
     // 主窗口里按着的键、鼠标键先放开
     this.releaseAll();
@@ -1774,8 +1803,11 @@ export class RemoteSession implements GamepadTarget {
     this.popouts.delete(name);
     d.input.dispose();
     d.popout.onClosed = null;
+    d.popout.onVisibilityChange = null;
     d.popout.close();
     this.releaseAll();
+    // 远端拔掉显示器也会走这里，不一定经过 popoutsChanged。
+    this.syncVideo();
   }
 
   /** 弹出 / 放回了显示器：重新摆好画面，马上告诉对方看哪几个、每一路要多大 */
@@ -1783,8 +1815,7 @@ export class RemoteSession implements GamepadTarget {
     this.placeCanvases(this.wanted());
     this.layout();
     this.updateView(true);
-    // 不在前台时：有没有弹出窗口决定降不降帧率和码率
-    if (!this.visible) this.pushSettings();
+    this.syncVideo();
     this.emit();
   }
 
@@ -1973,5 +2004,5 @@ function sameView(a: StreamView[], b: StreamView[]): boolean {
 function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
     && a.adaptive === b.adaptive && a.codec === b.codec
-    && !!a.drawCursor === !!b.drawCursor;
+    && !!a.drawCursor === !!b.drawCursor && !!a.videoPaused === !!b.videoPaused;
 }

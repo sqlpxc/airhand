@@ -1053,9 +1053,14 @@ pub struct QualitySettings {
     #[cbor(n(5), skip_if = "is_false")]
     #[serde(default)]
     pub draw_cursor: bool,
+    /// 只暂停本会话的视频，保留选屏和其它通道；恢复时从关键帧开始。旧被控端忽略尾项，
+    /// 所以暂停时仍带上后台的帧率和码率。和光标一样是临时状态，不存入设备画质。
+    #[cbor(n(6), skip_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub video_paused: bool,
 }
 
-/// 默认是 false 的开关不写进线上的数组（光标、介绍里的防窥模式）
+/// 默认是 false 的开关在数组末尾时省略
 pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -1069,6 +1074,7 @@ impl Default for QualitySettings {
             adaptive: true,
             codec: Codec::H264,
             draw_cursor: false,
+            video_paused: false,
         }
     }
 }
@@ -1464,6 +1470,7 @@ mod tests {
         let q: QualitySettings = minicbor::decode(&wire(2)).unwrap();
         assert_eq!(q.codec, Codec::AV1);
         assert!(!q.draw_cursor);
+        assert!(!q.video_paused);
 
         let report = VideoReport {
             frames: 60,
@@ -1601,10 +1608,11 @@ mod tests {
             adaptive: true,
             codec: Codec::AV1,
             draw_cursor: true,
+            video_paused: true,
         };
         assert_eq!(
             serde_json::to_value(q).unwrap(),
-            json!({ "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1", "drawCursor": true })
+            json!({ "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1", "drawCursor": true, "videoPaused": true })
         );
         // 省略光标设置时使用默认值
         let old: QualitySettings = serde_json::from_value(
@@ -1612,6 +1620,7 @@ mod tests {
         )
         .unwrap();
         assert!(!old.draw_cursor);
+        assert!(!old.video_paused);
         let events = vec![
             InputEvent::MouseMove {
                 x: 0.5,

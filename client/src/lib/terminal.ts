@@ -686,9 +686,7 @@ export class TerminalSession {
     this.emit();
   }
 
-  /** 和桌面会话一样的接口（store 切换标签时调用）：切到这个标签时把键盘给终端 */
-  setVisible(_visible: boolean) {}
-
+  /** 切到这个标签时重新计算终端尺寸。 */
   setForeground(foreground: boolean) {
     if (foreground) queueMicrotask(() => this.refit());
   }

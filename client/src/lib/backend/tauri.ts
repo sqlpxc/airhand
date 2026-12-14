@@ -5,7 +5,7 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { currentMonitor, getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
   HostState,
@@ -31,6 +31,7 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
+    visibilityWindow: async (label) => label ? TauriWindow.getByLabel(label) : w,
     monitorSize: async () => {
       const monitor = await currentMonitor();
       return monitor && { width: monitor.size.width, height: monitor.size.height };

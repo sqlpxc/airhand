@@ -557,3 +557,34 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         "82038186181e190fa0190438f500f5"
     );
 }
+
+#[test]
+fn paused_video_is_a_trailing_extension_of_the_old_quality_settings() {
+    // 与旧被控端一样只解前六项，不能把暂停误读成画光标，也不能影响握手里的下一项。
+    #[derive(Decode)]
+    struct Legacy {
+        #[n(0)]
+        fps: u8,
+        #[n(1)]
+        bitrate: u32,
+        #[n(5)]
+        draw_cursor: bool,
+    }
+    for draw_cursor in [false, true] {
+        let paused = QualitySettings {
+            fps: 5,
+            bitrate_kbps: 417,
+            draw_cursor,
+            video_paused: true,
+            ..Default::default()
+        };
+        let wire = framing::to_vec(&(paused, true));
+        let (old, audio): (Legacy, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!(
+            (old.fps, old.bitrate, old.draw_cursor, audio),
+            (5, 417, draw_cursor, true)
+        );
+        let (new, _): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!(new.sanitized(), paused);
+    }
+}
