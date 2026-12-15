@@ -82,8 +82,8 @@ struct SessionMenu: View {
                 if let stats = session.stats, let details = routeDetails(stats) {
                     Text(details).font(.caption).foregroundStyle(Theme.sub)
                 }
-                if let s = session.safety {
-                    Label(L.t("session_safety", s), systemImage: "checkmark.shield").font(.caption2).foregroundStyle(Theme.faint)
+                if session.phase == .live, let code = session.safety {
+                    SafetyCodeButton(code: code, remote: session.os).id(code)
                 }
             }
             Spacer(minLength: 0)
@@ -255,6 +255,75 @@ struct SessionMenu: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
         .contentShape(Rectangle())
+    }
+}
+
+/// 只显示本端算出的数字，不能把本机的安全码再画到对方一侧，让人误以为已经核对过。
+private struct SafetyCodeButton: View {
+    let code: String
+    let remote: OsKind
+    @State private var showingHelp = false
+
+    var body: some View {
+        Button { showingHelp = true } label: {
+            HStack(spacing: 6) {
+                Label(L.t("session_safety", code), systemImage: "shield")
+                Image(systemName: "info.circle").accessibilityHidden(true)
+            }
+            .font(.footnote.weight(.medium)).monospacedDigit()
+            .foregroundStyle(Theme.c3)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityHint(L.t("safety_title"))
+        .sheet(isPresented: $showingHelp) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(L.t("safety_intro"))
+                        Card {
+                            VStack(spacing: 14) {
+                                diagram
+                                Text(L.t("safety_relay")).font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        Text(L.t("safety_check"))
+                        Label(L.t("safety_match"), systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                        Label(L.t("safety_mismatch"), systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 560)
+                }
+                .background(Theme.bg.ignoresSafeArea())
+                .navigationTitle(L.t("safety_title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L.t("done")) { showingHelp = false }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private var diagram: some View {
+        let local = device(UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone", "settings_this_device", code)
+        let peer = device(remote.symbol, "safety_peer", L.t("safety_read_peer"))
+        let lock = Label(L.t("safety_encrypted"), systemImage: "lock.fill").font(.caption).foregroundStyle(Theme.good)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { local; lock; peer }.fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 16) { local; lock; peer }
+        }
+    }
+
+    private func device(_ icon: String, _ title: String, _ detail: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.title).foregroundStyle(Theme.c3).accessibilityHidden(true)
+            Text(L.t(title)).font(.caption).foregroundStyle(Theme.sub)
+            Text(detail).font(.headline).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

@@ -4,6 +4,15 @@ import XCTest
 @testable import Airhand
 
 final class SessionTests: XCTestCase {
+    func testSafetyCodeHelpIsLocalized() {
+        XCTAssertTrue(L.t("session_safety", "012-345").contains("012-345"))
+        for key in ["safety_title", "safety_intro", "safety_peer", "safety_read_peer", "safety_encrypted",
+                    "safety_relay", "safety_check", "safety_match", "safety_mismatch", "menu_return"] {
+            XCTAssertFalse(L.zhTable[key]?.isEmpty ?? true, key)
+            XCTAssertFalse(L.enTable[key]?.isEmpty ?? true, key)
+        }
+    }
+
     func testPlaybackGraphNeverOpensInput() throws {
         let player = try AudioPlayer(sync: AvSync(), token: 1) { _, _ in }
         let first = try AudioIO.shared.makeEngine(player: player, mic: nil)
