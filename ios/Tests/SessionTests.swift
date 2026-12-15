@@ -4,6 +4,18 @@ import XCTest
 @testable import Airhand
 
 final class SessionTests: XCTestCase {
+    func testPlaybackGraphNeverOpensInput() throws {
+        let player = try AudioPlayer(sync: AvSync(), token: 1) { _, _ in }
+        let first = try AudioIO.shared.makeEngine(player: player, mic: nil)
+        let reconnect = try AudioIO.shared.makeEngine(player: player, mic: nil)
+        XCTAssertFalse(first === reconnect)
+        for graph in [first, reconnect] {
+            XCTAssertTrue(graph.attachedNodes.contains { $0 is AVAudioSourceNode })
+            // 不能为了检查而读 graph.inputNode，读取本身就会打开输入。
+            XCTAssertFalse(graph.attachedNodes.contains { $0 is AVAudioInputNode })
+        }
+    }
+
     @MainActor
     func testHomeOrientationDoesNotKeepForcedLandscape() {
         for position in [UIDeviceOrientation.portrait, .portraitUpsideDown, .faceUp, .faceDown, .unknown] {

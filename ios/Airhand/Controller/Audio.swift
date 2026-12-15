@@ -14,64 +14,74 @@ struct AudioPacket {
 /// （同一个引擎才能做回声消除：对方的声音从扬声器放出来，不会再被录回去）
 final class AudioIO {
     static let shared = AudioIO()
+    private enum InputError: Error { case invalidFormat }
 
-    typealias Render = (_ frames: Int, _ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, _ outputNs: Int64) -> Void
-    typealias Tap = (AVAudioPCMBuffer) -> Void
-
-    private let engine = AVAudioEngine()
-    private var source: AVAudioSourceNode!
-    private var renderLock = os_unfair_lock()
-    private var render: Render?
-    private var tap: Tap?
-    private var latencyNs: Int64 = 0
+    // 配置、设备变更和启停都在同一条队列上。实时回调只读延迟和当前图绑定的播放器。
     private let queue = DispatchQueue(label: "airhand.audio.io")
+    private var engine: AVAudioEngine?
+    private var changes: NSObjectProtocol?
+    private var player: AudioPlayer?
+    private var mic: MicCapture?
+    private var renderLock = os_unfair_lock()
+    private var latencyNs: Int64 = 0
 
     private init() {
-        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
-        source = AVAudioSourceNode(format: format) { [unowned self] _, ts, frames, list in
-            let abl = UnsafeMutableAudioBufferListPointer(list)
-            guard abl.count >= 2, let l = abl[0].mData?.assumingMemoryBound(to: Float.self),
-                  let r = abl[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
-            let n = Int(frames)
-            let host = ts.pointee.mFlags.contains(.hostTimeValid) ? Clock.hostTimeToNs(ts.pointee.mHostTime) : Clock.nowNs
-            os_unfair_lock_lock(&self.renderLock)
-            let f = self.render
-            let lat = self.latencyNs
-            os_unfair_lock_unlock(&self.renderLock)
-            if let f {
-                f(n, l, r, host + lat)
-            } else {
-                for i in 0..<n { l[i] = 0; r[i] = 0 }
-            }
-            return noErr
-        }
-        engine.attach(source)
-        engine.connect(source, to: engine.mainMixerNode, format: format)
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.queue.async { self?.restart() }
-        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.updateLatency()
+            self?.queue.async { [weak self] in self?.updateLatency() }
         }
     }
 
-    func setPlayer(_ r: Render?) {
-        os_unfair_lock_lock(&renderLock)
-        render = r
-        os_unfair_lock_unlock(&renderLock)
-        queue.async { self.restart() }
+    func start(_ player: AudioPlayer) {
+        queue.async {
+            self.player = player
+            self.restart()
+        }
     }
 
-    func setMic(_ t: Tap?) throws {
-        var err: Error?
+    func stop(_ player: AudioPlayer) {
+        queue.async {
+            guard self.player === player else { return }
+            self.player = nil
+            self.restart()
+        }
+    }
+
+    func start(_ mic: MicCapture) throws {
+        try queue.sync {
+            self.mic = mic
+            do {
+                try configure()
+            } catch {
+                self.mic = nil
+                restart() // 录音启动失败也要恢复原来的播放
+                throw error
+            }
+        }
+    }
+
+    func stop(_ mic: MicCapture) {
         queue.sync {
-            tap = t
-            do { try configure() } catch { err = error }
+            guard self.mic === mic else { return }
+            self.mic = nil
+            restart()
         }
-        if let err { throw err }
     }
 
-    private func restart() { try? configure() }
+    private func restart() {
+        do {
+            try configure()
+        } catch {
+            Log.warn("Can't restart the audio engine: \(error)")
+            if let mic {
+                self.mic = nil
+                DispatchQueue.main.async { mic.onFailure(mic) }
+                restart()
+            } else {
+                player?.report(String(describing: error))
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
 
     private func updateLatency() {
         let s = AVAudioSession.sharedInstance()
@@ -82,18 +92,16 @@ final class AudioIO {
     }
 
     private func configure() throws {
-        os_unfair_lock_lock(&renderLock)
-        let playing = render != nil
-        os_unfair_lock_unlock(&renderLock)
-        let mic = tap != nil
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        if let changes { NotificationCenter.default.removeObserver(changes) }
+        changes = nil
+        engine?.stop()
+        engine = nil
         let s = AVAudioSession.sharedInstance()
-        guard playing || mic else {
+        guard player != nil || mic != nil else {
             try? s.setActive(false, options: .notifyOthersOnDeactivation)
             return
         }
-        if mic {
+        if mic != nil {
             try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
         } else {
             try s.setCategory(.playback, mode: .default, options: [])
@@ -101,18 +109,53 @@ final class AudioIO {
         try? s.setPreferredSampleRate(48000)
         try? s.setPreferredIOBufferDuration(0.005)
         try s.setActive(true)
-        if mic {
-            try? engine.inputNode.setVoiceProcessingEnabled(true)
-            let fmt = engine.inputNode.outputFormat(forBus: 0)
-            engine.inputNode.installTap(onBus: 0, bufferSize: 480, format: fmt) { [weak self] buf, _ in
-                self?.tap?(buf)
+        let next = try makeEngine(player: player, mic: mic)
+        next.prepare()
+        try next.start()
+        engine = next
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: next, queue: nil) { [weak self, weak next] _ in
+            self?.queue.async { [weak self, weak next] in
+                guard let self, let next, self.engine === next else { return }
+                self.restart()
             }
-        } else if engine.inputNode.isVoiceProcessingEnabled {
-            try? engine.inputNode.setVoiceProcessingEnabled(false)
         }
-        engine.prepare()
-        try engine.start()
         updateLatency()
+        player?.report(nil)
+    }
+
+    // 访问一次 inputNode 就可能让引擎一直要求录音。只播放时必须用没碰过输入节点的新图，
+    // 即使系统已授予麦克风权限，也不能在 .playback 下查询输入格式、移除 tap 或检查回声消除。
+    func makeEngine(player: AudioPlayer?, mic: MicCapture?) throws -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let source = AVAudioSourceNode(format: format) { [unowned self, weak player] _, ts, frames, list in
+            let abl = UnsafeMutableAudioBufferListPointer(list)
+            guard abl.count >= 2, let l = abl[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = abl[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            let n = Int(frames)
+            let host = ts.pointee.mFlags.contains(.hostTimeValid) ? Clock.hostTimeToNs(ts.pointee.mHostTime) : Clock.nowNs
+            os_unfair_lock_lock(&self.renderLock)
+            let lat = self.latencyNs
+            os_unfair_lock_unlock(&self.renderLock)
+            if let player {
+                player.render(n, l, r, host + lat)
+            } else {
+                for i in 0..<n { l[i] = 0; r[i] = 0 }
+            }
+            return noErr
+        }
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        if let mic {
+            let input = engine.inputNode
+            let hardware = input.inputFormat(forBus: 0)
+            guard hardware.sampleRate > 0, hardware.channelCount > 0 else { throw InputError.invalidFormat }
+            try? input.setVoiceProcessingEnabled(true)
+            let fmt = input.outputFormat(forBus: 0)
+            guard fmt.sampleRate > 0, fmt.channelCount > 0 else { throw InputError.invalidFormat }
+            input.installTap(onBus: 0, bufferSize: 480, format: fmt) { [weak mic] buf, _ in mic?.onBuffer(buf) }
+        }
+        return engine
     }
 }
 
@@ -122,6 +165,7 @@ final class AudioPlayer {
     private let token: Int64
     private let queue = DispatchQueue(label: "airhand.audio.decode", qos: .userInteractive)
     private let decoder: OpusDecoder
+    private let onStatus: (AudioPlayer, String?) -> Void
     private var lock = os_unfair_lock()
     private let jitter = JitterBuffer()
     private var lastPcmNs = Clock.nowNs
@@ -131,13 +175,15 @@ final class AudioPlayer {
     private var decodedFrames = 0, loggedFrames = 0, peak = 0, playedFrames = 0
     #endif
 
-    init(sync: AvSync, token: Int64) throws {
+    init(sync: AvSync, token: Int64, onStatus: @escaping (AudioPlayer, String?) -> Void) throws {
         self.sync = sync
         self.token = token
+        self.onStatus = onStatus
         decoder = try OpusDecoder(channels: 2)
-        AudioIO.shared.setPlayer { [weak self] n, l, r, outNs in
-            self?.render(n, l, r, outNs) ?? { for i in 0..<n { l[i] = 0; r[i] = 0 } }()
-        }
+    }
+
+    fileprivate func report(_ error: String?) {
+        DispatchQueue.main.async { self.onStatus(self, error) }
     }
 
     func submit(_ p: AudioPacket) {
@@ -147,7 +193,7 @@ final class AudioPlayer {
 
     func release() {
         running = false
-        AudioIO.shared.setPlayer(nil)
+        AudioIO.shared.stop(self)
     }
 
     private func decode(_ p: AudioPacket) {
@@ -177,7 +223,7 @@ final class AudioPlayer {
         }
     }
 
-    private func render(_ n: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ outNs: Int64) {
+    fileprivate func render(_ n: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ outNs: Int64) {
         let now = Clock.nowNs
         os_unfair_lock_lock(&lock)
         let clock = jitter.pull(left: l, right: r, frames: n, finishBurst: now - lastPcmNs > 100_000_000)
@@ -195,6 +241,7 @@ final class AudioPlayer {
 /// 本机麦克风 → 48 kHz 单声道 → Opus（32 kbps，每包 20 ms）→ 声音包，交给被控端的虚拟麦克风
 final class MicCapture {
     private let deliver: (Data) -> Void
+    fileprivate let onFailure: (MicCapture) -> Void
     private var encoder: OpusEncoder?
     private var converter: AVAudioConverter?
     private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48000, channels: 1, interleaved: true)!
@@ -203,7 +250,10 @@ final class MicCapture {
     private var first = true
     private let queue = DispatchQueue(label: "airhand.mic", qos: .userInteractive)
 
-    init(deliver: @escaping (Data) -> Void) { self.deliver = deliver }
+    init(onFailure: @escaping (MicCapture) -> Void, deliver: @escaping (Data) -> Void) {
+        self.onFailure = onFailure
+        self.deliver = deliver
+    }
 
     static func requestPermission(_ done: @escaping (Bool) -> Void) {
         AVAudioApplication.requestRecordPermission { ok in DispatchQueue.main.async { done(ok) } }
@@ -211,15 +261,15 @@ final class MicCapture {
 
     func start() throws {
         encoder = try OpusEncoder(channels: 1, bitrate: 32000)
-        try AudioIO.shared.setMic { [weak self] buf in self?.onBuffer(buf) }
+        try AudioIO.shared.start(self)
     }
 
     func stop() {
-        try? AudioIO.shared.setMic(nil)
+        AudioIO.shared.stop(self)
         queue.async { self.encoder = nil }
     }
 
-    private func onBuffer(_ buf: AVAudioPCMBuffer) {
+    fileprivate func onBuffer(_ buf: AVAudioPCMBuffer) {
         if converter == nil || converter?.inputFormat != buf.format {
             converter = AVAudioConverter(from: buf.format, to: target)
         }

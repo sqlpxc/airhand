@@ -141,6 +141,7 @@ final class RemoteSession {
     @ObservationIgnored private var audio: AudioPlayer?
     @ObservationIgnored private let audioLock = NSLock()
     @ObservationIgnored private var mic: MicCapture?
+    @ObservationIgnored private var micRequest: UUID?
     @ObservationIgnored private var sender: InputSender!
     @ObservationIgnored private var sentSettings: Quality?
     @ObservationIgnored private var sentAudio = false
@@ -259,6 +260,7 @@ final class RemoteSession {
                 // 对方还没重新说它的防窥模式（要不要开着留着，重连时告诉它）
                 main {
                     self.stats = nil
+                    self.stopMic()
                     self.hostMute = nil
                     self.privacyState = nil
                     self.extensionState = nil
@@ -269,7 +271,6 @@ final class RemoteSession {
                 }
                 decoder.resetStream()
                 stopAudio()
-                stopMic()
                 if closed { break }
                 if !end.retry {
                     setPhase(connectedOnce ? .ended(end.problem) : .failed(end.problem))
@@ -767,14 +768,19 @@ final class RemoteSession {
     }
 
     private func startAudio(tell: Bool = true) {
-        guard !closed, !background, audioOn else { return }
         audioLock.lock()
+        guard !closed, !background, audioOn else { audioLock.unlock(); return }
         if audio == nil {
             let token = sync.reset()
             do {
-                audio = try AudioPlayer(sync: sync, token: token)
+                let player = try AudioPlayer(sync: sync, token: token) { [weak self] player, error in
+                    // 引擎启停和换设备的结果异步回到主线程，忽略重连前的旧播放器。
+                    guard let self, self.audioLock.withLock({ self.audio === player }) else { return }
+                    self.audioError = error
+                }
+                audio = player
                 sync.setEnabled(avSyncOn)
-                main { self.audioError = nil }
+                AudioIO.shared.start(player)
             } catch {
                 // 初始化失败不能同步回调再取 audioLock，否则连收画面的线程也会卡住。
                 sync.setEnabled(false)
@@ -798,6 +804,9 @@ final class RemoteSession {
         sync.setEnabled(false)
         audioLock.unlock()
         decoder.refreshTiming()
+        main {
+            if self.audioLock.withLock({ self.audio == nil }) { self.audioError = nil }
+        }
     }
 
     // ── 麦克风 ──
@@ -811,8 +820,12 @@ final class RemoteSession {
                 app?.show(L.t(micState == "busy" ? "mic_busy" : "mic_unavailable"))
                 return
             }
+            let request = UUID()
+            micRequest = request
             MicCapture.requestPermission { [weak self] granted in
-                guard let self, !self.viewOnly, self.phase == .live else { return }
+                guard let self, self.micRequest == request else { return }
+                self.micRequest = nil
+                guard !self.closed, !self.background, !self.viewOnly, self.phase == .live, self.micState == "ready" else { return }
                 guard granted else {
                     self.app?.show(L.t("mic_denied"))
                     return
@@ -821,7 +834,11 @@ final class RemoteSession {
                 let s = self.sid
                 guard h != 0, s >= 0 else { return }
                 self.command { Commands.mic($0, true) }
-                let m = MicCapture { packet in Native.ctlMic(h, UInt32(s), packet) }
+                let m = MicCapture(onFailure: { [weak self] capture in
+                    guard let self, self.mic === capture else { return }
+                    self.stopMic()
+                    self.app?.show(L.t("mic_unavailable"))
+                }) { packet in Native.ctlMic(h, UInt32(s), packet) }
                 do {
                     try m.start()
                     self.mic = m
@@ -839,11 +856,12 @@ final class RemoteSession {
     }
 
     private func stopMic() {
+        micRequest = nil
         let m = mic
         mic = nil
         m?.stop()
         if micOn || m != nil { command { Commands.mic($0, false) } }
-        main { self.micOn = false }
+        micOn = false
     }
 
     // ── 防窥模式 ──
