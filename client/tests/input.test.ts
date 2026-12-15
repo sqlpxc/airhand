@@ -34,6 +34,24 @@ function fakeLockDocument(canvas: any) {
   return () => { delete (globalThis as any).document; };
 }
 
+test("macOS 触控板轻点：pointerdown 的 buttons 是 0（WebKit 读硬件此刻的状态），照样发出按下和松开", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: string[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "mouseButton") sent.push(`${e.button}${e.down ? "+" : "-"}`);
+  });
+  input.interactive = true;
+  fire("pointerdown", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  fire("pointerup", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  // 右键轻点（双指轻点）也一样；左键按着时右键的轻点不能把左键松开
+  fire("pointerdown", { button: 0, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
+  fire("pointerdown", { button: 2, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
+  fire("pointerup", { button: 2, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
+  fire("pointerup", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  await Promise.resolve();
+  assert.deepEqual(sent, ["left+", "left-", "left+", "right+", "right-", "left-"]);
+});
+
 test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单发出的按键", async () => {
   const { canvas, fire } = fakeCanvas();
   const sent: string[] = [];

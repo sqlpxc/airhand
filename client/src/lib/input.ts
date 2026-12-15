@@ -59,6 +59,8 @@ const META_KEYS = new Set(["MetaLeft", "MetaRight"]);
 const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn"]);
 /** PointerEvent.buttons 的位 → 鼠标键 */
 const BUTTON_BITS: [number, MouseButton][] = [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]];
+/** PointerEvent.button（0 左、1 中、2 右、3 后退、4 前进）→ buttons 的位 */
+const POINTER_BITS = [1, 4, 2, 8, 16];
 /** 被控端光标隐藏着、只是移动（没按键）时，持续这么久光标还是隐藏的才锁定（见文件开头） */
 const AUTO_LOCK_AFTER_MS = 300;
 /**
@@ -478,16 +480,21 @@ export class RemoteInput {
    * 视角走走停停。按下 / 松开（pointerdown / pointerup，同时按几个键时 button 不是 -1 的 pointermove）
    * 来自普通的鼠标消息，它们的 buttons 是对的
    */
-  private buttonsAfter(e: PointerEvent, move: boolean): number {
+  private buttonsAfter(e: PointerEvent, move: boolean, edge?: "down" | "up"): number {
     if (move && this.locked && !(e.button >= 0)) return this.buttons;
+    // macOS 的 WebKit 按硬件此刻的状态（[NSEvent pressedMouseButtons]）填 buttons：触控板轻点（tap to click）
+    // 没有真的按下，pointerdown 的 buttons 是 0，这一下就丢了。按下 / 松开以事件自己的 button 为准
+    const bit = e.button >= 0 ? POINTER_BITS[e.button] ?? 0 : 0;
+    if (edge === "down") return e.buttons | bit;
+    if (edge === "up") return e.buttons & ~bit;
     return e.buttons;
   }
 
-  /** 一个指针事件：位置（绝对坐标时）+ 按键变化。`move`：是 pointermove */
-  private pointer(e: PointerEvent, urgent: boolean, move = false) {
+  /** 一个指针事件：位置（绝对坐标时）+ 按键变化。`move`：是 pointermove；`edge`：pointerdown / pointerup */
+  private pointer(e: PointerEvent, urgent: boolean, move = false, edge?: "down" | "up") {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
-    const buttons = this.buttonEvents(this.buttonsAfter(e, move));
+    const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
       if (this._mode === "auto" && !this.locked && this.remoteHidden && !this.userUnlocked && move) {
@@ -543,7 +550,7 @@ export class RemoteInput {
       // 点一下：Esc 之后暂停的自动锁定恢复；被控端光标隐藏着就锁定（这次按下就是用户操作）
       if (this.userUnlocked) { this.userUnlocked = false; this.onModeChange?.(); }
       if (this._mode === "auto" && this.remoteHidden) this.lock();
-      this.pointer(e, true);
+      this.pointer(e, true, false, "down");
     });
     on("pointerup", e => {
       if (!this._interactive) return;
@@ -553,7 +560,7 @@ export class RemoteInput {
         if (e.buttons === 0) this.swallowing = false;
         return;
       }
-      this.pointer(e, true);
+      this.pointer(e, true, false, "up");
     });
     on("pointercancel", () => this.releaseAll());
     on("contextmenu", e => e.preventDefault());
