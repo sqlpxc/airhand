@@ -49,16 +49,17 @@ enum BackgroundTask {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// 远程画面可以锁定方向（跟着对方画面横 / 竖）
-    static var orientationLock: UIInterfaceOrientationMask = .all
-
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         Native.initialize()
         return true
     }
 
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        AppDelegate.orientationLock
+        // 菜单也跟着所在窗口的远程画面转。会话收回后不在 App 上留下方向锁。
+        if let root = window?.rootViewController, let session = SessionPresenter.findSession(root), !session.isBeingDismissed {
+            return session.supportedInterfaceOrientations
+        }
+        return UIDevice.current.userInterfaceIdiom == .phone ? .allButUpsideDown : .all
     }
 }
 

@@ -113,6 +113,12 @@ struct SettingsView: View {
                         Text(L.t("mode_trackpad")).tag("trackpad")
                         Text(L.t("mode_touch")).tag("touch")
                     }
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Picker(L.t("session_orientation"), selection: $app.settings.followPhoneOrientation) {
+                            Text(L.t("orientation_remote")).tag(false)
+                            Text(L.t("orientation_phone")).tag(true)
+                        }
+                    }
                     Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc") }
                     Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc") }
                     Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc") }

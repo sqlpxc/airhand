@@ -4,6 +4,23 @@ import XCTest
 @testable import Airhand
 
 final class SessionTests: XCTestCase {
+    @MainActor
+    func testHomeOrientationDoesNotKeepForcedLandscape() {
+        for position in [UIDeviceOrientation.portrait, .portraitUpsideDown, .faceUp, .faceDown, .unknown] {
+            XCTAssertEqual(SessionPresenter.homeOrientation(for: position), .portrait)
+        }
+        XCTAssertEqual(SessionPresenter.homeOrientation(for: .landscapeLeft), .landscapeRight)
+        XCTAssertEqual(SessionPresenter.homeOrientation(for: .landscapeRight), .landscapeLeft)
+    }
+
+    func testPhoneOrientationPreference() throws {
+        var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertFalse(settings.followPhoneOrientation)
+        settings.followPhoneOrientation = true
+        let saved = try JSONEncoder().encode(settings)
+        XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: saved).followPhoneOrientation)
+    }
+
     /// 回到首页只撤下显示层；再打开同一会话时，新画面也要能撤掉等待遮罩。
     @MainActor
     func testFirstFrameAfterReturningHome() throws {

@@ -72,6 +72,7 @@ struct AppSettings: Codable, Equatable {
     var codec: String = ""
     /// auto / trackpad / touch
     var touchMode: String = "auto"
+    var followPhoneOrientation: Bool = false
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -103,6 +104,7 @@ struct AppSettings: Codable, Equatable {
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
+        followPhoneOrientation = (try? c.decode(Bool.self, forKey: .followPhoneOrientation)) ?? d.followPhoneOrientation
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys

@@ -219,8 +219,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override var canBecomeFirstResponder: Bool { true }
 
     override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        guard UIDevice.current.userInterfaceIdiom == .phone, let p = orientationPortrait else { return .all }
-        return p ? .portrait : .landscape
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        guard let portrait = orientationPortrait else { return .allButUpsideDown }
+        return portrait ? .portrait : .landscape
+    }
+
+    fileprivate var homeOrientation: UIInterfaceOrientationMask? {
+        guard orientationPortrait != nil else { return nil }
+        return SessionPresenter.homeOrientation(for: UIDevice.current.orientation)
     }
 
     /// 被控端的光标隐藏了（游戏里转视角）或者锁定了鼠标：发相对移动
@@ -375,6 +381,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            // 初次加载时可能已有画面尺寸，但还没有 window 可以请求旋转。
+            if orientationPortrait != nil { requestOrientation() }
+        }
         session.decoder.setLayer(video.displayLayer) { [weak self] in
             self?.ui.hasVideo = true
             self?.updateOverlay()
@@ -444,6 +455,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        }
         session.decoder.setLayer(nil)
     }
 
@@ -596,6 +610,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 普通会话跟着对方画面走。扩展屏反过来，由本机决定方向。
     private func updateOrientation() {
+        guard !isBeingDismissed, UIDevice.current.userInterfaceIdiom == .phone else { return }
         let follow = session.virtualDisplay.flatMap { $0.size.follow && $0.state != "shared" ? $0.size : nil }
         if followingVirtual != (follow != nil) {
             followingVirtual = follow != nil
@@ -603,21 +618,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         if let size = session.extensionSize ?? follow {
             if session.extensionRotatable { manualOrientation = false }
-            guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
-            if size.follow || size.width == size.height {
-                if orientationPortrait != nil {
-                    orientationPortrait = nil
-                    AppDelegate.orientationLock = .all
-                    setNeedsUpdateOfSupportedInterfaceOrientations()
-                    view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: .all)) { _ in }
-                }
-            } else {
-                apply(!size.landscape)
-            }
+            guard !manualOrientation else { return }
+            apply(size.follow || size.width == size.height ? nil : !size.landscape)
             return
         }
-        guard UIDevice.current.userInterfaceIdiom == .phone, !manualOrientation else { return }
-        if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
+        guard !manualOrientation else { return }
+        if app.settings.followPhoneOrientation {
+            apply(nil)
+        } else if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
             // 对方转了屏（手机），这边也跟着转
             apply(vs.height > vs.width)
         } else if orientationPortrait == nil, session.os.isPhone {
@@ -625,12 +633,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
-    private func apply(_ portrait: Bool) {
+    private func apply(_ portrait: Bool?) {
         if orientationPortrait == portrait { return }
         orientationPortrait = portrait
-        AppDelegate.orientationLock = portrait ? .portrait : .landscape
+        requestOrientation()
+    }
+
+    private func requestOrientation() {
         setNeedsUpdateOfSupportedInterfaceOrientations()
-        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: portrait ? .portrait : .landscape)) { _ in }
+        view.window?.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: supportedInterfaceOrientations)) { error in
+            Log.warn("Can't rotate the remote screen: \(error)")
+        }
     }
 
     /// 菜单里的“旋转画面”：之后不再跟着对方的画面自动转
@@ -1412,28 +1425,45 @@ final class FloatingMenuButton: UIView {
 }
 
 /// 把远程画面（UIKit）全屏推出来、收回去（AppModel.showingSession 改了就调用）
+@MainActor
 enum SessionPresenter {
-    static func sync(_ app: AppModel) {
-        guard let root = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }
-        var top = root
-        while let p = top.presentedViewController { top = p }
-        let current = findSession(root)
-        if app.showingSession, let s = app.session {
-            if current?.session === s { return }
-            if let current { current.dismiss(animated: false) }
-            let vc = SessionController(app: app, session: s)
-            var host = root
-            while let p = host.presentedViewController, !(p is SessionController) { host = p }
-            host.present(vc, animated: true)
-        } else if let current, !current.isBeingDismissed {
-            current.presentingViewController?.dismiss(animated: true) {
-                AppDelegate.orientationLock = .all
-                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.requestGeometryUpdate(.iOS(interfaceOrientations: .all)) { _ in }
-            }
+    /// 设备的左右方向和界面相反。平放或方向未知时，不沿用远程桌面强制的横屏。
+    static func homeOrientation(for device: UIDeviceOrientation) -> UIInterfaceOrientationMask {
+        switch device {
+        case .landscapeLeft: return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
+        default: return .portrait
         }
     }
 
-    private static func findSession(_ root: UIViewController) -> SessionController? {
+    static func sync(_ app: AppModel) {
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first,
+              let root = window.rootViewController else { return }
+        if let current = findSession(root) {
+            if app.showingSession, current.session === app.session { return }
+            guard !current.isBeingDismissed, let host = current.presentingViewController else { return }
+            // 先读手机方向，再收回整个会话（包括它上面的菜单）。仅请求 .all 不会离开横屏。
+            let target = current.homeOrientation
+            host.dismiss(animated: !app.showingSession) {
+                if app.showingSession {
+                    // 旧会话退出期间可能已经连上了另一台设备。
+                    sync(app)
+                } else if let target {
+                    root.setNeedsUpdateOfSupportedInterfaceOrientations()
+                    window.windowScene?.requestGeometryUpdate(.iOS(interfaceOrientations: target)) { error in
+                        Log.warn("Can't restore the home screen orientation: \(error)")
+                    }
+                }
+            }
+            return
+        }
+        guard app.showingSession, let s = app.session else { return }
+        var host = root
+        while let p = host.presentedViewController { host = p }
+        host.present(SessionController(app: app, session: s), animated: true)
+    }
+
+    static func findSession(_ root: UIViewController) -> SessionController? {
         var v: UIViewController? = root
         while let c = v {
             if let s = c as? SessionController { return s }
