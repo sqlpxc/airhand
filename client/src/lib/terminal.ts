@@ -27,6 +27,7 @@ import { chunks, cut } from "./term-text";
 import { t } from "./i18n";
 import { OS } from "./platform";
 import type { SessionState } from "./session";
+import { store } from "./store";
 
 /** 连不上服务器时多久试一次（连上时马上试，见 serverConnected） */
 const NO_SERVER_RETRY_MS = 5_000;
@@ -260,6 +261,7 @@ export class TerminalSession {
           settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
           audio: false,
           terminal: true,
+          route: store.get().route,
         },
         null,
         onEvent,

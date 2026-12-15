@@ -266,6 +266,10 @@ struct Notice: Equatable {
     var active = false
 }
 
+enum RoutePolicy: String, Codable, CaseIterable {
+    case auto, preferDirect, relayOnly
+}
+
 struct Stats: Equatable {
     var fps: Double
     var kbps: Double
@@ -273,6 +277,10 @@ struct Stats: Equatable {
     var width: Int
     var height: Int
     var direct: Bool
+    var routeState: String?
+    var directMs: Double?
+    var relayMs: Double?
+    var family: Int?
 }
 
 enum Code {

@@ -79,6 +79,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.EditTextDialog
@@ -492,6 +493,7 @@ private fun TvSettings(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val s = app.settings.value
     var server by remember { mutableStateOf(s.server) }
+    var route by remember { mutableStateOf(s.route) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
     val currentLanguage by rememberAppLanguage()
@@ -541,6 +543,13 @@ private fun TvSettings(onBack: () -> Unit) {
             supporting = stringResource(R.string.device_name_hint),
         ) { name = it }
         Spacer(Modifier.height(12.dp))
+        TvOptions(stringResource(R.string.route_preference)) {
+            RoutePolicy.entries.forEach { option ->
+                TvOption(stringResource(Messages.routeName(option)), route == option, Modifier) { route = option }
+            }
+        }
+        Text(stringResource(Messages.routeHint(route)), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
         TvOptions(stringResource(R.string.settings_language)) {
             AppLanguage.entries.forEach { option ->
                 TvOption(languageName(option), language == option, Modifier.focusProperties { down = save }) {
@@ -562,6 +571,7 @@ private fun TvSettings(onBack: () -> Unit) {
                     val reset = fp.trim() != it.fingerprint
                     it.copy(
                         server = server.trim(),
+                        route = route,
                         fingerprint = fp.trim(),
                         deviceName = name.trim(),
                         trustedServer = if (reset) "" else it.trustedServer,

@@ -308,6 +308,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
         stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.route?.let { Messages.routeDetails(LocalContext.current, it) },
         // 安全码：对方显示的是同一个，不一样就是中间有人
         safety?.let { stringResource(R.string.session_safety, it) },
     )

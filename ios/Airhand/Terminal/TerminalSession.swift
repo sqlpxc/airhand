@@ -212,8 +212,9 @@ final class TerminalSession {
             if closed { break }
             let h = client.handle
             // 终端会话用不上画质和声音（对方不采集画面）
+            let route = DispatchQueue.main.sync { app?.settings.route ?? .auto }
             let cmd = Commands.connect(code: code, resume: resume, settings: Self.settings, hostKey: hostKey, pairing: pairing,
-                                       audio: false, terminal: true)
+                                       audio: false, terminal: true, route: route)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }

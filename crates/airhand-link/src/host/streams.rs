@@ -45,6 +45,7 @@ use crate::secure::{self, Admission, Gate, Opener, ResponderParams, STEP_TIMEOUT
 use crate::tasks::OwnedTask;
 use crate::transport::{next_msg, open_datagram};
 use airhand_proto::files::FileMsg;
+use airhand_proto::handshake::RoutePolicy;
 use airhand_proto::session::HostMsg;
 
 /// 被控端一个会话的链路。
@@ -456,21 +457,28 @@ impl HostStreams {
                 )
             })
             .unzip();
-        let direct = inc.direct.as_ref().filter(|_| !action_only).map(|link| {
-            OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
-                link: link.clone(),
-                session_id,
-                paths,
-                datagrams,
-                echoes,
-                feed: inbox.feed.clone(),
-                out: out.clone(),
-                answers,
-                acks: express.acks.clone(),
-                keyframe: control_tx.downgrade(),
-                started: started.clone(),
-            })))
-        });
+        let policy = r.intro.route.unwrap_or_default();
+        // 仅中转从源头跳过候选收集和交换，不只是禁止切换媒体。
+        let direct = inc
+            .direct
+            .as_ref()
+            .filter(|_| !action_only && policy != RoutePolicy::RelayOnly)
+            .map(|link| {
+                OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
+                    policy,
+                    link: link.clone(),
+                    session_id,
+                    paths,
+                    datagrams,
+                    echoes,
+                    feed: inbox.feed.clone(),
+                    out: out.clone(),
+                    answers,
+                    acks: express.acks.clone(),
+                    keyframe: control_tx.downgrade(),
+                    started: started.clone(),
+                })))
+            });
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
             session_id,
             control,

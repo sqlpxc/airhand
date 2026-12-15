@@ -12,6 +12,7 @@ import { IconPopIn, IconWarn } from "./Icons";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
+import { RouteIndicator } from "./Route";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -61,6 +62,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
+        {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
         <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
         <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button

@@ -633,7 +633,8 @@ private fun QuickControls(
         ).joinToString(" · ")
     }
     Text(
-        listOfNotNull(stream.ifEmpty { Code.format(session.code) }, connection).joinToString("\n"),
+        listOfNotNull(stream.ifEmpty { Code.format(session.code) }, connection,
+            stats?.route?.let { Messages.routeDetails(LocalContext.current, it) }).joinToString("\n"),
         Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

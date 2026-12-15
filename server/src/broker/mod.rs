@@ -272,7 +272,8 @@ impl Broker {
     }
 
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
-        let peer = incoming.remote_address();
+        let remote = incoming.remote_address();
+        let peer = SocketAddr::new(remote.ip().to_canonical(), remote.port());
         let conn = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -324,7 +325,17 @@ impl Broker {
             mut name,
             mut os,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
-        write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
+        let mut hello = ServerHello::new(self.cfg.file_limit);
+        if role == Role::Observe && version == SIGNAL_VERSION {
+            hello.observed = Some(registry::observed(&conn));
+        }
+        write_msg(&mut send, &hello).await?;
+        if role == Role::Observe {
+            // 同样经过 QUIC 握手和连接数限制。只向请求方回报自己的映射。
+            send.finish()?;
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
+            return Ok(());
+        }
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;

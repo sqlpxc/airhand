@@ -9,6 +9,7 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,7 @@ enum class WheelMode(val id: String) {
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
+    val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
@@ -175,6 +177,7 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
+        .put("route", route.wire)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
@@ -233,6 +236,7 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
+                route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),

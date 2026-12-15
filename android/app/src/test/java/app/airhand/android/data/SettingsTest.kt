@@ -3,6 +3,7 @@ package app.airhand.android.data
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun routePreferenceDefaultsAndRoundTrips() {
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject()).route)
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject().put("route", "unknown")).route)
+        for (route in RoutePolicy.entries) {
+            assertEquals(route, Settings.parse(Settings(route = route).toJson()).route)
+        }
+    }
+
     @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
         assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
         assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)

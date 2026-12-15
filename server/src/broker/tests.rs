@@ -313,6 +313,7 @@ async fn the_client_reports_the_servers_signal_version() {
             &ServerHello {
                 version,
                 file_limit: None,
+                observed: None,
             },
         )
         .await
@@ -2237,6 +2238,160 @@ async fn released_codes_cannot_be_reclaimed() {
         assert_ne!(got.code, id.code, "reclaimed after a server restart");
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// 两个地址族同端口、同证书的真实中转。系统禁用 IPv6 时仍验证仅中转和单栈回退。
+async fn local_relay() -> (LinkConfig, bool) {
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+    let config = crate::server_config(vec![ck.cert.der().clone()], key).unwrap();
+    let socket = crate::bind_relay("", 0).unwrap();
+    let addr = socket.local_addr().unwrap();
+    let port = addr.port();
+    let name = format!("localhost:{port}");
+    let local: Vec<_> = tokio::net::lookup_host(&name).await.unwrap().collect();
+    let dual = addr.is_ipv6()
+        && local.iter().any(SocketAddr::is_ipv6)
+        && local.iter().any(SocketAddr::is_ipv4);
+    let ep = quinn::Endpoint::new(
+        Default::default(),
+        Some(config),
+        socket,
+        quinn::default_runtime().unwrap(),
+    )
+    .unwrap();
+    let broker = Broker::new(test_config(None)).unwrap();
+    tokio::spawn(async move {
+        while let Some(c) = ep.accept().await {
+            if c.remote_address().ip().to_canonical().is_loopback() {
+                tokio::spawn(broker.clone().handle_incoming(c));
+            } else {
+                c.ignore();
+            }
+        }
+    });
+    let server = if dual {
+        name
+    } else {
+        format!("127.0.0.1:{port}")
+    };
+    (LinkConfig::new(server, "", "test", "test").unwrap(), dual)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn route_policy_controls_candidate_exchange_and_dual_stack_observations() {
+    use airhand_link::direct::{DirectHub, HostLink, controller::RouteStats};
+    use airhand_proto::handshake::RoutePolicy;
+    use airhand_proto::session::{DirectOffer, HostMsg, PathState};
+
+    struct Ui(watch::Sender<Option<RouteStats>>);
+    impl SessionUi for Ui {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, e: SessionEvent) -> Result<(), UiClosed> {
+            if let SessionEvent::Stats { route, .. } = e {
+                self.0.send_replace(Some(route));
+            }
+            Ok(())
+        }
+    }
+    let (cfg, dual) = local_relay().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let (hub, _hub) = DirectHub::start(&host.endpoint, &host.punch, &host.conn).unwrap();
+    let (router, _router) = Router::start(&host.conn);
+    let gate = KnownGate(Identity::generate());
+    let svc = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    for route in [RoutePolicy::RelayOnly, RoutePolicy::PreferDirect] {
+        let (tx, mut stats) = watch::channel(None);
+        let ui = Arc::new(Ui(tx));
+        let connect = async {
+            loop {
+                let opts = ConnectOptions {
+                    route,
+                    ..Default::default()
+                };
+                match svc
+                    .connect(&id.code.to_string(), opts, ui.clone(), Frontend::Browser)
+                    .await
+                {
+                    Err(Problem::NotConnected) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    r => break r.unwrap(),
+                }
+            }
+        };
+        let accept = async {
+            let msg = next(&mut host).await;
+            let ServerMsg::Incoming { observed, .. } = msg else {
+                panic!("expected Incoming")
+            };
+            let (mut inc, kick) = incoming(&host, &router, id.code, msg);
+            inc.direct = Some(HostLink {
+                hub: hub.clone(),
+                observed,
+            });
+            let (io, _) = HostStreams::open(&inc, 2, 16, &gate).await.unwrap();
+            io.started().notify_one();
+            (io, kick)
+        };
+        let (_, (io, _kick)) = timeout(Duration::from_secs(10), async {
+            tokio::join!(connect, accept)
+        })
+        .await
+        .unwrap();
+        if route == RoutePolicy::RelayOnly {
+            // 只有测试和 accept 循环持有 hub，握手后未启动直连任务。
+            assert_eq!(Arc::strong_count(&hub), 2);
+            // 即使旧端仍发送一个提议，控制端也绝不能回打或发起 QUIC。
+            let trap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            io.out
+                .send(&HostMsg::Direct(DirectOffer {
+                    round: 1,
+                    addrs: vec![trap.local_addr().unwrap()],
+                    cert: [1; 32],
+                    punch: Some([2; 16]),
+                    observed: None,
+                }))
+                .unwrap();
+            let mut buf = [0; 1500];
+            assert!(
+                timeout(Duration::from_millis(1200), trap.recv_from(&mut buf))
+                    .await
+                    .is_err()
+            );
+            let s = stats.borrow().unwrap();
+            assert_eq!(s.state, PathState::RelayOnly);
+            assert_eq!(s.local_observed, None);
+        } else {
+            let ready = timeout(
+                Duration::from_secs(8),
+                stats.wait_for(|s| {
+                    s.is_some_and(|s| {
+                        s.state == PathState::Direct
+                            && s.direct_ms.is_some()
+                            && s.relay_ms.is_some()
+                    })
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert_eq!(ready.policy, route);
+            assert!(matches!(ready.family, Some(4 | 6)));
+            let families = Some(if dual { 3 } else { 1 });
+            assert_eq!(ready.local_observed, families);
+            assert_eq!(ready.peer_observed, families);
+        }
+    }
 }
 
 /// 直连：两端在服务器之外打通一条路，画面换到直连上（控制端的统计里 direct 为 true），控制消息照常；

@@ -403,11 +403,27 @@ export interface VirtualDisplayStatus extends ExtensionResolution {
   scale: number;
 }
 
+export type RoutePolicy = "auto" | "preferDirect" | "relayOnly";
+
+/** 不把候选地址、端口或指纹送到界面。observed 是中转实际观测到的地址族位图。 */
+export interface RouteStats {
+  policy: RoutePolicy;
+  state: "waiting" | "punching" | "punchFailed" | "handshakeFailed" | "measuring" | "relayFaster"
+    | "direct" | "lost" | "relayOnly" | "noAnswer" | "unavailable" | "standby";
+  round: number;
+  localObserved: number | null;
+  peerObserved: number | null;
+  family: 4 | 6 | null;
+  relayMs: number | null;
+  directMs: number | null;
+}
+
 /**
  * 怎样连这台电脑（除了控制码），开始时的画质和声音。与 Rust 的 airhand_link::controller::ConnectOptions 对应，
  * 三种界面的 connect 都是这些字段加上控制码
  */
 export interface ConnectOptions {
+  route?: RoutePolicy;
   /** 重连凭证：之前连上时得到的，第一次连接时为 null */
   resume: ResumeToken | null;
   /** 之前记下的对方公钥：只认它（对不上是 hostKeyChanged） */
@@ -558,6 +574,7 @@ export type SessionEvent =
       frames: number;
       /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
+      route?: RouteStats;
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }

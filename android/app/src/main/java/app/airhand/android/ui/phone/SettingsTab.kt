@@ -89,6 +89,7 @@ import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -252,6 +253,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
                     )
 
+                    Item(Icons.Outlined.Speed, stringResource(R.string.route_preference), stringResource(Messages.routeName(s.route))) { dialog = "route" }
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
                     val saved = host.code ?: app.hostCodes.load()?.code?.toString()
@@ -308,6 +310,22 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     }
 
     when (dialog) {
+        "route" -> ChoiceDialog(
+            title = stringResource(R.string.route_preference),
+            options = RoutePolicy.entries,
+            selected = s.route,
+            label = { policy ->
+                Column {
+                    Text(stringResource(Messages.routeName(policy)))
+                    Text(stringResource(Messages.routeHint(policy)), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { policy ->
+                dialog = null
+                app.updateSettings { it.copy(route = policy) }
+            },
+        )
         "language" -> ChoiceDialog(
             title = stringResource(R.string.settings_language),
             options = AppLanguage.entries,

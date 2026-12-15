@@ -333,6 +333,9 @@ pub enum HostMsg {
     /// Windows 被控端确认会话后才报告。None 撤回能力（例如改用了隐私屏保）。
     #[n(23)]
     VirtualDisplay(#[n(0)] Option<VirtualDisplayStatus>),
+    /// 诊断不决定选路，实际媒体路径仍只由 MediaPath 和直连存活状态决定。
+    #[n(24)]
+    PathReport(#[n(0)] PathReport),
 }
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
@@ -535,10 +538,43 @@ pub struct DirectOffer {
     /// 本端直连用的 TLS 证书（临时生成的、自签名的）的 SHA-256：对面只认它
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
-    /// 控制端回答时为本轮随机生成。被控端把它附在打洞包里，控制端据此识别端口改变的候选。
+    /// 双方分别为本轮随机生成，发包时带对方的标记，收包时据此识别端口改变的候选。
     /// 只用于发现地址，不能代替直连的 TLS 双向认证。
     #[cbor(n(3), with = "minicbor::bytes")]
     pub punch: Option<[u8; 16]>,
+    /// 中转实际观察到的来源地址族：bit 0 为 IPv4，bit 1 为 IPv6。旧端不报告。
+    #[n(4)]
+    pub observed: Option<u8>,
+}
+
+open_enum! {
+    /// 本轮直连进度和选路原因，不传本机的错误文字或地址。
+    pub enum PathState {
+        Waiting = 0 => "waiting",
+        Punching = 1 => "punching",
+        PunchFailed = 2 => "punchFailed",
+        HandshakeFailed = 3 => "handshakeFailed",
+        Measuring = 4 => "measuring",
+        RelayFaster = 5 => "relayFaster",
+        Direct = 6 => "direct",
+        Lost = 7 => "lost",
+        RelayOnly = 8 => "relayOnly",
+        NoAnswer = 9 => "noAnswer",
+        Unavailable = 10 => "unavailable",
+        Standby = 11 => "standby",
+    }
+}
+
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathReport {
+    #[n(0)]
+    pub round: u32,
+    #[n(1)]
+    pub state: PathState,
+    #[n(2)]
+    pub relay_us: Option<u32>,
+    #[n(3)]
+    pub direct_us: Option<u32>,
 }
 
 /// [`DirectOffer`] 里最多这么多个地址（多出来的不用）
@@ -561,6 +597,7 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::MediaPath { .. }
+            | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }

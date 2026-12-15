@@ -61,6 +61,7 @@ enum SharedStore {
 /// 设置（App 和扩展都读；只有 App 写）
 struct AppSettings: Codable, Equatable {
     var server: String = BuildDefaults.server
+    var route: RoutePolicy = .auto
     var fingerprint: String = BuildDefaults.fingerprint
     /// 第一次连上服务器时记下的证书指纹（指纹留空时）
     var trustServer: String? = nil
@@ -94,6 +95,7 @@ struct AppSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
         server = (try? c.decode(String.self, forKey: .server)) ?? d.server
+        route = (try? c.decode(RoutePolicy.self, forKey: .route)) ?? d.route
         fingerprint = (try? c.decode(String.self, forKey: .fingerprint)) ?? d.fingerprint
         trustServer = try? c.decode(String.self, forKey: .trustServer)
         trustFp = try? c.decode(String.self, forKey: .trustFp)

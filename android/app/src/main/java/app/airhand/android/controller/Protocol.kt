@@ -5,6 +5,7 @@ import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
@@ -163,8 +164,10 @@ object Commands {
         terminal: Boolean = false,
         viewOnly: Boolean = false,
         extension: ExtensionResolution? = null,
+        route: RoutePolicy = RoutePolicy.AUTO,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
         .apply {
+            if (route != RoutePolicy.AUTO) put("route", route.wire)
             if (terminal) put("terminal", true)
             if (viewOnly) put("viewOnly", true)
             if (extension != null) put("extension", JSONObject().put("width", extension.width).put("height", extension.height))

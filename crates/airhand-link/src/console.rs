@@ -481,12 +481,14 @@ impl SessionUi for ConsoleUi {
     }
 }
 
+type RemoteFiles = Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>;
+
 struct Console {
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
     /// 控制台在读的被控端复制的文件：(sid, 控制台选的编号) → 文件
-    remote: Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>,
+    remote: RemoteFiles,
     out: Outbox,
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
@@ -969,6 +971,7 @@ mod tests {
     fn parse_requests() {
         let r: Request = serde_json::from_value(json!({
             "id": 7, "cmd": "connect", "code": "123 456", "ch": 3, "audio": true, "clipboard": true,
+            "route": "preferDirect",
             "settings": { "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1" }
         }))
         .unwrap();
@@ -983,6 +986,10 @@ mod tests {
             panic!("{:?}", r.call)
         };
         assert_eq!((code.as_str(), ch, clipboard), ("123 456", 3, true));
+        assert_eq!(
+            opts.route,
+            airhand_proto::handshake::RoutePolicy::PreferDirect
+        );
         assert_eq!(
             (opts.resume, opts.host_key, opts.pairing),
             (None, None, None)

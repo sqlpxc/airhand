@@ -30,6 +30,19 @@ fn signal_and_handshake_layout() {
     golden(ServerHello::new(None), "810a");
     golden(ServerHello::new(Some(0)), "820a00");
     golden(
+        ClientHello::new(Role::Observe, String::new(), String::new()),
+        "840a026060",
+    );
+    golden(
+        HostMsg::PathReport(PathReport {
+            round: 1,
+            state: PathState::RelayFaster,
+            relay_us: Some(8_000),
+            direct_us: Some(45_000),
+        }),
+        "82181881840105191f4019afc8",
+    );
+    golden(
         ClientMsg::Register {
             reclaim: None,
             keep: true,
@@ -68,6 +81,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Desktop,
+            route: None,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -82,6 +96,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Terminal,
+            route: None,
         },
         "8801625043615785181e190fa0190438f500f480f4f5",
     );
@@ -95,6 +110,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::Application,
+            route: None,
         },
         "8801625043615785181e190fa0190438f500f480f402",
     );
@@ -108,6 +124,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: false,
             mode: SessionMode::ViewOnly,
+            route: None,
         },
         "8801625043615785181e190fa0190438f500f580f403",
     );
@@ -138,6 +155,7 @@ fn signal_and_handshake_layout() {
             view: vec![],
             privacy: true,
             mode: SessionMode::Desktop,
+            route: None,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );

@@ -566,6 +566,46 @@ test("本地缩放的倍率限制在最小和最大一档之间，不是数的�
 
 const granted = { sid: 7, resume: [9], hostName: "host", hostOs: "Windows", hostKey: "ab".repeat(32), safety: "123-456" };
 
+test("选路偏好随握手发送，下一次重连才生效并清空上次的诊断", async () => {
+  const attempts: string[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    attempts.push(opts.route);
+    return granted;
+  });
+  const s = h.create("desktop");
+  h.store.route = "preferDirect";
+  await s.start();
+  const route = { policy: "preferDirect", state: "handshakeFailed", round: 2 };
+  h.event({ type: "stats", direct: false, route });
+  assert.equal(s.stats.direct, false);
+  assert.equal(s.stats.route, route);
+  h.store.route = "relayOnly";
+  assert.deepEqual(attempts, ["preferDirect"]);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.deepEqual(attempts, ["preferDirect", "relayOnly"]);
+  assert.equal(s.stats.direct, null);
+  assert.equal(s.stats.route, undefined);
+  s.dispose();
+});
+
+test("选路偏好保存在控制端，未知值回退到自动", () => {
+  const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
+  const prefs = new Map<string, string>();
+  const load = () => vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
+    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
+  });
+  assert.equal(load().get().route, "auto");
+  for (const policy of ["preferDirect", "relayOnly", "auto"]) {
+    load().setRoute(policy);
+    assert.equal(load().get().route, policy);
+  }
+  prefs.set("airhand.route", "invalid");
+  assert.equal(load().get().route, "auto");
+});
+
 test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {
   const h = sessionHarness();
   const s = h.create("desktop");

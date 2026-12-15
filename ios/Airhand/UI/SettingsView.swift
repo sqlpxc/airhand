@@ -57,6 +57,16 @@ struct SettingsView: View {
                     Text(L.t("fingerprint_hint"))
                 }
 
+                Section {
+                    Picker(L.t("route_preference"), selection: $app.settings.route) {
+                        ForEach(RoutePolicy.allCases, id: \.self) { policy in
+                            Text(L.t("route_\(policy.rawValue)")).tag(policy)
+                        }
+                    }
+                } footer: {
+                    Text(L.t("route_\(app.settings.route.rawValue)_hint"))
+                }
+
                 Section(L.t("settings_this_device")) {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField(L.t("device_name"), text: $name, prompt: Text(AppModel.deviceName(AppSettings())))

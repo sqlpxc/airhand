@@ -35,6 +35,7 @@ import {
 import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
 import { ToolbarPositionPicker } from "./SessionToolbar";
+import { RoutePreference } from "./Route";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -791,6 +792,9 @@ function ServerPage() {
               )}
             </Row>
           ))}
+      </Group>
+      <Group foot={t("route.apply")}>
+        <RoutePreference />
       </Group>
     </>
   );

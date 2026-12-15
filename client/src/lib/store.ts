@@ -2,7 +2,7 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type { AppInfo, Codec, HostState, Problem, QualitySettings, RoutePolicy, SavedDevice, ServerState, UpdateStatus } from "./api";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
@@ -100,6 +100,8 @@ interface State {
   decoders: Codec[];
   immersive: boolean;
   toolbarEdge: ToolbarEdge;
+  /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
+  route: RoutePolicy;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -116,6 +118,16 @@ const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const ROUTE_KEY = "airhand.route";
+
+function loadRoute(): RoutePolicy {
+  try {
+    const v = globalThis.localStorage?.getItem(ROUTE_KEY);
+    return v === "preferDirect" || v === "relayOnly" ? v : "auto";
+  } catch {
+    return "auto";
+  }
+}
 
 /** 没设置过或无法读取时，仍然从顶部唤出。 */
 function loadToolbarEdge(): ToolbarEdge {
@@ -197,6 +209,7 @@ let state: State = {
   decoders: ["h264"],
   immersive: false,
   toolbarEdge: loadToolbarEdge(),
+  route: loadRoute(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
@@ -292,6 +305,10 @@ export const store = {
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setRoute: (route: RoutePolicy) => {
+    saveLocal(ROUTE_KEY, route);
+    set({ route });
+  },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
     saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);

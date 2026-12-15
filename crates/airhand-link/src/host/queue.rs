@@ -46,7 +46,8 @@ const MEDIA_PATH: usize = 0;
 const DISPLAYS: usize = 1;
 const CURSOR: usize = 2;
 const RUMBLE: usize = 3;
-const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
+const PATH_REPORT: usize = RUMBLE + MAX_GAMEPADS as usize;
+const SLOTS: usize = PATH_REPORT + 1;
 
 /// 一条消息在队列里怎么放
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl Place {
         let queued = |before| Place::Queued { lane, before };
         match msg {
             HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
+            HostMsg::PathReport(_) => Place::Latest(PATH_REPORT),
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),

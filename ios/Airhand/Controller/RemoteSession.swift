@@ -232,13 +232,15 @@ final class RemoteSession {
             if closed { break }
             let h = client.handle
             // 画质、显示器、防窥这些状态都在主线程上改：在主线程上读
-            let (settings, privacy, size) = DispatchQueue.main.sync { (currentSettings(), privacyWanted, extensionSize) }
+            let (settings, privacy, size, route) = DispatchQueue.main.sync {
+                (currentSettings(), privacyWanted, extensionSize, app?.settings.route ?? .auto)
+            }
             sentSettings = settings
             let withAudio = audioOn && !background
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
             let cmd = Commands.connect(code: code, resume: resume, settings: settings, hostKey: hostKey, pairing: pairing, audio: withAudio,
-                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: size)
+                                       privacy: privacy, viewOnly: requestedViewOnly, extensionSize: size, route: route)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -462,8 +464,10 @@ final class RemoteSession {
                 self.refreshSettings()
             }
         case "stats":
+            let route = e.obj("route")
             let st = Stats(fps: e.dbl("fps") ?? 0, kbps: e.dbl("kbps") ?? 0, rttMs: e.dbl("rttMs"), width: e.int("width") ?? 0,
-                           height: e.int("height") ?? 0, direct: e.bool("direct"))
+                           height: e.int("height") ?? 0, direct: e.bool("direct"), routeState: route?.str("state"),
+                           directMs: route?.dbl("directMs"), relayMs: route?.dbl("relayMs"), family: route?.int("family"))
             main { self.stats = st }
         case "notice":
             guard let o = e.obj("notice") else { return }
