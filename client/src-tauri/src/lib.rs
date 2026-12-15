@@ -461,6 +461,9 @@ enum Action {
     SetLockOnEnd {
         on: bool,
     },
+    SetViewOnly {
+        on: bool,
+    },
     SetRemoteTerminal {
         on: bool,
     },
@@ -544,6 +547,18 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetLockOnEnd { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_lock_on_end(&state.hub, on);
+            }
+        }
+        Action::SetViewOnly { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(host) => {
+                        let gate = host.gate().clone();
+                        std::thread::spawn(move || gate.set_view_only(on));
+                    }
+                    #[cfg(windows)]
+                    Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetViewOnly { on }),
+                }
             }
         }
         Action::SetRemoteTerminal { on } => {

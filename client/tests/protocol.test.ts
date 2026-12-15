@@ -100,6 +100,7 @@ test("输入事件、命令和连接选项的 JSON 形状与 Rust 一致", () =>
     "terminalOpen",
     "terminalResize",
     "view",
+    "viewOnly",
     "virtualDisplay",
   ]);
   // 多屏：第 i 项是第 i 路画面，每一路带着按显示的大小要的短边上限

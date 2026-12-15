@@ -186,6 +186,7 @@ class AirhandApp : Application() {
         val old = settings.value
         settings.update(f)
         val now = settings.value
+        if (old.hostViewOnly != now.hostViewOnly) HostService.setViewOnly(now.hostViewOnly)
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()

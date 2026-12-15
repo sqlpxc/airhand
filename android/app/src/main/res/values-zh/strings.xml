@@ -27,6 +27,9 @@
     <string name="connect">连接</string>
     <string name="control">远程控制</string>
     <string name="view_only">仅观看</string>
+    <string name="view_only_locked">对方仅允许观看</string>
+    <string name="share_view_only">仅允许观看</string>
+    <string name="share_view_only_hint">对方只能看画面、听声音，不能操作手机或同步剪贴板。对当前和之后的连接都生效。</string>
     <string name="view_only_hint">只看画面、听声音，不操作对方设备，也不同步剪贴板。</string>
     <string name="connecting">连接中…</string>
     <string name="disconnect">断开</string>

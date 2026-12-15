@@ -124,6 +124,7 @@ class ProtocolTest {
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["hostMute"], Commands.hostMute(3, true))
+        assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["extend"], Commands.extend(3, true))
@@ -148,7 +149,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "hostMute", "clipboard", "privacy", "extend", "orientExtension", "virtualDisplay", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )

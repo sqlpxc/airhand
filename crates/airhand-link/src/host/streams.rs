@@ -128,9 +128,9 @@ impl ControllerReceiver {
         let _ = self.express.acks.set(acks);
     }
 
-    /// 控制端麦克风的声音从现在起交给 `mic`（只能设一次）。之前收到的丢掉
-    pub fn set_mic(&self, mic: Arc<dyn MicSink>) {
-        let _ = self.express.mic.set(mic);
+    /// 仅在允许控制时转交麦克风数据报。
+    pub fn set_mic(&self, mic: Option<Arc<dyn MicSink>>) {
+        *self.express.mic.lock().unwrap() = mic;
     }
 
     /// 多久没收到控制端的任何消息了（包括读任务自己处理掉的 Ping、确认）
@@ -152,7 +152,7 @@ impl ControllerReceiver {
 pub(crate) struct Express {
     pong: Arc<dyn Fn(u64) + Send + Sync>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
-    mic: Arc<OnceLock<Arc<dyn MicSink>>>,
+    mic: Arc<Mutex<Option<Arc<dyn MicSink>>>>,
     /// 上次收到控制端消息的时刻（tokio 的时钟：测试里可以拨）
     heard: Arc<Mutex<tokio::time::Instant>>,
     /// 每一路在途的帧流
@@ -179,7 +179,7 @@ impl Express {
 
     /// 控制端麦克风的一个声音包（还没有人收时丢掉）
     pub(crate) fn mic(&self, packet: Vec<u8>) {
-        if let Some(m) = self.mic.get() {
+        if let Some(m) = self.mic.lock().unwrap().as_ref() {
             m.packet(packet);
         }
     }
@@ -281,6 +281,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::HostMute { on } => Request::HostMute(on),
+        ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),
@@ -443,9 +444,9 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看和设备操作不接入文件通道。
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看从读任务启动前就暂停。
         let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
-        let (files, files_task) = (!action_only && admitted.mode != SessionMode::ViewOnly)
+        let (files, files_task) = (!action_only)
             .then(|| {
                 Files::start(
                     session_id,
@@ -457,6 +458,9 @@ impl HostStreams {
                 )
             })
             .unzip();
+        if let Some(files) = &files {
+            files.set_paused(admitted.mode == SessionMode::ViewOnly);
+        }
         let policy = r.intro.route.unwrap_or_default();
         // 仅中转从源头跳过候选收集和交换，不只是禁止切换媒体。
         let direct = inc
@@ -672,6 +676,9 @@ async fn read_all(r: Readers) -> Result<()> {
     let bulk = async {
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
+            if files.as_ref().is_some_and(Files::paused) {
+                continue;
+            }
             let r = match files_msg(&m) {
                 Some(r) => r,
                 None => request(m),
@@ -1103,7 +1110,7 @@ mod tests {
             oneshot::channel().1,
             express.clone(),
         );
-        receiver.set_mic(Arc::new(Sink(got.clone())));
+        receiver.set_mic(Some(Arc::new(Sink(got.clone()))));
         // 第 3 个数据报丢了；一个伪造的、一个重放的
         let (d2, _d3, d4) = (sealed(2), sealed(3), sealed(4));
         for d in [d2, Bytes::from(vec![0u8; 60]), d4.clone(), d4] {

@@ -201,8 +201,10 @@ impl Slot {
     /// 控制端确认了握手。只有新一轮的第一个普通桌面返回 true，重复调用不会再次触发。
     pub fn confirmed(&self, session_id: u64, desktop: bool) -> bool {
         let mut p = self.0.lock().unwrap();
-        if p.is_some() {
-            return false;
+        if let Some(existing) = p.as_ref() {
+            // 同一个连接可以在控制和仅观看之间切换，不经过 leave（不能因此锁屏）。
+            debug_assert_eq!(existing.session_id, session_id);
+            return state().join(session_id, desktop);
         }
         let first = state().join(session_id, desktop);
         *p = Some(Presence {

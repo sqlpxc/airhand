@@ -456,6 +456,7 @@ async fn e2e_roundtrip() {
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
             HostMsg::HostMute { on, failed } => println!("被控端静音: {on}, 失败: {failed}"),
+            HostMsg::ViewOnly { on, locked } => println!("仅观看: {on}, 被控端限制: {locked}"),
             HostMsg::Extension { state, .. } => println!("无线扩展屏: {state:?}"),
             HostMsg::VirtualDisplay(status) => println!("虚拟屏: {status:?}"),
             HostMsg::Gamepad { state, detail } => {

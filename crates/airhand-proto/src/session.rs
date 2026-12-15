@@ -336,6 +336,14 @@ pub enum HostMsg {
     /// 诊断不决定选路，实际媒体路径仍只由 MediaPath 和直连存活状态决定。
     #[n(24)]
     PathReport(#[n(0)] PathReport),
+    /// 普通桌面的实际权限。首次发送也表示支持会话内切换；本机限制解除后仍等对方主动恢复控制。
+    #[n(25)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        locked: bool,
+    },
 }
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
@@ -601,6 +609,7 @@ impl HostMsg {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
+            | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -1011,6 +1020,12 @@ pub enum ControllerMsg {
     /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
     #[n(19)]
     VirtualDisplay(#[n(0)] VirtualDisplaySettings),
+    /// 只在收到 [`HostMsg::ViewOnly`] 后请求切换。以被控端回报的实际权限为准。
+    #[n(20)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -1027,6 +1042,7 @@ impl ControllerMsg {
             | Self::Application { .. }
             | Self::Audio { .. }
             | Self::HostMute { .. }
+            | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }

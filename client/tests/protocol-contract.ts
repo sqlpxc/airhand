@@ -66,6 +66,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "viewOnly",
+      "on": true,
+      "sid": 3
+    },
+    {
       "cmd": "mic",
       "enabled": true,
       "sid": 3

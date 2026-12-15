@@ -77,7 +77,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
-          : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" ? [c.cmd, c.sid, c.on]
+          : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window]
           : [c.cmd, c.sid],
@@ -688,6 +688,65 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   }
   s.dispose();
   assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
+});
+
+test("会话内切换仅观看：立即收回输入，等对方确认才恢复，不能绕过本机限制", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  await s.start();
+  h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [], current: 0,
+    shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] });
+  s.setInteractive(true);
+  s.setViewOnly(true);
+  assert.equal(s.viewOnly, false); // 对方还没声明支持
+  h.event({ type: "viewOnly", on: false, locked: false });
+  h.event({ type: "clipboardFiles", clip: 3, items: [] });
+  h.event({ type: "hostMute", on: true, failed: false });
+  s.setViewOnly(true);
+  assert.equal(s.viewOnly, true);
+  assert.equal(s.input.interactive, false);
+  assert.equal(s.canCaptureKeyboard, false);
+  assert.equal(s.clipboardSync, false);
+  assert.equal(s.remoteFiles, null);
+  assert.equal(s.hostMute, null);
+  s.sendText("blocked");
+  h.event({ type: "viewOnly", on: true, locked: false });
+  s.setViewOnly(false);
+  assert.equal(s.input.interactive, false);
+  h.event({ type: "viewOnly", on: false, locked: false });
+  assert.equal(s.input.interactive, true);
+  assert.equal(s.clipboardSync, true);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  s.setViewOnly(false);
+  assert.equal(s.input.interactive, false);
+  assert.equal(s.sid, granted.sid);
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "viewOnly" || cmd === "input" || cmd === "disconnect"),
+    [["viewOnly", 7, true], ["viewOnly", 7, false]]);
+  s.dispose();
+});
+
+test("以仅观看连接后可切回控制，解除本机限制本身不会恢复控制，重连沿用最后的选择", async () => {
+  const modes: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    modes.push(!!opts.viewOnly);
+    return granted;
+  });
+  const s = h.create("viewOnly");
+  await s.start();
+  h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [], current: 0,
+    shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] });
+  h.event({ type: "viewOnly", on: true, locked: true });
+  h.event({ type: "viewOnly", on: true, locked: false });
+  assert.equal(s.canCaptureKeyboard, false);
+  s.setViewOnly(false);
+  assert.equal(s.canCaptureKeyboard, false);
+  h.event({ type: "viewOnly", on: false, locked: false });
+  assert.equal(s.canCaptureKeyboard, true);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.deepEqual(modes, [true, false]);
+  assert.equal(s.viewOnlyLocked, null);
+  s.dispose();
 });
 
 test("开始时的画质和要不要声音在连接选项里（对方在握手里就知道），连上之后不再另外发", async () => {

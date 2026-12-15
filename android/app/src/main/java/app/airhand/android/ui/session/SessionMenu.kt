@@ -228,7 +228,8 @@ internal fun SessionMenu(
     val displays by session.displays.collectAsState()
     val pads by session.gamepadState.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
-    val groups = sessionPages(session.mode, os, displays.size, pads != null)
+    val access by session.access.collectAsState()
+    val groups = sessionPages(if (access.viewOnly) RemoteSession.Mode.VIEW_ONLY else session.mode, os, displays.size, pads != null)
     var selected by remember { mutableStateOf(SessionTab.QUICK) }
     val lastPage = remember { mutableStateMapOf<SessionTab, SessionPage>() }
     val tab = selected.takeIf { it in groups } ?: SessionTab.QUICK

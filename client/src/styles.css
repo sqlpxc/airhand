@@ -2291,7 +2291,8 @@ label.row-title {
 .tb-btn.on {
   background: var(--press);
 }
-.tb-btn[aria-expanded="true"] {
+.tb-btn[aria-expanded="true"],
+.tb-btn[aria-pressed="true"] {
   color: var(--primary);
   background: var(--accent-soft);
 }

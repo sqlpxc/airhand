@@ -317,6 +317,7 @@ pub enum SessionEvent {
     },
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
+    ViewOnly { on: bool, locked: bool },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
@@ -666,7 +667,7 @@ pub(super) async fn run(
     let st = stats.clone();
     let reporter_stats = stats.clone();
     let clip_in = local_clip.clone();
-    let keyframe_tx = tx.clone();
+    let control_tx = tx.clone();
     // 按着的手柄隔一会儿再告诉被控端一次：它丢掉了晚到的输入、把手柄放回原位的话，这样就又按上了（见 queue 的 Pads）
     let pads_tx = tx.clone();
     let pads = async move {
@@ -739,7 +740,7 @@ pub(super) async fn run(
                         Video::Lost { decoded } => acker.lost(stream, decoded),
                         // 被控端在这一帧之后发过关键帧就不用再编了
                         Video::Keyframe { after } => {
-                            keyframe_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
+                            control_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
                         }
                         Video::Frame(_) => unreachable!("delivered as FromHost::Video"),
                     }
@@ -832,6 +833,20 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的提示：不显示
                 HostMsg::Notice(None) => debug!(sid, "skipping a notice from a newer host"),
+                HostMsg::ViewOnly { on, locked } => {
+                    let on = control_tx.set_view_only(on || locked);
+                    if (on || files_in.paused())
+                        && let Some((clip, _)) = &clip_in
+                    {
+                        clip.lock().unwrap().reset();
+                    }
+                    files_in.set_paused(on);
+                    if on {
+                        remote.lock().unwrap().take();
+                    }
+                    let _ = out.event(SessionEvent::ViewOnly { on, locked });
+                }
+                HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {
                     // 文字取代被控端之前公告的文件
                     files_in.remote_cleared();
@@ -1105,11 +1120,14 @@ pub(super) async fn run(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if files_out.paused() {
+                continue;
+            }
             // poll 只取后台读任务已完成的结果，锁内不执行或等待剪贴板 IO。
             let got = clip.lock().unwrap().poll();
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
             let Some(got) = got else { continue };
-            if !enabled.load(Ordering::Relaxed) {
+            if files_out.paused() || !enabled.load(Ordering::Relaxed) {
                 continue;
             }
             match got {
@@ -1483,6 +1501,14 @@ mod tests {
             })
             .unwrap(),
             json!({"type": "hostMute", "on": true, "failed": false})
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::ViewOnly {
+                on: true,
+                locked: false
+            })
+            .unwrap(),
+            json!({ "type": "viewOnly", "on": true, "locked": false })
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

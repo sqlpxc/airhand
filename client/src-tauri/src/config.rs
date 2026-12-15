@@ -191,6 +191,8 @@ pub struct Settings {
     /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_remote_terminal`]，马上生效）
     pub remote_terminal: bool,
+    /// 本机仅允许观看。优先于远程终端等单项授权。
+    pub host_view_only: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -235,6 +237,7 @@ impl Default for Settings {
             virtual_display_gpu: None,
             lock_on_end: false,
             remote_terminal: true,
+            host_view_only: false,
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
@@ -373,6 +376,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("host_view_only").and_then(Item::as_bool) {
+        s.host_view_only = v;
     }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()
@@ -889,6 +895,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
     }
+    if let Some(on) = old.get("host_view_only").and_then(Item::as_bool) {
+        put_host_view_only(&mut doc, on);
+    }
     if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
         put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
     }
@@ -1316,6 +1325,22 @@ fn lock_on_end_note() -> String {
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单或设置 → 本机里切换时记下\n",
         "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the tray menu or Settings → This device\n"
     )
+}
+
+pub fn save_host_view_only(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_host_view_only(doc, on);
+        Ok(())
+    })
+}
+
+fn put_host_view_only(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "host_view_only", toml_edit::value(on), || {
+        tr!(
+            "# 仅允许观看本机：禁止远程操作、剪贴板同步、远程终端、应用和扩展屏。\n",
+            "# View only: block remote input, clipboard sync, terminals, apps and wireless displays.\n"
+        )
+    });
 }
 
 /// 保存"允许远程终端"（主窗口的设置里切换的）
@@ -2162,6 +2187,17 @@ mod tests {
         put_lock_on_end(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
         assert!(parse(&again).unwrap().lock_on_end);
+    }
+
+    #[test]
+    fn host_view_only_is_opt_in_and_survives_regeneration() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().host_view_only);
+        put_host_view_only(&mut doc, true);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().host_view_only);
+        put_host_view_only(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().host_view_only);
     }
 
     /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。

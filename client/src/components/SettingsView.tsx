@@ -136,6 +136,7 @@ function ToggleRow({
   desc,
   checked,
   disabled,
+  waitForHost = false,
   onChange,
   children,
 }: {
@@ -143,6 +144,8 @@ function ToggleRow({
   desc?: ReactNode;
   checked: boolean;
   disabled?: boolean;
+  /** 权限设置不能在被控服务确认前显示为已生效。 */
+  waitForHost?: boolean;
   onChange: (on: boolean) => void;
   children?: ReactNode;
 }) {
@@ -162,7 +165,7 @@ function ToggleRow({
         <label className="row-title" htmlFor={id}>
           {title}
         </label>
-        {desc && <div className="row-desc">{desc}</div>}
+        {desc && <div className="row-desc" id={`${id}-hint`}>{desc}</div>}
         {children}
       </div>
       <div className="row-control">
@@ -171,9 +174,10 @@ function ToggleRow({
           type="checkbox"
           {...{ switch: "" }}
           role="switch"
+          aria-describedby={desc ? `${id}-hint` : undefined}
           className="switch"
-          checked={pending ?? checked}
-          disabled={disabled}
+          checked={waitForHost ? checked : pending ?? checked}
+          disabled={disabled || (waitForHost && pending !== null)}
           onChange={(e) => {
             setPending(e.target.checked);
             onChange(e.target.checked);
@@ -351,8 +355,17 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
+      {(host.viewOnly != null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
+          {host.viewOnly != null && (
+            <ToggleRow
+              title={t("host.viewOnly")}
+              desc={t("host.viewOnlyHint")}
+              checked={host.viewOnly}
+              waitForHost
+              onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
+            />
+          )}
           {host.lockOnEnd !== null && (
             <ToggleRow
               title={t("lockOnEnd.title")}
@@ -364,8 +377,9 @@ function HostPage({ host }: { host: HostState }) {
           {host.remoteTerminal !== null && (
             <ToggleRow
               title={t("remoteTerminal.title")}
-              desc={t("remoteTerminal.hint")}
-              checked={host.remoteTerminal}
+              desc={t(host.viewOnly ? "remoteTerminal.viewOnly" : "remoteTerminal.hint")}
+              checked={!host.viewOnly && host.remoteTerminal}
+              disabled={!!host.viewOnly}
               onChange={(on) => hostAction({ cmd: "setRemoteTerminal", on })}
             />
           )}

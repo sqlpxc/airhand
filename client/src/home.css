@@ -249,7 +249,9 @@
 .terminal-explainer { min-height: 100px; padding: 15px; background: var(--accent-soft); border-radius: 14px; }
 
 /* 本机 */
-.host-name { font-size: 1rem; color: var(--text-2); margin-top: -14px; user-select: text; }
+.host-access { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: -14px; }
+.host-access .text-btn { flex: none; min-height: 24px; }
+.host-name { font-size: 1rem; color: var(--text-2); user-select: text; }
 .codes, .pairing-row, .code-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .codes { gap: 20px; }
 .code-label, .big-code, .pairing-actions, .pairing-code {

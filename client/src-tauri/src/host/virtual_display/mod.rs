@@ -648,6 +648,18 @@ impl Lease {
         }
     }
 
+    /// 转为仅观看时只撤销本会话的请求，不取消其他控制端的防窥。
+    pub(super) fn release_control(&self) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.holders.remove(&self.session_id);
+        w.extensions.remove(&self.session_id);
+        #[cfg(windows)]
+        w.controls.desktops.remove(&self.session_id);
+        publish(&w);
+        w.poke();
+        displays_changed();
+    }
+
     /// 控制端手动打开 / 关闭防窥模式。
     pub fn set_privacy(&self, on: bool) {
         let mut w = HUB.wants.lock().unwrap();

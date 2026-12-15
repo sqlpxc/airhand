@@ -75,7 +75,7 @@ struct SessionBanner: View {
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
         if session.viewOnly, session.phase == .live {
-            out.append(("viewOnly", L.t(session.requestedViewOnly ? "view_only" : "view_only_host"), Theme.sub))
+            out.append(("viewOnly", session.viewOnlyLabel, Theme.sub))
         }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
             if session.viewOnly && n.kind == "missingPermissions" && !n.screen { continue }

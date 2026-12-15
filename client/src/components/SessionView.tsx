@@ -150,6 +150,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
   useEffect(() => {
     if (!s.virtualDisplay && menu === "virtualDisplay") setMenu(null);
   }, [s.virtualDisplay, menu]);
+  useEffect(() => {
+    if (s.viewOnly) {
+      setMenu(null);
+      setDropping(false);
+    }
+  }, [s.viewOnly]);
   const [toast, setToast] = useState<string | null>(null);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
@@ -286,7 +292,20 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
         <div className="tb-right">
           <SystemShortcuts s={s} screen={s.screen} fullscreen={immersive} />
-          {s.viewOnly && <span className="badge" title={t("connect.viewOnlyTip")}><IconEye size={16} />{t("connect.viewOnly")}</span>}
+          {live && s.viewOnlyLocked === false ? (
+            <button type="button" className={`tb-btn ${s.viewOnly ? "" : "icon"}`}
+              aria-pressed={s.viewOnly} aria-label={t("connect.viewOnly")} disabled={s.viewOnlyPending}
+              title={t(s.viewOnly ? "session.resumeControl" : "session.watchOnly")}
+              onClick={() => { s.setViewOnly(!s.viewOnly); closeMenu(); }}>
+              <IconEye size={18} />
+              {s.viewOnly && <span>{t("connect.viewOnly")}</span>}
+            </button>
+          ) : s.viewOnly && (
+            <span className="badge" role="status"
+              title={t(s.hostPlatform === "ios" ? "notice.iosViewOnly" : "connect.viewOnlyTip")}>
+              <IconEye size={16} />{t(s.viewOnlyLocked ? "session.watchLocked" : "connect.viewOnly")}
+            </span>
+          )}
           {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
             <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
               onClick={() => void openSession(s.code, s.settings, { mode: "application" })}>

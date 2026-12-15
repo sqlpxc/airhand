@@ -364,7 +364,7 @@ export const store = {
       sessions: [...state.sessions, s],
       view: s.id,
       draft: { ...emptyDraft(), preset: state.draft.preset, resolution: state.draft.resolution,
-        mode: isDesktop(s) && (s.viewOnly || s.extension) ? s.mode : "desktop" },
+        mode: isDesktop(s) && (s.initialMode === "viewOnly" || s.extension) ? s.initialMode : "desktop" },
       recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */

@@ -183,10 +183,11 @@ fun PhoneSession(
     val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
+    val access by session.access.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
-    val actions = if (session.viewOnly) emptyList() else hello?.actions ?: emptyList()
+    val actions = if (access.viewOnly) emptyList() else hello?.actions ?: emptyList()
 
     var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
     var menu by remember { mutableStateOf(false) }
@@ -224,12 +225,12 @@ fun PhoneSession(
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val showTips = !access.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -255,10 +256,15 @@ fun PhoneSession(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
-    LaunchedEffect(gm) {
+    LaunchedEffect(gm, access.viewOnly) {
+        view.interactive = !access.viewOnly
+        if (access.viewOnly) {
+            keyboardOpen.value = false
+            editor = null
+        }
         view.gestures.cancel()
         view.gestures.mode = gm
-        view.showCursor = !session.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
+        view.showCursor = !access.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
@@ -276,7 +282,7 @@ fun PhoneSession(
         imeWasVisible = imeVisible
     }
     // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
-    val inputBar = !session.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
+    val inputBar = !access.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
 
     BackHandler(enabled = !menu && editor == null) { confirmExit = true }
     // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
@@ -324,11 +330,13 @@ fun PhoneSession(
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
-            val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
+            val n = if (access.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
             it.key to Messages.notice(ctx, n, os)
         } +
             listOfNotNull(
-                if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
+                if (access.viewOnly && live) "viewOnly" to stringResource(
+                    if (access.locked == true) R.string.view_only_locked else R.string.view_only,
+                ) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
@@ -409,7 +417,7 @@ fun PhoneSession(
                     menu = true
                 },
                 onSwapSide = { menuAtEnd = !menuAtEnd },
-                onDoubleTap = if (!session.viewOnly && settings.doubleTapKeyboard) {
+                onDoubleTap = if (!access.viewOnly && settings.doubleTapKeyboard) {
                     { keyboardOpen.value = !keyboardOpen.value }
                 } else null,
             )
@@ -603,6 +611,7 @@ private fun QuickControls(
     val privacy by session.privacyState.collectAsState()
     val extension by session.extensionDisplay.collectAsState()
     val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
+    val access by session.access.collectAsState()
 
     Row(Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
@@ -619,7 +628,7 @@ private fun QuickControls(
         }
     }
     val stream = listOfNotNull(
-        if (session.viewOnly) stringResource(R.string.view_only) else null,
+        if (access.viewOnly) stringResource(R.string.view_only) else null,
         if (session.extension != null) stringResource(R.string.extension_mode) else null,
         encoder?.codec?.label,
         (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
@@ -645,7 +654,7 @@ private fun QuickControls(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         val cell = Modifier.weight(1f).fillMaxHeight()
-        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        if (!access.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -660,7 +669,16 @@ private fun QuickControls(
         )
     }
 
-    if (!session.viewOnly) {
+    if (access.locked != null) {
+        ToggleRow(
+            title = stringResource(R.string.view_only),
+            desc = stringResource(if (access.locked == true) R.string.view_only_locked else R.string.view_only_hint),
+            checked = access.viewOnly,
+            enabled = access.locked == false && !access.pending,
+            onChange = session::setViewOnly,
+        )
+    }
+    if (!access.viewOnly) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val cell = Modifier.weight(1f).fillMaxHeight()
             ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, cell) {

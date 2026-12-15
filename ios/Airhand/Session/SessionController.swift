@@ -453,6 +453,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
+    private var wasViewOnly = false
+
     private func sessionChanged() {
         _ = session.phase
         _ = session.videoSize
@@ -461,13 +463,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let extending = session.extensionState == .on
         if extending && !wasExtending { fitScreen() }
         wasExtending = extending
+        if session.viewOnly != wasViewOnly {
+            wasViewOnly = session.viewOnly
+            gestures.cancel()
+            activeTouches.removeAll()
+            mouseButtonDown = nil
+            if wasViewOnly && keyField.isFirstResponder { setKeyboard(false) }
+        }
         _ = app.settings.navKeys
         updateMode()
         updateOrientation()
         updateNavBar()
         updateOverlay()
         view.setNeedsLayout()
-        if session.phase != .live {
+        if session.phase != .live || session.viewOnly {
             game.releaseAll()
             releaseKeys()
         }

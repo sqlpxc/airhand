@@ -28,6 +28,9 @@
     <string name="connect">Connect</string>
     <string name="control">Control</string>
     <string name="view_only">View only</string>
+    <string name="view_only_locked">Host allows viewing only</string>
+    <string name="share_view_only">Allow viewing only</string>
+    <string name="share_view_only_hint">Others can watch and listen, but can’t control this phone or sync the clipboard. Applies to current and future connections.</string>
     <string name="view_only_hint">Watch and listen without controlling the remote device or syncing the clipboard.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>

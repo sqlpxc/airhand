@@ -160,6 +160,8 @@ data class Settings(
     val preferTerminal: Boolean = false,
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
     val preferExtension: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
@@ -213,6 +215,7 @@ data class Settings(
         .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
         .put("preferExtension", preferExtension)
 
     companion object {
@@ -272,6 +275,7 @@ data class Settings(
                 terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }

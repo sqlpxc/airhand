@@ -28,6 +28,16 @@ struct SessionMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    if let locked = session.viewOnlyLocked {
+                        Toggle(isOn: Binding(get: { session.viewOnly }, set: session.setViewOnly)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(L.t("view_only"), systemImage: "eye")
+                                Text(locked ? session.viewOnlyLabel : L.t("view_only_hint"))
+                                    .font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        .disabled(locked || session.viewOnlyPending || session.phase != .live)
+                    }
                     tiles
                     if let size = session.extensionSize, size.width != size.height, session.extensionState == .on {
                         VStack(alignment: .leading, spacing: 8) {

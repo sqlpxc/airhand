@@ -94,6 +94,7 @@ enum Commands {
     static func display(_ sid: UInt32, _ index: Int) -> JSON { var c = cmd("display", sid); c["index"] = index; return c }
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
     static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }
+    static func viewOnly(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("viewOnly", sid); c["on"] = on; return c }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
@@ -230,6 +231,13 @@ final class InputSender {
         } else if schedule {
             queue.asyncAfter(deadline: .now() + .milliseconds(8)) { self.flush() }
         }
+    }
+
+    func clear() {
+        lock.lock()
+        pending.removeAll()
+        scheduled = false
+        lock.unlock()
     }
 
     private func flush() {

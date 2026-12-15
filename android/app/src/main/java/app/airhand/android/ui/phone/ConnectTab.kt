@@ -310,9 +310,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 ActiveSessionCard(
                     name = s.hostName.collectAsState().value.ifBlank { Code.format(s.code) },
                     os = s.hostOs.collectAsState().value,
-                    status = stringResource(when (s.mode) {
-                        Mode.VIEW_ONLY -> R.string.view_only
-                        Mode.EXTENSION -> R.string.extension_mode
+                    status = stringResource(when {
+                        s.access.collectAsState().value.viewOnly -> R.string.view_only
+                        s.mode == Mode.EXTENSION -> R.string.extension_mode
                         else -> R.string.session_active
                     }),
                     onOpen = { ctx.startActivity(Intent(ctx, SessionActivity::class.java)) },

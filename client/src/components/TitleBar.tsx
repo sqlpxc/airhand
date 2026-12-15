@@ -270,6 +270,7 @@ const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 function ControlledIndicator() {
   const t = useT();
   const n = useStore(controlledBy);
+  const watching = useStore((s) => s.host?.controllers.every((c) => c.viewOnly));
   if (n === 0) return null;
   return (
     <button
@@ -282,7 +283,7 @@ function ControlledIndicator() {
       }}
     >
       <span className="dot live-ring" />
-      <span className="pill-text">{t("tabs.controlled")}</span>
+      <span className="pill-text">{t(watching ? "tabs.watched" : "tabs.controlled")}</span>
       {n > 1 && <span className="pill-count">{n}</span>}
     </button>
   );

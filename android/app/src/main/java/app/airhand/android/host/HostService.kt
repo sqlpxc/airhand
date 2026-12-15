@@ -121,6 +121,7 @@ class HostService : Service() {
             .put("displays", JSONArray().put(ScreenCapture.displayInfo(ScreenCapture.screen(this)).toJson()))
             .put("codecs", JSONArray(ScreenCapture.encodable.map { it.wire }))
             .put("input", InputService.isEnabled(this))
+            .put("viewOnly", s.hostViewOnly)
             .put("touch", Injector.touchSupported)
             .put("actions", JSONArray(Injector.supportedActions()))
             // 本机的端到端加密身份：配对过的控制端靠它认出本机
@@ -197,12 +198,12 @@ class HostService : Service() {
                         it.optBoolean("viewOnly"),
                     )
                 }
-                val before = HostState.value.viewers.map { it.id }.toSet()
+                val before = HostState.value.viewers.associate { it.id to it.viewOnly }
                 HostState.update { it.copy(viewers = viewers) }
                 if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
                 updateNotification()
                 // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
-                for (v in viewers) if (v.id !in before) notifyConnected(v)
+                for (v in viewers) if (before[v.id] != v.viewOnly) notifyConnected(v)
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
             "video" -> {
@@ -223,9 +224,11 @@ class HostService : Service() {
                     audio = null
                 }
             }
-            "clipboard" -> app.clipboard.write(e.optString("text"))
+            "clipboard" -> if (!app.settings.value.hostViewOnly) app.clipboard.write(e.optString("text"))
             // 控制端复制了文件：放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
-            "clipboardFiles" -> e.optJSONArray("items")?.let { ClipFiles.apply(this, e.optLong("key"), it) }
+            "clipboardFiles" -> if (!app.settings.value.hostViewOnly) {
+                e.optJSONArray("items")?.let { ClipFiles.apply(this, e.optLong("key"), it) }
+            }
             // 第一次连上服务器：记下它的证书指纹（不重新连接）
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
             "identity" -> app.settings.learnIdentity(e.optString("key"))
@@ -416,6 +419,11 @@ class HostService : Service() {
 
         fun kickAll() {
             instance?.kickAll()
+        }
+
+        fun setViewOnly(on: Boolean) {
+            val h = instance?.handle ?: return
+            if (h != 0L) Native.hostCall(h, JSONObject().put("op", "viewOnly").put("on", on).toString())
         }
 
         /** 换一个配对码（在共享时才有配对码可换） */

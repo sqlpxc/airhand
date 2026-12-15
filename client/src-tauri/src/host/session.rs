@@ -296,8 +296,10 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
 /// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
-    /// 仅观看不接入本机输入设备和剪贴板；请求已由 airhand-link 按握手模式过滤。
+    /// 仅观看不接入本机输入设备和剪贴板；airhand-link 同时过滤请求和文件通道。
     view_only: bool,
+    controller: gamepad::Controller,
+    gate: Option<Arc<DesktopGate>>,
     /// 握手指定的独立扩展屏：没有这块屏时不采集，不能切到普通桌面。
     extension: Option<ExtensionResolution>,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
@@ -440,6 +442,8 @@ impl Desktop {
         Self {
             session_id,
             view_only: mode == SessionMode::ViewOnly,
+            controller,
+            gate: None,
             extension: match mode {
                 SessionMode::Extension(size) => Some(size),
                 _ => None,
@@ -803,6 +807,100 @@ impl Desktop {
         }
         Ok(())
     }
+
+    async fn offer_control(&mut self) -> Result<()> {
+        self.offer_host_mute()?;
+        let status = mic::probe(self.session_id).await;
+        self.send_mic(status)?;
+        if self.extension.is_none() {
+            self.send_display_status(self.screens.extension(false))?;
+        }
+        let status = tokio::task::spawn_blocking(gamepad::probe)
+            .await
+            .unwrap_or_else(|_| gamepad::status());
+        self.send_gamepad(status)
+    }
+
+    async fn change_mode(&mut self, on: bool) -> Result<()> {
+        self.view_only = on;
+        if let Some((_, _, a)) = &mut self.identity {
+            // 本机可能在握手确认前收回权限。
+            a.mode = if on {
+                SessionMode::ViewOnly
+            } else {
+                SessionMode::Desktop
+            };
+        }
+        if let Some(gate) = &self.gate {
+            gate.mode_changed(self.session_id, on);
+        }
+        if on {
+            // 丢掉注入线程会取消未执行的操作，松开已按下的键。
+            self.injector = None;
+            self.clip = None;
+            self.host_mute = None;
+            self.mic.wanted = false;
+            self.mic.lease = None;
+            self.mic.sent = None;
+            self.gamepads = Gamepads::new(self.controller, self.session_id, self.out.clone());
+            gamepad::ended(self.session_id, true);
+            self.gamepad_sent = None;
+            self.privacy_at_start = false;
+            self.privacy_sent = None;
+            self.extension_sent = None;
+            #[cfg(windows)]
+            {
+                self.virtual_sent = None;
+            }
+            self.screens.release_control();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(sharing) = &mut self.sharing {
+            if let Some(session) = sharing.session.clone() {
+                if !on && session.devices() == 0 {
+                    // ScreenCast 授权不包含控制权。重新请求 RemoteDesktop，不能借用仅观看的授权。
+                    let mut next = wayland::Sharing::new(self.view.clone(), self.sound.is_some());
+                    self.apply_view(Vec::new()).await;
+                    self.sound = None;
+                    next.confirmed(false, Some(self.controller));
+                    self.sharing = Some(next);
+                    return self.offer_control().await;
+                }
+                if !on {
+                    self.enable_input(InjectorThread::wayland(session));
+                }
+            } else {
+                if self.identity.is_none() {
+                    sharing.confirmed(on, Some(self.controller));
+                }
+                if !on {
+                    return self.offer_control().await;
+                }
+                return Ok(());
+            }
+        }
+        if self.identity.is_none() {
+            if on {
+                self.presence.confirmed(self.session_id, false);
+            } else {
+                if self.injector.is_none() {
+                    self.enable_input(InjectorThread::new());
+                }
+                #[cfg(windows)]
+                if let Some(injector) = &mut self.injector {
+                    injector.prepare();
+                }
+                self.screens.confirm_desktop(&self.presence, false);
+                self.privacy_changes.mark_changed();
+                self.gamepads.confirmed();
+            }
+        }
+        self.sync_video().await;
+        if !on {
+            self.offer_control().await?;
+        }
+        Ok(())
+    }
 }
 
 impl Platform for Desktop {
@@ -925,17 +1023,7 @@ impl Platform for Desktop {
         if self.view_only {
             return Ok(());
         }
-        self.offer_host_mute()?;
-        let status = mic::probe(self.session_id).await;
-        self.send_mic(status)?;
-        if self.extension.is_none() {
-            self.send_display_status(self.screens.extension(false))?;
-        }
-        let status = tokio::task::spawn_blocking(gamepad::probe)
-            .await
-            .unwrap_or_else(|_| gamepad::status());
-        self.send_gamepad(status)?;
-        Ok(())
+        self.offer_control().await
     }
 
     /// 控制端确认了握手：是真的在连（重放的握手消息走不到这里），这时才在托盘里显示它、
@@ -945,6 +1033,7 @@ impl Platform for Desktop {
         let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
+            self.gate = Some(gate);
         }
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
@@ -988,7 +1077,8 @@ impl Platform for Desktop {
 
     async fn request(&mut self, req: Request) -> Result<()> {
         #[cfg(target_os = "linux")]
-        if let Some(sharing) = &mut self.sharing
+        if !matches!(req, Request::ViewOnly(_))
+            && let Some(sharing) = &mut self.sharing
             && sharing.session.is_none()
         {
             // 只记住观看偏好。授权前收到的输入不能在同意之后补放，也不读写剪贴板。
@@ -1002,6 +1092,7 @@ impl Platform for Desktop {
             return Ok(());
         }
         match req {
+            Request::ViewOnly(on) => self.change_mode(on).await?,
             Request::View(_) | Request::Privacy(_) | Request::Extend(_)
                 if self.extension.is_some() => {}
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}

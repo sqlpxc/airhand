@@ -19,7 +19,7 @@ On a TV, the phone entry point also switches to the TV interface.
 - **Device actions**: use **⋮ More** to **lock the screen, restart or shut down** a paired computer. Check its name and code before confirming. Restarting or shutting down can lose unsaved work. On an Android device sharing its screen with remote input enabled, you can **lock the screen** (Android 9+) or show the **power menu**, not restart or shut down directly. iPhones and iPads do not support device actions.
   - Both devices need a version of Airhand that supports device actions. Requests don't open a desktop or terminal, wait for an offline device or retry after a disconnect. A receipt means the request was submitted; the OS can still block it, for example because of permissions or unsaved work. On a Mac, the first restart or shutdown request may ask for local permission to control System Events.
 - A card at the top leads back to a session that's still running
-- **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
+- **View only**: choose this before connecting, or toggle it in the session menu. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. You can't resume control while the host allows viewing only.
 - **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. In the session menu, tap **To landscape / To portrait** or enable **Rotate the second display with this device**.
 - **Terminal**: select this before entering a code or tapping a saved computer to open a shell without streaming its screen. The subtitle shows what tapping a device will do. Back keeps the terminal running; tap the card at the top to return.
 
@@ -103,6 +103,8 @@ When controlling a computer, **Game → Game keys** lets you lay buttons and a j
 Gamepads connected to the phone (Bluetooth, USB, the built-in controls of a handheld) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate (see [Usage → Gamepads](usage.md#gamepads)). **Game → Gamepads** has the switch and says why when the computer can't take them (for example usbip-win2 isn't installed there). While they're sent, the gamepad's D-pad and buttons only go to the computer; Back and Home still work as usual. The [on-screen gamepad](#game-keys) of game keys counts as one of them and is listed there too.
 
 ## Phone: Share screen (be controlled)
+
+Turn on **Share screen → Allow viewing only** to block remote input, clipboard sync and file sharing even when the accessibility service is enabled. This applies to current and future connections and is remembered after you stop sharing.
 
 On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
 
