@@ -598,7 +598,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
-    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: ["auto", "bar", "edge"],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, ...extra,
   });
@@ -640,6 +640,28 @@ test("软件光标默认关闭，浏览器和桌面版分别保存，切换立�
   assert.equal(loadStore(prefs).get().softwareCursor, true);
   web.setSoftwareCursor(false);
   assert.equal(loadStore(prefs).get().softwareCursor, false);
+});
+
+test("滚屏方式在浏览器与桌面版分别保存，桌面版以配置文件注入值为准", () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.equal(web.get().scrollStyle, "auto");
+  web.setScrollStyle("edge");
+  assert.equal(loadStore(prefs).get().scrollStyle, "edge");
+
+  const saved: string[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_SCROLL_STYLE__: "bar",
+    api: { async saveScrollStyle(style: string) { saved.push(style); } },
+  });
+  assert.equal(desktop.get().scrollStyle, "bar");
+  desktop.setScrollStyle("auto");
+  desktop.setScrollStyle("edge");
+  assert.deepEqual(saved, ["auto", "edge"]);
+  assert.equal(loadStore(prefs).get().scrollStyle, "edge", "桌面版不覆盖浏览器存储");
+  assert.equal(loadStore(prefs, { __AIRHAND_SCROLL_STYLE__: "invalid" }).get().scrollStyle, "edge");
+  prefs.set("airhand.scrollStyle", "invalid");
+  assert.equal(loadStore(prefs).get().scrollStyle, "auto");
 });
 
 test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {

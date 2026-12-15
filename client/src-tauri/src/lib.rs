@@ -86,6 +86,8 @@ pub struct AppState {
     theme: Mutex<theme::Theme>,
     /// 控制台关闭再打开时沿用上次的光标设置。
     software_cursor: AtomicBool,
+    /// 控制台关闭再打开时沿用上次的滚屏方式。
+    scroll_style: Mutex<config::ScrollStyle>,
 }
 
 #[cfg(windows)]
@@ -280,6 +282,7 @@ fn show_console_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let theme = *state.theme.lock().unwrap();
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let scroll_style = *state.scroll_style.lock().unwrap();
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -301,11 +304,12 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // WebView 数据目录是临时的，建窗时注入当前语言、外观和软件光标偏好。
+            // WebView 数据目录是临时的，建窗时注入保存在配置里的本机偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_SCROLL_STYLE__ = {:?};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                scroll_style.code()
             ))
             .inner_size(1240.0, 820.0)
             .min_inner_size(780.0, 540.0)
@@ -949,6 +953,28 @@ async fn set_software_cursor(state: tauri::State<'_, AppState>, on: bool) -> Res
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[tauri::command]
+async fn set_scroll_style(
+    state: tauri::State<'_, AppState>,
+    style: config::ScrollStyle,
+) -> Result<(), Problem> {
+    *state.scroll_style.lock().unwrap() = style;
+    #[cfg(windows)]
+    if state.service_mode {
+        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
+            link.send(winsvc::ipc::ToAgent::SetScrollStyle { style });
+            return Ok(());
+        }
+        return Err(Problem::failed(
+            "the Airhand service isn't reachable from this session",
+        ));
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_scroll_style(style))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
 async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
@@ -1226,6 +1252,7 @@ pub fn run() {
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
+            scroll_style: Mutex::new(config::settings().scroll_style),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1238,6 +1265,7 @@ pub fn run() {
             set_language,
             set_theme,
             set_software_cursor,
+            set_scroll_style,
             host_state,
             read_terminal,
             virtual_display_gpus,

@@ -16,6 +16,7 @@ import { webBackend } from "./backend/web";
 import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
+import type { ScrollStyle } from "./scroll-style";
 import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
 
@@ -756,6 +757,8 @@ export interface Backend {
   setTheme(theme: ThemePref): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
+  /** 桌面版在 config.toml 里记住滚屏方式；网页版由 store 写入浏览器存储。 */
+  saveScrollStyle?(style: ScrollStyle): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

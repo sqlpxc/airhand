@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"和桌面版的软件光标开关保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// "我的设备"和桌面版的软件光标、滚屏方式保存在 config.toml 里；画面增强、本地光标、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
@@ -181,6 +181,8 @@ function loadSoftwareCursor(): boolean {
 
 /** 滚屏方式的设置（读不到就是自动滚动） */
 export function loadScrollStyle(): ScrollStyle {
+  const saved = (globalThis as { __AIRHAND_SCROLL_STYLE__?: ScrollStyle }).__AIRHAND_SCROLL_STYLE__;
+  if (saved && SCROLL_STYLES.includes(saved)) return saved;
   try {
     const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
@@ -411,7 +413,8 @@ export const store = {
   /** 滚屏方式：记下来，下一次移动指针时生效 */
   setScrollStyle: (scrollStyle: ScrollStyle) => {
     if (scrollStyle === state.scrollStyle) return;
-    saveLocal(SCROLL_STYLE_KEY, scrollStyle);
+    if (api.saveScrollStyle) void api.saveScrollStyle(scrollStyle).catch(console.warn);
+    else saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
   },
 

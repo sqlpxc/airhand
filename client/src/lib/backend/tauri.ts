@@ -21,6 +21,7 @@ import type {
 } from "../api";
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
+import type { ScrollStyle } from "../scroll-style";
 import type { ThemePref } from "../theme";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
@@ -132,6 +133,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
   saveSoftwareCursor(on: boolean) {
     const save = this.cursorSave.then(() => invoke<void>("set_software_cursor", { on }));
     this.cursorSave = save.catch(() => {});
+    return save;
+  }
+
+  // 依次保存，避免快速切换时旧请求最后完成而覆盖新的选择。
+  private scrollStyleSave = Promise.resolve();
+  saveScrollStyle(style: ScrollStyle) {
+    const save = this.scrollStyleSave.then(() => invoke<void>("set_scroll_style", { style }));
+    this.scrollStyleSave = save.catch(() => {});
     return save;
   }
 

@@ -163,6 +163,35 @@ impl PrivacyPolicy {
     }
 }
 
+/// 控制端原始大小画面的滚屏方式；对应前端的 ScrollStyle。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScrollStyle {
+    #[default]
+    Auto,
+    Bar,
+    Edge,
+}
+
+impl ScrollStyle {
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "auto" => Some(Self::Auto),
+            "bar" => Some(Self::Bar),
+            "edge" => Some(Self::Edge),
+            _ => None,
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bar => "bar",
+            Self::Edge => "edge",
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -178,6 +207,8 @@ pub struct Settings {
     pub theme: crate::theme::Theme,
     /// 控制端在远程画面上自行绘制光标，默认用系统指针。
     pub software_cursor: bool,
+    /// 控制端原始大小画面的滚屏方式，默认自动滚动。
+    pub scroll_style: ScrollStyle,
     /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
     pub privacy_policy: PrivacyPolicy,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
@@ -233,6 +264,7 @@ impl Default for Settings {
             language: None,
             theme: crate::theme::Theme::System,
             software_cursor: false,
+            scroll_style: ScrollStyle::Auto,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
             privacy_saver: crate::host::virtual_display::saver::supported(),
@@ -425,6 +457,12 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
         s.software_cursor = on;
+    }
+    if let Some(v) = doc.get("scroll_style").and_then(Item::as_str) {
+        match ScrollStyle::from_code(v) {
+            Some(style) => s.scroll_style = style,
+            None => warn!("config.toml: unknown scroll_style {v:?}, using auto"),
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -923,6 +961,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
         put_software_cursor(&mut doc, on);
     }
+    if let Some(style) = old
+        .get("scroll_style")
+        .and_then(Item::as_str)
+        .and_then(ScrollStyle::from_code)
+    {
+        put_scroll_style(&mut doc, style);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1265,6 +1310,22 @@ fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
             "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
+}
+
+pub fn save_scroll_style(style: ScrollStyle) -> Result<()> {
+    edit(|doc| {
+        put_scroll_style(doc, style);
+        Ok(())
+    })
+}
+
+fn put_scroll_style(doc: &mut DocumentMut, style: ScrollStyle) {
+    put_setting(doc, "scroll_style", toml_edit::value(style.code()), || {
+        tr!(
+            "# 控制端原始大小画面的滚屏方式：auto（自动滚动，默认）、bar（滚动条）、edge（边缘滚动）\n",
+            "# Controller scroll style at native size: auto (default), bar (scrollbars), or edge (edge scrolling)\n"
         )
     });
 }
@@ -2512,6 +2573,24 @@ mod tests {
         assert!(parse(&again.to_string()).unwrap().software_cursor);
         put_software_cursor(&mut again, false);
         assert!(!parse(&again.to_string()).unwrap().software_cursor);
+    }
+
+    #[test]
+    fn scroll_style_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert_eq!(
+            parse(&doc.to_string()).unwrap().scroll_style,
+            ScrollStyle::Auto
+        );
+        for style in [ScrollStyle::Bar, ScrollStyle::Edge, ScrollStyle::Auto] {
+            put_scroll_style(&mut doc, style);
+            doc = regenerate(Some(&doc.to_string())).unwrap();
+            assert_eq!(parse(&doc.to_string()).unwrap().scroll_style, style);
+        }
+        assert_eq!(
+            parse("scroll_style = \"invalid\"").unwrap().scroll_style,
+            ScrollStyle::Auto
+        );
     }
 
     /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统

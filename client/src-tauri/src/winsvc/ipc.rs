@@ -113,6 +113,10 @@ pub enum ToAgent {
     SetSoftwareCursor {
         on: bool,
     },
+    /// 控制端的滚屏方式偏好，只写进 config.toml。
+    SetScrollStyle {
+        style: crate::config::ScrollStyle,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -361,6 +365,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the software cursor setting: {e}"),
             }
         }
+        ToAgent::SetScrollStyle { style } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_scroll_style(style)).await;
+            match r {
+                Ok(Ok(())) => debug!(?style, "scroll style setting saved"),
+                Ok(Err(e)) => warn!("can't save the scroll style setting: {e:#}"),
+                Err(e) => warn!("can't save the scroll style setting: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -530,10 +543,11 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、软件光标、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面语言、外观、软件光标、滚屏方式、更新的设置：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut theme = None;
     let mut software_cursor = None;
+    let mut scroll_style = None;
     let mut update = None;
     loop {
         match open(&name) {
@@ -542,6 +556,7 @@ async fn run(
                     lang.take(),
                     theme.take(),
                     software_cursor.take(),
+                    scroll_style.take(),
                     update.take(),
                 ];
                 if let Err(e) =
@@ -568,6 +583,7 @@ async fn run(
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
+                ToAgent::SetScrollStyle { .. } => scroll_style = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
             }
@@ -657,7 +673,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 4],
+    first: [Option<ToAgent>; 5],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
