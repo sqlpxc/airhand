@@ -26,9 +26,28 @@ final class AudioIO {
     private var latencyNs: Int64 = 0
 
     private init() {
-        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] _ in
-            self?.queue.async { [weak self] in self?.updateLatency() }
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            self?.queue.async { [weak self] in
+                self?.updateLatency()
+                // setCategory 自己也会触发通知，不能在每次路由变化后都重建引擎。
+                if reason == AVAudioSession.RouteChangeReason.newDeviceAvailable.rawValue {
+                    self?.resumeIfNeeded()
+                }
+            }
         }
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { [weak self] note in
+            guard note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.ended.rawValue,
+                  let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
+                  AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else { return }
+            self?.queue.async { [weak self] in self?.resumeIfNeeded() }
+        }
+    }
+
+    private func resumeIfNeeded() {
+        guard player != nil || mic != nil, engine?.isRunning != true else { return }
+        restart()
     }
 
     func start(_ player: AudioPlayer) {
