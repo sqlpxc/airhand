@@ -307,7 +307,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
 
-        overlayHost = UIHostingController(rootView: SessionOverlay(session: session, ui: ui, close: { [weak self] in self?.disconnect(confirm: false) }))
+        overlayHost = UIHostingController(rootView: SessionOverlay(session: session, ui: ui, close: { [weak self] in self?.close() }))
         overlayHost.view.backgroundColor = .clear
         addChild(overlayHost)
         view.addSubview(overlayHost.view)
@@ -1168,7 +1168,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             mode: { [weak self] m in self?.setMode(m) },
             editGame: { [weak self] l in self?.dismissThen { self?.editGame(l) } },
             tips: { [weak self] in self?.dismissThen { self?.showTips() } },
-            disconnect: { [weak self] in self?.dismissThen { self?.disconnect(confirm: true) } },
+            disconnect: { [weak self] in self?.dismissThen { self?.close() } },
             minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } }
         ))
         let host = UIHostingController(rootView: menu)
@@ -1239,18 +1239,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         present(host, animated: true)
     }
 
-    func disconnect(confirm: Bool) {
-        guard confirm, session.phase == .live else {
-            close()
-            return
-        }
-        let a = UIAlertController(title: L.t("disconnect_title"), message: L.t("disconnect_text", session.hostName), preferredStyle: .alert)
-        a.addAction(UIAlertAction(title: L.t("cancel"), style: .cancel))
-        a.addAction(UIAlertAction(title: L.t("disconnect"), style: .destructive) { [weak self] _ in self?.close() })
-        present(a, animated: true)
-    }
-
     private func close() {
+        guard app.session === session else { return }
         game.releaseAll()
         releaseKeys()
         app.closeSession()

@@ -101,7 +101,7 @@ enum L {
         // 远程画面
         "session_connecting": "正在连接 %@…", "session_waiting_video": "正在等待画面…", "session_reconnecting": "连接中断，正在重连…",
         "session_waiting_host": "%@ 已离线", "session_waiting_host_detail": "对方重新上线后会自动连接", "session_ended": "连接已结束",
-        "disconnect_title": "断开连接？", "disconnect_text": "断开与“%@”的连接。",
+        "disconnect_title": "断开连接？",
         "latency_ms": "%d ms", "path_direct": "直连", "path_relayed": "中转",
         "route_preference": "连接偏好", "route_auto": "自动", "route_preferDirect": "优先直连", "route_relayOnly": "仅中转",
         "route_auto_hint": "比较延迟，接近时优先直连。用于新连接和重连。",
@@ -363,7 +363,7 @@ enum L {
         "encoder_info": "%@ %d×%d (%@, %@)",
         "session_connecting": "Connecting to %@…", "session_waiting_video": "Waiting for the picture…", "session_reconnecting": "Connection lost, reconnecting…",
         "session_waiting_host": "%@ is offline", "session_waiting_host_detail": "Connects automatically when it's back online", "session_ended": "Session ended",
-        "disconnect_title": "Disconnect?", "disconnect_text": "Disconnect from “%@”.",
+        "disconnect_title": "Disconnect?",
         "latency_ms": "%d ms", "path_direct": "Direct", "path_relayed": "Relayed",
         "route_preference": "Connection preference", "route_auto": "Automatic", "route_preferDirect": "Prefer direct", "route_relayOnly": "Relay only",
         "route_auto_hint": "Compare latency and prefer direct when close. Applies to new connections and reconnects.",
