@@ -1161,6 +1161,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         releaseKeys()
         menuButton.menuOpen = true
         let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
+            closeMenu: { [weak self] in self?.dismissThen() },
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
@@ -1190,7 +1191,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if !keyField.isFirstResponder { becomeFirstResponder() }
     }
 
-    private func dismissThen(_ f: @escaping () -> Void) {
+    private func dismissThen(_ f: @escaping () -> Void = {}) {
         if let p = presentedViewController {
             p.dismiss(animated: true) { [weak self] in
                 self?.menuButton.menuOpen = false

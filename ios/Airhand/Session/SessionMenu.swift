@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct SessionMenuActions {
+    var closeMenu: () -> Void
     var keyboard: () -> Void
     var fit: () -> Void
     var rotate: (() -> Void)?
@@ -19,7 +20,6 @@ struct SessionMenu: View {
     @Bindable var session: RemoteSession
     let ui: SessionUIState
     let actions: SessionMenuActions
-    @Environment(\.dismiss) private var dismiss
 
     private var computer: Bool { !session.os.isPhone }
 
@@ -58,7 +58,16 @@ struct SessionMenu: View {
                 .padding(.vertical, 12)
             }
             .background(Theme.bg.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle(session.hostName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: actions.closeMenu) {
+                        Label(L.t("menu_return"), systemImage: "xmark")
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -69,7 +78,6 @@ struct SessionMenu: View {
         HStack(spacing: 14) {
             DeviceIcon(os: session.os, size: 48)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.hostName).font(.title3.weight(.bold)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
                 if let stats = session.stats, let details = routeDetails(stats) {
                     Text(details).font(.caption).foregroundStyle(Theme.sub)
@@ -80,7 +88,6 @@ struct SessionMenu: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.top, 8)
     }
 
     private func routeDetails(_ s: Stats) -> String? {
