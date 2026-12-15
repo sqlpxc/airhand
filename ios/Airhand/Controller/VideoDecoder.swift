@@ -64,9 +64,8 @@ final class VideoDecoder {
     private var failures = 0
     private var displaySerial: UInt64 = 0
     private var lastDisplayed: UInt64 = 0
-    /// 解出来的帧数（界面据此知道画面来了）
-    private(set) var framesShown = 0
-    var onFirstFrame: (() -> Void)?
+    /// 每次挂上显示层都等它自己的第一帧，和 layer 一起在解码队列上更新。
+    private var onFirstFrame: (() -> Void)?
 
     init(sync: AvSync, requestKeyframe: @escaping () -> Void, onTooLarge: @escaping (Codec, Int, Int) -> Void) {
         self.sync = sync
@@ -83,10 +82,11 @@ final class VideoDecoder {
     }()
 
     /// 画面视图换了（出现、消失）。换了就从关键帧重新开始
-    func setLayer(_ l: AVSampleBufferDisplayLayer?) {
+    func setLayer(_ l: AVSampleBufferDisplayLayer?, onFirstFrame: (() -> Void)? = nil) {
         queue.async {
-            if self.layer === l { return }
+            if self.released || self.layer === l { return }
             self.layer = l
+            self.onFirstFrame = onFirstFrame
             self.dropPending()
             self.releaseSession()
             self.needKey = true
@@ -123,6 +123,8 @@ final class VideoDecoder {
     func release() {
         queue.async {
             self.released = true
+            self.layer = nil
+            self.onFirstFrame = nil
             self.dropPending()
             self.releaseSession()
         }
@@ -346,8 +348,10 @@ final class VideoDecoder {
             let r = layer.sampleBufferRenderer
             if r.status == .failed { r.flush() }
             r.enqueue(sb)
-            self.framesShown += 1
-            if self.framesShown == 1 { self.onFirstFrame?() }
+            if let notify = self.onFirstFrame {
+                self.onFirstFrame = nil
+                DispatchQueue.main.async(execute: notify)
+            }
         }
         let now = Clock.nowNs
         let due = sync.renderTimeNs(hostUs: pts, nowNs: now)

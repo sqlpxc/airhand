@@ -190,7 +190,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var requestedLandscape: Bool?
     private var requestedVirtualSize: ExtensionResolution?
     private var followingVirtual = false
-    private var shownFrames = false
     /// 这台设备接着的手柄：对方能接时插到对方电脑上（见 Gamepads.swift）
     private var gamepads: Gamepads!
     /// 画面在屏幕上（手柄只在这时交给对方）
@@ -309,7 +308,6 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         overlayHost.didMove(toParent: self)
 
         gestures.out = self
-        session.decoder.onFirstFrame = { [weak self] in DispatchQueue.main.async { self?.ui.hasVideo = true; self?.updateOverlay() } }
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
@@ -377,7 +375,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        session.decoder.setLayer(video.displayLayer)
+        session.decoder.setLayer(video.displayLayer) { [weak self] in
+            self?.ui.hasVideo = true
+            self?.updateOverlay()
+        }
         becomeFirstResponder()
         onScreen = true
         followDisplayOrientation()
