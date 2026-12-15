@@ -473,6 +473,8 @@ export default {
   "mouse.desktop.hint": "一直跟着本机指针，从不锁定。适合办公、看视频、画图",
   "mouse.game": "游戏",
   "mouse.game.hint": "锁定本机指针，光标由对方画进画面，看到的就是对方真实的光标。适合玩游戏",
+  "mouse.softwareCursor": "软件光标（兼容模式）",
+  "mouse.softwareCursor.hint": "全屏时指针卡住或消失，可让 Airhand 在本机绘制光标。仅用于自动和桌面模式",
   "mouse.localCursor": "画面里有光标时也显示本机光标",
   "mouse.localCursor.hint": "对方拖动、缩放窗口时会把光标画进画面里。打开：本机光标照样跟手；关闭：只看画面里的，不会有两个光标",
   "mouse.localCursor.game": "游戏模式下只看画面里的光标",

@@ -174,6 +174,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
+    /// 控制端在远程画面上自行绘制光标，默认用系统指针。
+    pub software_cursor: bool,
     /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
     pub privacy_policy: PrivacyPolicy,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
@@ -228,6 +230,7 @@ impl Default for Settings {
             autostart: true,
             language: None,
             theme: crate::theme::Theme::System,
+            software_cursor: false,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
             privacy_saver: crate::host::virtual_display::saver::supported(),
@@ -411,6 +414,9 @@ fn parse(text: &str) -> Result<Settings> {
             Some(t) => s.theme = t,
             None => warn!("config.toml: unknown theme {v:?}, following the system"),
         }
+    }
+    if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
+        s.software_cursor = on;
     }
     #[cfg(target_os = "linux")]
     {
@@ -889,6 +895,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_theme(&mut doc, t);
     }
+    if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
+        put_software_cursor(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1219,6 +1228,22 @@ fn theme_note() -> String {
         "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
         "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
     )
+}
+
+pub fn save_software_cursor(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_software_cursor(doc, on);
+        Ok(())
+    })
+}
+
+fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "software_cursor", toml_edit::value(on), || {
+        tr!(
+            "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
+            "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
 }
 
 /// 虚拟显示器选卡：空字符串是自动选择，`default` 交给驱动，其他值是 DXGI 显卡名称。
@@ -2451,6 +2476,18 @@ mod tests {
         let again = regenerate(Some(&text)).unwrap().to_string();
         assert_eq!(parse(&again).unwrap().language, Some(Lang::Zh));
         assert_eq!(again.matches("language = ").count(), 1);
+    }
+
+    #[test]
+    fn software_cursor_is_opt_in_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().software_cursor);
+        assert!(!parse("software_cursor = 1").unwrap().software_cursor);
+        put_software_cursor(&mut doc, true);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().software_cursor);
+        put_software_cursor(&mut again, false);
+        assert!(!parse(&again.to_string()).unwrap().software_cursor);
     }
 
     /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统

@@ -853,9 +853,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
   );
 }
 
-/** 鼠标菜单：三种模式（点了马上生效，游戏模式马上锁定指针），画面里有光标时显不显示本机光标，怎么放开鼠标 */
+/** 鼠标菜单：三种模式、本机光标的绘制和显示方式、怎么放开鼠标 */
 function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const localCursor = useStore((st) => st.localCursor);
+  const softwareCursor = useStore((st) => st.softwareCursor);
+  const softwareHint = useId();
   const game = s.mouseMode === "game";
   return (
     <Dropdown onClose={onClose} className="mouse-menu">
@@ -881,6 +883,21 @@ function MouseMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
         );
       })}
       <div className="dd-sep" />
+      <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
+        <span>
+          {t("mouse.softwareCursor")}
+          <span id={softwareHint} className="muted small block">{t("mouse.softwareCursor.hint")}</span>
+        </span>
+        <input
+          type="checkbox"
+          className="switch"
+          aria-label={t("mouse.softwareCursor")}
+          aria-describedby={softwareHint}
+          checked={softwareCursor}
+          disabled={game}
+          onChange={(e) => store.setSoftwareCursor(e.target.checked)}
+        />
+      </label>
       <label className={`dd-item toggle ${game ? "disabled" : ""}`}>
         <span>
           {t("mouse.localCursor")}

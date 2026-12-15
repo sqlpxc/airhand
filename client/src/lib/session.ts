@@ -56,6 +56,7 @@ import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { oriented, type ExtensionChoice, type Orientation } from "./connection-form";
 import { RemoteInput } from "./input";
+import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
@@ -111,7 +112,7 @@ const BACKGROUND_FPS = 5;
 const MIN_BITRATE_KBPS = 100;
 /** 一个会话最多同时看几个显示器（airhand_proto::MAX_STREAMS） */
 const MAX_STREAMS = 4;
-/** 一个光标形状按几种比例生成的 CSS 留着（主窗口和弹出窗口里的比例可能不一样） */
+/** 一个光标形状按几种比例生成的图片留着（主窗口和弹出窗口里的比例可能不一样） */
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
 const VIEW_LIMIT_DELAY_MS = 400;
@@ -347,8 +348,6 @@ export class RemoteSession implements GamepadTarget {
   private cursorVisible = true;
   /** 被控端的光标已经画在画面里了（软件光标）：鼠标照常用绝对坐标，本地光标显不显示看设置（store 的 localCursor） */
   private cursorInFrame = false;
-  /** 每个画面（主窗口的、弹出窗口的）现在的 CSS cursor */
-  private cursorCss = new WeakMap<object, string>();
 
   /**
    * `saved`：我的设备里记着的这台电脑。带着上次的重连凭证连，对方不在线时等它上线（见 [`open`]），
@@ -988,17 +987,21 @@ export class RemoteSession implements GamepadTarget {
     this.applyCursor();
   }
 
-  /** 按每个画面（主窗口的、弹出窗口的）的显示比例缩放远端光标，生成它们的 CSS cursor */
+  /** 按每个画面（主窗口的、弹出窗口的）的显示比例缩放远端光标。系统和软件光标共用形状、热点、可见性。 */
   private applyCursor() {
-    this.setCursor(this.screen, this.cursorFor(this.input, () => this.streamScale(this.mainStreams[0] ?? 0)));
+    const software = store.get().softwareCursor && this.mode === "desktop"
+      && this.hostPlatform !== "android" && this.hostPlatform !== "ios";
+    const apply = (input: RemoteInput, scaleOf: () => number) =>
+      input.cursor.set(this.cursorFor(input, scaleOf), software && input.mode !== "game");
+    apply(this.input, () => this.streamScale(this.mainStreams[0] ?? 0));
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
-      this.setCursor(d.popout.screen, this.cursorFor(d.input, () => this.streamScale(Math.max(0, i))));
+      apply(d.input, () => this.streamScale(Math.max(0, i)));
     }
   }
 
   /** 一个画面上的本机指针：`input` 是这个画面上的鼠标，`scaleOf` 量出对方的一个物理像素在这里是几个 CSS 像素 */
-  private cursorFor(input: RemoteInput, scaleOf: () => number): string {
+  private cursorFor(input: RemoteInput, scaleOf: () => number): Cursor {
     if (this.viewOnly) return "default";
     if (this.extensionState === "on") return "none"; // 电脑的真实指针已经画在画面里
     // 游戏模式：光标在画面里（对方画的），本机指针锁定着不显示；没锁定时显示一个普通的指针，好去点画面、点工具栏
@@ -1013,7 +1016,7 @@ export class RemoteSession implements GamepadTarget {
     const scale = Math.min(Math.max(scaleOf(), 0.35), 2, 128 / Math.max(c.w, c.h));
     // 这个形状按差不多的比例生成过（动画光标循环回来、几个窗口里差不多大）：直接用，不再生成一次 PNG
     const made = c.made?.find((m) => Math.abs(scale - m.scale) < 0.02);
-    if (made) return made.css;
+    if (made) return made;
     const src = new OffscreenCanvas(c.w, c.h);
     src.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(c.rgba), c.w, c.h), 0, 0);
     const w = Math.max(1, Math.round(c.w * scale));
@@ -1026,9 +1029,9 @@ export class RemoteSession implements GamepadTarget {
     octx.drawImage(src, 0, 0, w, h);
     const hx = Math.min(w - 1, Math.round(c.hx * scale));
     const hy = Math.min(h - 1, Math.round(c.hy * scale));
-    const css = `url(${out.toDataURL("image/png")}) ${hx} ${hy}, default`;
-    c.made = [{ scale, css }, ...(c.made ?? [])].slice(0, MADE_CURSORS);
-    return css;
+    const shape = { scale, url: out.toDataURL("image/png"), hx, hy };
+    c.made = [shape, ...(c.made ?? [])].slice(0, MADE_CURSORS);
+    return shape;
   }
 
   /**
@@ -1041,12 +1044,6 @@ export class RemoteSession implements GamepadTarget {
     const srcWidth = display?.width || frame.w;
     const cssWidth = this.canvases[i]?.getBoundingClientRect().width || frame.w;
     return cssWidth / srcWidth;
-  }
-
-  private setCursor(screen: HTMLElement, css: string) {
-    if (this.cursorCss.get(screen) === css) return;
-    this.cursorCss.set(screen, css);
-    screen.style.cursor = css;
   }
 
   // ───────────────────────── 布局 ─────────────────────────
@@ -1102,7 +1099,7 @@ export class RemoteSession implements GamepadTarget {
     this.layout();
   }
 
-  /** 本地光标的设置（store 的 localCursor）变了 */
+  /** 本机光标的显示或绘制方式变了 */
   refreshCursor() {
     this.applyCursor();
   }
@@ -2098,8 +2095,8 @@ interface CursorImage {
   hx: number;
   hy: number;
   rgba: Uint8ClampedArray;
-  /** 按几种比例缩放、生成好的 CSS cursor（最近用的在前面） */
-  made?: { scale: number; css: string }[];
+  /** 按几种比例缩放好的图片与热点（最近用的在前面） */
+  made?: (CursorShape & { scale: number })[];
 }
 
 function sameView(a: StreamView[], b: StreamView[]): boolean {

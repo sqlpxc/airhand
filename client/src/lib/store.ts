@@ -1,7 +1,8 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// "我的设备"和桌面版的软件光标开关保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
+import { api } from "./api";
 import type { AppInfo, Codec, HostState, Problem, QualitySettings, RoutePolicy, SavedDevice, ServerState, UpdateStatus } from "./api";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode } from "./devices";
@@ -109,6 +110,8 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
+  /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
+  softwareCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
 }
@@ -116,6 +119,7 @@ interface State {
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
+const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const ROUTE_KEY = "airhand.route";
@@ -155,6 +159,17 @@ export function loadLocalCursor(): boolean {
     return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
   } catch {
     return true;
+  }
+}
+
+/** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
+function loadSoftwareCursor(): boolean {
+  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+  if (typeof saved === "boolean") return saved;
+  try {
+    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -212,6 +227,7 @@ let state: State = {
   route: loadRoute(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
+  softwareCursor: loadSoftwareCursor(),
   scrollStyle: loadScrollStyle(),
 };
 
@@ -326,6 +342,13 @@ export const store = {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
+    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+  },
+  setSoftwareCursor: (softwareCursor: boolean) => {
+    if (softwareCursor === state.softwareCursor) return;
+    if (api.saveSoftwareCursor) void api.saveSoftwareCursor(softwareCursor).catch(console.warn);
+    else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
+    set({ softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */

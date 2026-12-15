@@ -463,6 +463,8 @@ const en: Record<MsgKey, Msg> = {
   "mouse.desktop.hint": "Always follows your pointer and never locks it. For office work, videos and drawing",
   "mouse.game": "Game",
   "mouse.game.hint": "Locks your pointer; the remote computer draws its own cursor into the picture, so you see exactly where it is. For playing games",
+  "mouse.softwareCursor": "Software cursor (compatibility mode)",
+  "mouse.softwareCursor.hint": "If the pointer freezes or disappears in fullscreen, let Airhand draw it locally. For Auto and Desktop modes only",
   "mouse.localCursor": "Show my cursor when the picture has one",
   "mouse.localCursor.hint": "The remote computer draws its cursor into the picture while a window is dragged or resized. On: your cursor still follows your hand. Off: only the one in the picture, so there aren't two",
   "mouse.localCursor.game": "In game mode you see the cursor in the picture",

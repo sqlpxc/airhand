@@ -1332,7 +1332,7 @@ kbd {
 .audio-menu {
   width: 350px;
 }
-/* 鼠标菜单：三种模式（图标 + 名称 + 说明）、本机光标的开关、怎么放开鼠标 */
+/* 鼠标菜单：三种模式（图标 + 名称 + 说明）、本机光标的设置、怎么放开鼠标 */
 .mouse-menu {
   width: 360px;
 }
@@ -2374,6 +2374,14 @@ label.row-title {
   display: block;
   position: absolute;
   image-rendering: auto;
+}
+/* 与 clientX/Y 一样相对当前窗口；不随 1:1 画面滚动，不撑开滚动区，不挡住点击。 */
+.software-cursor {
+  position: fixed;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
 }
 .stage-overlay {
   position: absolute;

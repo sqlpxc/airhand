@@ -121,6 +121,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return invoke<void>("set_theme", { theme });
   }
 
+  // 快速连续切换时，不能让前一次的异步写入覆盖最后的选择。
+  private cursorSave = Promise.resolve();
+  saveSoftwareCursor(on: boolean) {
+    const save = this.cursorSave.then(() => invoke<void>("set_software_cursor", { on }));
+    this.cursorSave = save.catch(() => {});
+    return save;
+  }
+
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }

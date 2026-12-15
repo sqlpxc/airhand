@@ -44,6 +44,7 @@
 // 画面可能在主窗口打开的弹出窗口里（一个显示器单独一个窗口，见 popout.ts）：那里的画面另有一个 RemoteInput。
 // 指针锁定、设备像素比例都按画面所在的窗口算（element.ownerDocument），不是主窗口的。
 import type { InputEvent, MouseButton, MouseMode } from "./api";
+import { LocalCursor } from "./cursor.ts";
 import { isPasteKey } from "./files.ts";
 import { pageFullscreen } from "./keyboard-lock.ts";
 
@@ -99,6 +100,7 @@ type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovemen
 export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number };
 
 export class RemoteInput {
+  readonly cursor: LocalCursor;
   /** 画面（几路画面拼在一起时是包着它们的元素）：事件挂在它上面，锁定指针也是它 */
   private canvas: HTMLElement;
   /** 画面所在的网页（主窗口的，或者弹出窗口的）：指针锁定在它上面；测试里没有时为 null */
@@ -175,6 +177,7 @@ export class RemoteInput {
   /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面 */
   constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
     this.canvas = canvas; this.connected = connected; this.send = send;
+    this.cursor = new LocalCursor(canvas);
     this.locate = locate ?? null;
     this.doc = canvas.ownerDocument ?? (typeof document !== "undefined" ? document : null);
     this.bind();
@@ -184,6 +187,7 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.cursor.leave();
       this.cancelEscHold();
       this.unlock();
       this.swallowing = false;
@@ -258,6 +262,7 @@ export class RemoteInput {
     this.buttons = 0;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
+    this.cursor.leave();
     this.frac = { x: 0, y: 0 };
     this.remoteHidden = false;
     this.remoteHiddenNow = false;
@@ -286,6 +291,7 @@ export class RemoteInput {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
     if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
     this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
+    if (at) this.cursor.repoint(this.lastPointer);
   }
 
   enqueue(events: InputEvent[], urgent: boolean) {
@@ -501,6 +507,8 @@ export class RemoteInput {
       // 绝对坐标：先移到按下 / 松开的位置
       this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
       this.enqueue([{ type: "mouseMove", ...this.pos(e) }, ...buttons], urgent || buttons.length > 0);
+      // 先量画面（pos），再改光标的 transform，避免一次移动里写完样式又读取布局。
+      if (e.pointerType === "mouse") this.cursor.move(this.lastPointer);
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
     if (buttons.length) this.settleRemoteCursor();
@@ -515,6 +523,7 @@ export class RemoteInput {
     if (doc) {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup。
       const releaseHeld = () => {
+        this.cursor.leave();
         if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
         this.releaseAll();
       };
@@ -528,6 +537,10 @@ export class RemoteInput {
         this.onModeChange?.();
       }, { signal });
     }
+    on("pointerenter", e => {
+      if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+    });
+    on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
@@ -555,7 +568,10 @@ export class RemoteInput {
       }
       this.pointer(e, true);
     });
-    on("pointercancel", () => this.releaseAll());
+    on("pointercancel", e => {
+      if (e.pointerType === "mouse") this.cursor.leave();
+      this.releaseAll();
+    });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {

@@ -340,6 +340,8 @@ The mouse button in the toolbar (its icon follows the mode) picks how the mouse 
 
 While the pointer is locked, **hold Esc** (about a second) to free the mouse (in fullscreen the keyboard is locked, so a short Esc still goes to the remote computer, where games need it). In Auto mode it then won't lock by itself until your next click; in Game mode the mouse isn't sent to the remote computer until you click the picture again (a hint at the bottom says so), and that click only locks the pointer, it isn't sent, so nothing gets clicked in the game by accident. **Ctrl+Alt+Shift+M** switches Game mode on and off (off goes back to the mode you had before).
 
+**Software cursor (compatibility mode)** (in the mouse menu, off by default): if the pointer freezes or disappears in fullscreen but hovering and clicking still work, enable this in windowed mode before going fullscreen. Airhand draws the pointer locally without waiting for a video frame. This only changes how the pointer looks in Auto and Desktop modes, not where clicks land or when the pointer locks. The setting is saved on this computer and applies to the main window and popouts.
+
 **Show my cursor when the picture has one** (in the mouse menu, on by default): a Windows host draws its cursor straight into the picture while a window is being dragged or resized. On: this computer's cursor stays visible and follows your hand with no delay, next to the (slightly slower) one in the picture. Off: only the one in the picture is shown. Either way the mouse keeps working by position and isn't locked. Not used in Game mode. Applies to all connections and is remembered on this computer.
 
 ### Windows virtual display settings

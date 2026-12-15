@@ -107,6 +107,10 @@ pub enum ToAgent {
     SetTheme {
         theme: crate::theme::Theme,
     },
+    /// 控制端的软件光标偏好，只写进 config.toml，不改变被控端的光标采集。
+    SetSoftwareCursor {
+        on: bool,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -336,6 +340,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the theme: {e}"),
             }
         }
+        ToAgent::SetSoftwareCursor { on } => {
+            let r =
+                tokio::task::spawn_blocking(move || crate::config::save_software_cursor(on)).await;
+            match r {
+                Ok(Ok(())) => debug!(on, "software cursor setting saved"),
+                Ok(Err(e)) => warn!("can't save the software cursor setting: {e:#}"),
+                Err(e) => warn!("can't save the software cursor setting: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -484,14 +497,20 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面语言、外观、软件光标、更新的设置：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut theme = None;
+    let mut software_cursor = None;
     let mut update = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
-                let first = [lang.take(), theme.take(), update.take()];
+                let first = [
+                    lang.take(),
+                    theme.take(),
+                    software_cursor.take(),
+                    update.take(),
+                ];
                 if let Err(e) =
                     talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
                 {
@@ -510,11 +529,12 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，选的界面语言、外观、更新的设置除外（只留最后一次）
+        // 断开期间的命令作废，上面这些偏好除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
+                ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
             }
@@ -604,7 +624,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 3],
+    first: [Option<ToAgent>; 4],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -819,7 +839,7 @@ mod tests {
             &mut rx,
             &mut requests,
             &mut seen,
-            [None, None, None],
+            Default::default(),
         );
         let check = async {
             let (reply, answer) = oneshot::channel();
