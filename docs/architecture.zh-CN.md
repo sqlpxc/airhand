@@ -103,6 +103,8 @@ flowchart LR
 
 Windows Graphics Capture 按窗口采集，纹理交给原有 D3D11 编码管线。每次选择使用一个新的采集源；切换时先停旧管线，再用 `Flow::next_seq` 划出新画面的起点，控制台换画布时丢弃旧窗口在途的帧。输入在注入时按 DWM 的可见边界换算物理像素，并检查输入桌面、窗口身份、前台焦点和鼠标命中。它不是独立用户会话，见[使用指南](usage.zh-CN.md#远程应用)。
 
+为所有用户安装时，SYSTEM 即使在控制台会话里也可能无法激活 Windows Graphics Capture。被控端和远程终端共用 `host/user_process.rs`，以该会话登录用户的身份运行 `airhand.exe --capture-window`。握手时助手只检测支持情况并退出；选择窗口后，新助手只接收这一个窗口的身份（HWND、进程和线程 ID），再次核对后采集。管道只传控制消息。被控端和助手按显卡 LUID 使用同一块显卡；被控端创建无名 D3D11 共享纹理，把 NT 句柄复制到助手进程，双方用 keyed mutex 交替读写。被控端复制到自己的帧池后再编码。助手退出或失败不会改为采集整个桌面。仅为当前用户安装时直接在本进程里检测和采集。
+
 ### 远程终端
 
 只想跑命令行程序时不传画面（协议见 `crates/airhand-proto/src/terminal.rs`）：
@@ -205,6 +207,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | `airhand.exe --install` / `--install-user` | 管理员 / 登录的用户 | 安装程序复制完文件后调用：为所有用户安装时注册并启动服务，仅为当前用户安装时记下安装位置；都按 `config.toml` 设置自动启动 |
 | `airhand.exe --stop` / `--uninstall` | 安装程序的身份 | 升级前停下这一份 Airhand（服务、托盘）；卸载时删除这一份注册的东西。只动属于这个 airhand.exe 的东西，两种安装方式通用 |
 | `airhand.exe --terminal` | 控制台会话里登录的用户 | 远程终端的助手：被控端（SYSTEM）以登录的用户的身份运行它，终端开在它里面，经标准输入输出收发（见[远程终端](#远程终端)） |
+| `airhand.exe --capture-window` | 控制台会话里登录的用户 | [远程应用](#远程应用)的窗口采集助手；带 `probe` 参数时只检测支持情况 |
 
 仅为当前用户安装时没有系统服务（`client/src-tauri/src/winsvc/user.rs`）：被控端和 macOS、Linux 一样在托盘进程里运行，所以下面说的安全桌面、命名管道都用不上，锁屏、登录界面和 UAC 确认框不能控制。一台电脑上只该有一份 Airhand 运行被控端：安装程序按已有的安装升级（`client/src-tauri/windows/hooks.nsh`），别的用户为所有用户安装之后，仅为当前用户安装的那份让开。托盘在命名事件 `Local\Airhand.Quit` 上等着被叫退出，安装程序也看它在不在，决定升级后要不要重新打开托盘。
 

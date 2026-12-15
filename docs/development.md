@@ -121,6 +121,16 @@ Use release builds when judging smoothness or A/V sync: if the host falls back t
 
 ## Debugging the Windows service
 
+Test both window capture paths and the terminal helper from an unlocked desktop (PowerShell, `client/src-tauri/`). These tests launch the actual helpers with the current user's token without registering or stopping a service. The capture tests use only their own windows and cover occlusion, same-size updates, resizing, mismatched window identity and exit:
+
+```powershell
+cargo build --bin airhand
+$env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand.exe).Path
+cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1
+```
+
+To verify the service itself, sign in on an all-users installation and open two test windows. Start a remote app session, switch windows, lock and unlock, select again and disconnect. `--agent` should run as SYSTEM, `--capture-window` as the signed-in user and exit when capture stops. A desktop session should still show the lock screen.
+
 Debug builds run the host inside the tray process, so `npm run tauri dev` needs no installation. To work on the service itself, install the installer, or register a build directly from an administrator terminal:
 
 ```powershell

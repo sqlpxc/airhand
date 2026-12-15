@@ -457,7 +457,7 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
 
 ### Remote app
 
-From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support.
+From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support. Both installation types work. Sign in to Windows and unlock the host desktop first. Window capture runs as the signed-in user even with an all-users installation.
 
 1. On Home, choose **Remote app**, enter the control code and pairing code if prompted, and select **Choose a remote app**. You can also use the window icon next to a saved Windows device. The window icon in a desktop session starts a **separate** app session, leaving that desktop connected.
 2. Search by window title and click a result, or press Enter for a single match. Open an app on the host and click **Refresh** if needed. By default the app opens in a separate local window. Turn off **Open in a new window** to use the tab instead. Blocked popups also fall back to the tab.

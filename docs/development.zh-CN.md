@@ -119,6 +119,16 @@ sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/
 
 ## 调试 Windows 服务
 
+先在已解锁的普通用户桌面测试两种窗口采集路径和终端助手（PowerShell，`client/src-tauri/`）。用当前用户的令牌启动实际的助手，不注册或停止服务。采集测试只使用测试自己的窗口，检查完全遮挡、同尺寸更新、调整大小、窗口身份不符和退出：
+
+```powershell
+cargo build --bin airhand
+$env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand.exe).Path
+cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1
+```
+
+验证实际服务时，在为所有用户安装的被控端登录 Windows，打开两个测试窗口。连接远程应用，检查选择、切换、锁屏后重新选择和断开；`--agent` 应以 SYSTEM 运行，`--capture-window` 以登录用户运行，结束采集后退出。桌面连接仍应能显示锁屏。
+
 调试构建在托盘进程里运行被控端，`npm run tauri dev` 不需要安装。要调试服务本身，可以装上安装程序，或者在管理员终端里直接注册某个构建：
 
 ```powershell

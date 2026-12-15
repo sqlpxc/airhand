@@ -568,7 +568,7 @@ impl Source {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
             #[cfg(windows)]
-            Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
+            Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
             Self::Wayland(super::wayland::Share::Portal(session), i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))

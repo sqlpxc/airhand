@@ -103,6 +103,8 @@ The handshake selects `ControllerIntro::mode`: desktop (omitted), terminal (`tru
 
 Windows Graphics Capture supplies the window texture to the existing D3D11 encoding pipeline. Each selection gets a new capture source. Switching stops the previous encoder first; `Flow::next_seq` marks the first possible frame for the new canvas, so the console can discard the old window's in-flight frames. The input thread uses live DWM bounds in physical pixels and checks the input desktop, window identity, focus and pointer hit target. This is not an isolated user session; see [Usage](usage.md#remote-app).
 
+In an all-users installation, SYSTEM may be unable to activate Windows Graphics Capture even in the console session. The host uses the same launcher as the terminal (`host/user_process.rs`) to start `airhand.exe --capture-window` as that session's signed-in user. At handshake the helper only probes support and exits. After selection a fresh helper receives and rechecks just one window's identity (HWND, process and thread IDs). Only control messages cross the pipes. Both processes use the same GPU by adapter LUID. The host creates an unnamed shared D3D11 texture, duplicates its NT handle into the helper, and uses a keyed mutex to read each frame into its own pool before encoding. Helper failure never falls back to desktop capture. Per-user installs probe and capture in-process.
+
 ### Remote terminal
 
 For running command-line programs without the screen (protocol in `crates/airhand-proto/src/terminal.rs`):
@@ -205,6 +207,7 @@ The same `airhand.exe` plays several roles depending on its command line (`clien
 | `airhand.exe --install` / `--install-user` | administrator / the signed-in user | Called by the installer after copying the files: register and start the service (for all users) or record the install location (just for the current user); both set up starting automatically from `config.toml` |
 | `airhand.exe --stop` / `--uninstall` | whoever runs the installer | Stop this copy of Airhand (service, tray) before an upgrade; remove what this copy registered when uninstalling. They only touch what belongs to this airhand.exe and work for both ways of installing |
 | `airhand.exe --terminal` | the user signed in on the console session | Remote terminal helper: the host (SYSTEM) runs it as the signed-in user, and the terminal lives in it, talking over its standard input and output (see [Remote terminal](#remote-terminal)) |
+| `airhand.exe --capture-window` | the user signed in on the console session | [Remote app](#remote-app) capture helper; with `probe`, only checks support |
 
 Installed just for the current user there is no system service (`client/src-tauri/src/winsvc/user.rs`): the host runs inside the tray process like on macOS and Linux, so the secure desktop and named pipes below don't apply, and the lock screen, the sign-in screen and UAC prompts can't be controlled. Only one copy of Airhand should run a host on a computer: the installer upgrades the existing installation the way it was installed (`client/src-tauri/windows/hooks.nsh`), and once someone installs for all users, a copy installed just for the current user steps aside. The tray waits on the named event `Local\Airhand.Quit` to be told to quit; the installer also checks whether it exists to decide whether to open the tray again after an upgrade.
 

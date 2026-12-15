@@ -26,6 +26,8 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(windows)]
+mod user_process;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;

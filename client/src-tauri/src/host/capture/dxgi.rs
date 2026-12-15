@@ -160,6 +160,21 @@ unsafe impl Sync for GpuFrame {}
 impl GpuFrame {
     /// 在 `source` 的设备上新建一个 `w`×`h` 的纹理（还没有画面）
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
+        Ok(Self {
+            texture: Self::allocate(&source, w, h, 0)?,
+            source,
+            width: w,
+            height: h,
+            rotation,
+        })
+    }
+
+    pub(super) fn allocate(
+        source: &D3dSource,
+        w: u32,
+        h: u32,
+        misc: u32,
+    ) -> Result<ID3D11Texture2D> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -174,18 +189,12 @@ impl GpuFrame {
             // 和桌面复制给出的纹理一样；视频处理器的输入视图要求其一
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: misc,
         };
         let mut tex = None;
         unsafe { source.device.CreateTexture2D(&desc, None, Some(&mut tex)) }
             .context("CreateTexture2D")?;
-        Ok(Self {
-            texture: tex.ok_or_else(|| anyhow!("the texture is null"))?,
-            source,
-            width: w,
-            height: h,
-            rotation,
-        })
+        tex.ok_or_else(|| anyhow!("the texture is null"))
     }
 
     /// 采集的编号（见 [`super::next_source`]）

@@ -16,6 +16,7 @@
 //! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了，2 用户在 Windows 的提示里选了不装，3 已经有别人装的 | 管理员 |
 //! | `--uninstall-vdd` | 删除 Airhand 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
 //! | `--terminal` | 远程终端的助手：开伪终端、跑用户的 shell，经标准输入输出和被控端说话（见 `host::terminal::helper`） | 控制台会话里登录的用户 |
+//! | `--capture-window` | 远程应用的助手：检测 WGC 或只采集选定的窗口 | 控制台会话里登录的用户 |
 //!
 //! `--stop` 和 `--uninstall` 两种安装方式通用，只动属于这个 airhand.exe 的东西（服务运行的是它、记下的安装位置是它）：
 //! 另一份安装的服务和托盘不受影响。托盘在一个命名事件上等着被叫退出（[`watch_quit`]），安装包也靠它判断
@@ -161,6 +162,11 @@ pub fn cli() -> Option<i32> {
         "--terminal" => {
             init_debug_logging();
             return Some(crate::host::terminal::helper::helper_main(&args[1..]));
+        }
+        "--capture-window" => {
+            init_debug_logging();
+            crate::enable_dpi_awareness();
+            return Some(crate::host::capture::window::helper_main(&args[1..]));
         }
         _ => return None,
     };
