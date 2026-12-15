@@ -71,13 +71,21 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 
+/** 由本机决定方向时给 Android 的请求；null 表示跟随对方画面。 */
+internal fun localOrientationRequest(autoRotate: Boolean, display: RemoteSession.VirtualDisplay?): Int? = when {
+    autoRotate -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+    // 虚拟屏跟随本机分辨率时保持当前方向，不能让对方的上一帧把手机转回去。
+    display != null && display.size.follow && display.state != "shared" -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+    else -> null
+}
+
 /**
  * 远程画面（全屏）。手机上可以操作（[PhoneSession]），电视上只看画面（[TvSession]）。
  *
  * 会话本身在 [RemoteSession] 里（属于整个应用），这个界面只是显示它：旋转、弹出键盘都不会重建，
  * 切到后台时会话降到很低的帧率，回来时马上恢复。离开这个界面（确认断开）才结束会话。
  *
- * 横屏还是竖屏跟着对方的画面走，手机上可以在菜单里换（见 [ScreenOrientation]）；电视一直横着。
+ * 手机的方向由本机决定，或跟着对方的画面走（见 [ScreenOrientation]），菜单里可以换；电视一直横着。
  */
 class SessionActivity : AirhandActivity(), RemoteView.Host {
     private val app get() = AirhandApp.instance
@@ -85,9 +93,8 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     private lateinit var view: RemoteView
     private val keyboardOpen = mutableStateOf(false)
     private val orientation = ScreenOrientation()
-    private var followVirtual = false
     private val landscape = mutableStateOf(true)
-    private var autoRotate = true
+    private var localOrientation: Int? = ActivityInfo.SCREEN_ORIENTATION_SENSOR
     private var manualLandscape: Boolean? = null
 
     /** 这台设备接着的手柄：对方能接时插到对方电脑上（见 [Gamepads]） */
@@ -145,25 +152,15 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
                 }
             }
         } else {
-            autoRotate = app.settings.value.autoRotate
-            landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            localOrientation = localOrientationRequest(app.settings.value.autoRotate, s.virtualDisplay.value)
             remoteSize(s.videoSize.value, s.displays.value, s.currentDisplay.value)?.let { (w, h) -> orientation.remote(w, h) }
             applyOrientation()
             lifecycleScope.launch {
-                app.settings.flow.collect { st ->
-                    if (autoRotate != st.autoRotate) {
-                        autoRotate = st.autoRotate
-                        manualLandscape = null
-                        applyOrientation()
-                    }
-                }
-            }
-            lifecycleScope.launch {
-                s.virtualDisplay.collect { display ->
-                    // 跟随本机时，不能再按对方上一帧的方向把手机转回去。
-                    val follow = display != null && display.size.follow && display.state != "shared"
-                    if (followVirtual != follow) {
-                        followVirtual = follow
+                combine(app.settings.flow, s.virtualDisplay) { settings, display ->
+                    localOrientationRequest(settings.autoRotate, display)
+                }.collect { request ->
+                    if (localOrientation != request) {
+                        localOrientation = request
                         manualLandscape = null
                         applyOrientation()
                     }
@@ -172,7 +169,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
             lifecycleScope.launch {
                 combine(s.videoSize, s.displays, s.currentDisplay, ::remoteSize).filterNotNull().collect { (w, h) ->
                     orientation.remote(w, h)
-                    if (!autoRotate) applyOrientation()
+                    if (localOrientation == null) applyOrientation()
                 }
             }
         }
@@ -246,8 +243,9 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     private fun applyOrientation() {
         val size = session?.extension
         val manual = manualLandscape ?: size?.takeUnless { it.follow || it.width == it.height }?.landscape
-        if ((autoRotate || followVirtual) && manual == null) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        val local = localOrientation
+        if (local != null && manual == null) {
+            requestedOrientation = local
             landscape.value = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
             return
         }
@@ -276,7 +274,7 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
             s.orientExtension(!display.size.landscape)
             return
         }
-        if (autoRotate || followVirtual) {
+        if (localOrientation != null) {
             manualLandscape = !landscape.value
         } else {
             orientation.toggle()
