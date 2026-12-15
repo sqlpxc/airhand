@@ -16,6 +16,8 @@ use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
 use tokio::sync::mpsc;
 
+use super::Binding;
+
 /// 不是 QUIC 包。带随机标记也只有 20 字节，短于 QUIC 无状态重置的最小长度。
 const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
 type Token = [u8; 16];
@@ -73,6 +75,7 @@ impl Drop for Listening<'_> {
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
+    binding: Binding,
     listeners: Mutex<HashMap<Token, Listener>>,
     observer: OnceLock<crate::net::Observer>,
     /// 测试用：只往这个地址发，发给别处的悄悄丢掉（模拟直连断了）
@@ -151,6 +154,10 @@ impl AsyncUdpSocket for PunchSocket {
 pub struct Punch(Arc<PunchSocket>);
 
 impl Punch {
+    pub(super) fn binding(&self) -> Binding {
+        self.0.binding
+    }
+
     pub(crate) fn set_observer(&self, observer: crate::net::Observer) {
         let _ = self.0.observer.set(observer);
     }
@@ -264,19 +271,34 @@ impl Shots<'_> {
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
 /// 绑定一个给 quinn 用、也能打洞的 UDP socket：双栈的；开不了双栈时按 `peer`（要连的服务器）的地址族开
-pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
+pub(crate) fn bind(peer: SocketAddr, binding: Binding) -> io::Result<Bound> {
     let runtime =
         quinn::default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
-    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, 0).into(), true).or_else(|_| {
+    let port = binding.mapping.map_or(0, |m| m.local_port());
+    let socket = crate::udp::bind((Ipv6Addr::UNSPECIFIED, port).into(), true).or_else(|err| {
+        // 固定端口已被占用时，不在另一个地址族上抢占同一端口。
+        if port != 0
+            && matches!(
+                err.kind(),
+                io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+            )
+        {
+            return Err(err);
+        }
         let any: SocketAddr = if peer.is_ipv6() {
-            (Ipv6Addr::UNSPECIFIED, 0).into()
+            (Ipv6Addr::UNSPECIFIED, port).into()
         } else {
-            (Ipv4Addr::UNSPECIFIED, 0).into()
+            (Ipv4Addr::UNSPECIFIED, port).into()
         };
         crate::udp::bind(any, false)
     })?;
+    #[cfg(target_os = "macos")]
+    if let Some(index) = binding.interface {
+        bind_interface(&socket, index)?;
+    }
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
+        binding,
         listeners: Mutex::default(),
         observer: OnceLock::new(),
         #[cfg(feature = "test-hooks")]
@@ -285,14 +307,54 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     Ok((socket.clone(), Punch(socket), runtime))
 }
 
+/// 在 quinn 使用 socket 前按其地址族指定出口。双栈 socket 也用 IPv6 选项。
+#[cfg(target_os = "macos")]
+fn bind_interface(socket: &std::net::UdpSocket, index: std::num::NonZeroU32) -> io::Result<()> {
+    let s = socket2::SockRef::from(socket);
+    if socket.local_addr()?.is_ipv6() {
+        s.bind_device_by_index_v6(Some(index))
+    } else {
+        s.bind_device_by_index_v4(Some(index))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn interface_binding_reaches_ipv4_on_both_socket_families() {
+        let index = crate::direct::interfaces::index("lo0").await.unwrap();
+        let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for dual in [false, true] {
+            let addr = if dual { "[::]:0" } else { "0.0.0.0:0" };
+            let socket = crate::udp::bind(addr.parse().unwrap(), dual).unwrap();
+            bind_interface(&socket, index).unwrap();
+            let s = socket2::SockRef::from(&socket);
+            let dest: SocketAddr = if dual {
+                assert_eq!(s.device_index_v6().unwrap(), Some(index));
+                (Ipv4Addr::LOCALHOST.to_ipv6_mapped(), port).into()
+            } else {
+                assert_eq!(s.device_index_v4().unwrap(), Some(index));
+                (Ipv4Addr::LOCALHOST, port).into()
+            };
+            socket.send_to(b"test", dest).unwrap();
+            let mut bytes = [0; 4];
+            let (_, peer) = listener.recv_from(&mut bytes).unwrap();
+            assert_eq!(peer.port(), socket.local_addr().unwrap().port());
+            assert_eq!(&bytes, b"test");
+        }
+    }
+
     #[tokio::test]
     async fn only_this_rounds_tag_and_offered_ips_can_add_bounded_candidates() {
         let addr = |port| SocketAddr::from(([192, 0, 2, 1], port));
-        let (_, punch, _) = bind(addr(5000)).unwrap();
+        let (_, punch, _) = bind(addr(5000), Binding::default()).unwrap();
         let expired = punch.listen(&[addr(5000)]).token;
         assert!(punch.0.listeners.lock().unwrap().is_empty());
         let mut round = punch.listen(&[addr(5000)]);

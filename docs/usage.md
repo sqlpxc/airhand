@@ -171,6 +171,34 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 - A control code is enough to control its computer, so treat it like a key. On macOS / Linux only your account can read and write the file (mode 600, directory 700). On Windows the file is in the install directory, readable by every account on the computer when installed for all users: this computer's secret is encrypted with DPAPI for the SYSTEM account (your account when installed just for you), and the codes in My devices with the Windows account that saved them, so other accounts and other computers can't read them (each account on the same computer only sees its own devices)
 - Windows removes it when uninstalling; on macOS / Linux it stays after the program is removed (as is customary there), so remove it too, see [Uninstalling](#uninstalling)
 
+### Optional UDP port forwarding
+
+Airhand normally chooses UDP ports automatically. If your gateway already forwards UDP to this computer, you can append the corresponding settings to `config.toml` and restart Airhand. Configure just the role you use, or give the two roles different local ports. These example addresses and ports are placeholders.
+
+```toml
+[direct.host]
+local_port = 42001
+public_addr = "203.0.113.10:43001"
+
+[direct.controller]
+local_port = 42002
+```
+
+In this example, the gateway forwards external UDP port 43001 to local port 42001 when someone controls this computer. When this computer controls another, it uses local port 42002. Without `public_addr`, Airhand advertises the IP seen by the relay with that same port. An explicit address must be a numeric IP and port, with brackets around IPv6. Check that the actual return path matches the mapping.
+
+Airhand shares the added candidate with the authenticated peer alongside automatic candidates. It does not configure the gateway or change authentication, relay fallback or media path selection. If the port is busy or the mapping is invalid, that role uses automatic ports without announcing the mapping. If both roles specify the same local port, the host takes precedence. Remove the corresponding section and restart to return to automatic selection.
+
+### Preferred network interface on macOS
+
+If a VPN takes over the default route, you can ask Airhand to use a specific interface for both roles. Add this section before `[direct.host]` and `[direct.controller]`, or use it on its own. Replace `en0` with the interface name shown by `networksetup -listallhardwareports`, then quit and reopen Airhand.
+
+```toml
+[direct]
+interface = "en0"
+```
+
+The relay, hole punching and direct media share a UDP socket per role. This setting can send all three outside the VPN. DNS still uses the system resolver, so the relay address must be reachable on that interface. If the interface is unavailable or the relay connection fails, Airhand can retry using the system route and an automatic port without advertising the manual mapping. Certificate checks still apply. Remove `interface` and restart to use the default route again. Other platforms ignore this option.
+
 ## Uninstalling
 
 After these steps nothing of Airhand is left on the computer (except two things on macOS that the system protects and Airhand can't remove, see the end of [macOS](#macos)). The configuration file holds this computer's control code and the codes of the computers in My devices (they work like keys), so do delete it if you stop using Airhand.

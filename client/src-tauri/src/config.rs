@@ -32,6 +32,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use airhand_link::LinkConfig;
+use airhand_link::direct::{DirectConfig, PortMapping};
 use airhand_link::net::{MemoryTrust, Trust, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::Identity;
 use airhand_proto::signal::Reclaim;
@@ -164,6 +165,8 @@ impl PrivacyPolicy {
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// 首选接口（macOS）及每个角色的 UDP 端口转发。
+    pub direct: DirectConfig,
     /// 中转服务器地址（`server`）。控制台里改了之后以 [`link`] 为准
     pub server: String,
     /// 中转服务器证书指纹（`server_fp`），空字符串表示第一次连接时记下（见 [`FileTrust`]）。同上
@@ -224,6 +227,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             server: DEFAULT_SERVER.to_string(),
+            direct: DirectConfig::default(),
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
@@ -342,9 +346,55 @@ pub fn settings() -> &'static Settings {
     &SETTINGS
 }
 
+fn port_mapping(table: &Item) -> Option<PortMapping> {
+    let port = table.get("local_port")?.as_integer()?.try_into().ok()?;
+    let public = match table.get("public_addr") {
+        None => None,
+        Some(value) => Some(value.as_str()?.trim().parse().ok()?),
+    };
+    PortMapping::new(port, public)
+}
+
+fn direct_config(doc: &DocumentMut) -> DirectConfig {
+    let mapping = |role: &str| -> Option<PortMapping> {
+        let result = port_mapping(doc.get("direct")?.get(role)?);
+        if result.is_none() {
+            warn!("config.toml: invalid direct.{role} mapping, using automatic ports");
+        }
+        result
+    };
+    let host = mapping("host");
+    let mut controller = mapping("controller");
+    if let (Some(h), Some(c)) = (host, controller)
+        && h.local_port() == c.local_port()
+    {
+        warn!("config.toml: same host and controller port, using automatic controller port");
+        controller = None;
+    }
+    let interface = doc
+        .get("direct")
+        .and_then(|d| d.get("interface"))
+        .and_then(|v| match v.as_str().map(str::trim) {
+            Some("") => None,
+            Some(name) if !name.contains(char::is_control) => Some(name.to_owned()),
+            _ => {
+                warn!("config.toml: invalid direct.interface, using default routing");
+                None
+            }
+        });
+    DirectConfig {
+        interface,
+        host,
+        controller,
+    }
+}
+
 fn parse(text: &str) -> Result<Settings> {
     let doc: DocumentMut = text.parse()?;
-    let mut s = Settings::default();
+    let mut s = Settings {
+        direct: direct_config(&doc),
+        ..Settings::default()
+    };
     if let Some(v) = doc.get("server").and_then(|v| v.as_str())
         && !v.trim().is_empty()
     {
@@ -447,11 +497,15 @@ fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
     let (name, os) = crate::sysinfo::host_identity();
     Arc::new(
         LinkConfig::new(server, fp, name.clone(), os.clone())
-            .map(|l| l.with_store(Arc::new(FileTrust::default())))
+            .map(|mut l| {
+                l.direct = settings().direct.clone();
+                l.with_store(Arc::new(FileTrust::default()))
+            })
             .unwrap_or_else(|e| {
                 // 指纹写错了：不能因此就不校验证书。用一个不可能对得上的指纹，连接时报"证书指纹不匹配"
                 error!("config.toml: invalid server_fp ({e:#}), refusing to connect");
                 LinkConfig {
+                    direct: settings().direct.clone(),
                     server: server.to_string(),
                     trust: Trust::Pinned([0; 32]),
                     name,
@@ -868,6 +922,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(v) = old.get("server_fp").and_then(Item::as_str) {
         put_setting(&mut doc, "server_fp", toml_edit::value(v), server_fp_note);
+    }
+    if let Some(direct) = old.get("direct").filter(|v| v.is_table_like()) {
+        doc["direct"] = direct.clone();
     }
     // Windows 的模板里有；macOS 的模板里没有，之前有的话（已经按默认打开过登录时自动启动）照样加上
     if let Some(on) = old.get("autostart").and_then(Item::as_bool)
@@ -1983,6 +2040,57 @@ pub(crate) mod secret {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_interface_is_optional_and_independent_of_port_mappings() {
+        let source = "[direct]\ninterface = '  en0  '\n[direct.controller]\nlocal_port = 4242\n";
+        let cfg = parse(source).unwrap();
+        assert_eq!(cfg.direct.interface.as_deref(), Some("en0"));
+        assert_eq!(cfg.direct.host, None);
+        assert_eq!(cfg.direct.controller, PortMapping::new(4242, None));
+        let restored = regenerate(Some(source)).unwrap().to_string();
+        assert_eq!(parse(&restored).unwrap().direct, cfg.direct);
+        assert_eq!(parse("").unwrap().direct, DirectConfig::default());
+        for input in ["''", "'  '", "42", "true", r#""en\n0""#] {
+            let s = parse(&source.replace("'  en0  '", input)).unwrap();
+            assert_eq!(s.direct.interface, None);
+            assert_eq!(s.direct.controller, cfg.direct.controller);
+        }
+    }
+
+    #[test]
+    fn direct_ports_are_independent_and_bad_mappings_do_not_reset_settings() {
+        let cfg = parse(
+            r#"
+            [direct.host]
+            local_port = 42001
+            public_addr = "203.0.113.5:43001"
+            [direct.controller]
+            local_port = 42002
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.direct.host,
+            PortMapping::new(42001, Some("203.0.113.5:43001".parse().unwrap()))
+        );
+        assert_eq!(cfg.direct.controller, PortMapping::new(42002, None));
+        for bad in [
+            "local_port = 0",
+            "local_port = 65536",
+            "local_port = -1",
+            "local_port = 42001",
+            "local_port = 42002\npublic_addr = 'bad'",
+        ] {
+            let cfg = parse(&format!(
+                "autostart = false\n[direct.host]\nlocal_port = 42001\n[direct.controller]\n{bad}"
+            ))
+            .unwrap();
+            assert!(!cfg.autostart);
+            assert_eq!(cfg.direct.host, PortMapping::new(42001, None));
+            assert_eq!(cfg.direct.controller, None);
+        }
+    }
 
     /// 第一次连上服务器时记下的指纹：跟着服务器地址走，再记只改值，文件被删掉重新生成时接着用
     #[test]

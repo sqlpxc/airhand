@@ -1,27 +1,59 @@
 //! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
 use tracing::debug;
 
-/// 系统枚举可能阻塞。枚举失败时照样发中转观察到的地址和路由选出的地址。
-pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32) {
-    let interfaces = tokio::task::spawn_blocking(if_addrs::get_if_addrs)
+async fn list() -> io::Result<Vec<Interface>> {
+    tokio::task::spawn_blocking(if_addrs::get_if_addrs)
         .await
-        .map_err(std::io::Error::other)
-        .and_then(|r| r);
-    match interfaces {
-        Ok(interfaces) => append(out, local, round, &interfaces),
+        .map_err(io::Error::other)?
+}
+
+pub(super) async fn index(name: &str) -> io::Result<NonZeroU32> {
+    list()
+        .await?
+        .iter()
+        .filter(|i| i.name == name && i.is_oper_up() && super::usable_ip(i.ip()))
+        .find_map(|i| i.index.and_then(NonZeroU32::new))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no active address on this interface",
+            )
+        })
+}
+
+/// 系统枚举可能阻塞。枚举失败时保留已有的候选地址。
+pub(super) async fn add(
+    out: &mut Vec<SocketAddr>,
+    local: SocketAddr,
+    round: u32,
+    index: Option<NonZeroU32>,
+) {
+    match list().await {
+        Ok(interfaces) => append(out, local, round, &interfaces, index),
         Err(e) => debug!(%e, "couldn't enumerate network interfaces for the direct path"),
     }
 }
 
-fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
+fn append(
+    out: &mut Vec<SocketAddr>,
+    local: SocketAddr,
+    round: u32,
+    interfaces: &[Interface],
+    index: Option<NonZeroU32>,
+) {
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        if index.is_some_and(|id| iface.index != Some(id.get())) {
+            continue;
+        }
         let ip = iface.ip().to_canonical();
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
@@ -98,12 +130,31 @@ mod tests {
             iface("wifi", "fd00::4"),
             iface("wan", "203.0.113.10"),
         ];
-        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces, None);
         assert_eq!(out[..2], [observed, vpn]);
         assert_eq!(out.len(), 5);
         for a in ["192.168.50.4:5000", "[fd00::4]:5000", "203.0.113.10:5000"] {
             assert!(out.contains(&a.parse().unwrap()));
         }
+    }
+
+    #[test]
+    fn scoped_socket_only_adds_addresses_from_its_interface() {
+        let mut lan = iface("ethernet", "192.0.2.3");
+        lan.index = Some(3);
+        let mut vpn = iface("tunnel", "10.0.0.8");
+        vpn.index = Some(8);
+        let unknown = iface("unindexed", "192.0.2.4");
+        let observed = "203.0.113.10:43000".parse().unwrap();
+        let mut out = vec![observed];
+        append(
+            &mut out,
+            "[::]:5000".parse().unwrap(),
+            1,
+            &[vpn, lan, unknown],
+            NonZeroU32::new(3),
+        );
+        assert_eq!(out, [observed, "192.0.2.3:5000".parse().unwrap()]);
     }
 
     #[test]
@@ -126,11 +177,17 @@ mod tests {
             interfaces.push(iface("ethernet", ip));
         }
         let mut out = Vec::new();
-        append(&mut out, "0.0.0.0:5000".parse().unwrap(), 1, &interfaces);
+        append(
+            &mut out,
+            "0.0.0.0:5000".parse().unwrap(),
+            1,
+            &interfaces,
+            None,
+        );
         let v4 = "169.254.1.2:5000".parse().unwrap();
         assert_eq!(out, [v4]);
         out.clear();
-        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces, None);
         assert_eq!(out, [v4, "[fd00::2]:5000".parse().unwrap()]);
     }
 
@@ -146,7 +203,13 @@ mod tests {
         let mut offered = BTreeSet::new();
         for round in 1..=3 {
             let mut out = vec![observed, route];
-            append(&mut out, "[::]:5000".parse().unwrap(), round, &interfaces);
+            append(
+                &mut out,
+                "[::]:5000".parse().unwrap(),
+                round,
+                &interfaces,
+                None,
+            );
             assert_eq!(out.len(), MAX_DIRECT_ADDRS);
             assert_eq!(out[..2], [observed, route]);
             if round == 1 {

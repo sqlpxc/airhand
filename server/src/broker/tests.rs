@@ -221,6 +221,31 @@ async fn start_cfg(cfg: Config) -> (Arc<Broker>, LinkConfig) {
     (broker, cfg)
 }
 
+/// 两个角色同时连接同一个中转，固定端口互不干扰。端口被占用时仍然能登录中转。
+#[tokio::test]
+async fn direct_ports_are_role_specific_and_optional() {
+    use airhand_link::direct::PortMapping;
+    let (_broker, mut cfg) = start().await;
+    let reserve = || std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let (h, c) = (reserve(), reserve());
+    let host_port = h.local_addr().unwrap().port();
+    let controller_port = c.local_addr().unwrap().port();
+    cfg.direct.host = PortMapping::new(host_port, None);
+    cfg.direct.controller = PortMapping::new(controller_port, None);
+    drop((h, c));
+    let (host, _) = register(&cfg, None).await;
+    let controller = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    assert_eq!(host.endpoint.local_addr().unwrap().port(), host_port);
+    assert_eq!(
+        controller.endpoint.local_addr().unwrap().port(),
+        controller_port
+    );
+    let other = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let actual = other.endpoint.local_addr().unwrap().port();
+    assert_ne!(actual, controller_port);
+    assert_ne!(actual, host_port);
+}
+
 #[tokio::test]
 async fn a_signal_version_mismatch_cannot_register() {
     let (server, cert) = test_endpoint();
