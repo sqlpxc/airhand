@@ -162,8 +162,17 @@ export interface AppInfo {
   configPath?: string | null;
 }
 
+/** 只用于出站连接的附加服务器。名字可改，设备和信任记录按地址区分。 */
+export interface Relay {
+  name: string;
+  server: string;
+  fingerprint: string;
+  remembered?: string | null;
+}
+
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
 export interface ServerConfig {
+  relays: Relay[];
   /** 现在用的服务器地址 host:port */
   server: string;
   /** 固定的证书指纹（64 位小写十六进制）；"" = 不固定，第一次连接时记住服务器的证书 */
@@ -299,6 +308,8 @@ export interface ServerSettings {
    * 会话自己重试。返回换好之后的设置
    */
   set(server: string, fingerprint: string): Promise<ServerConfig>;
+  setRelays(relays: Relay[]): Promise<ServerConfig>;
+  open(server: string): SessionLink & { dispose(): void };
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -353,6 +364,7 @@ export interface Updates {
 
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */
 export interface SavedDevice {
+  server: string;
   /** 6 位控制码 */
   code: string;
   /** 用户起的名字，null 表示用对方的设备名 */
@@ -699,6 +711,16 @@ export interface PopoutFrames {
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
+}
+
+/** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
+export type SessionLink = Pick<Backend,
+  "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
+  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+
+export interface SessionTarget {
+  server: string;
+  link: SessionLink;
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */

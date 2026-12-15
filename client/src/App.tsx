@@ -12,7 +12,7 @@ import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { isDesktop, store, useStore } from "./lib/store";
+import { isDesktop, observeServer, store, useStore } from "./lib/store";
 import { watchVisibility } from "./lib/visibility";
 
 markPlatform();
@@ -63,11 +63,16 @@ function Main() {
   useEffect(() => {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
-    void api.appInfo().then((info) => {
-      store.setApp(info);
+    let live = true;
+    void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
+      console.warn("can't load relay servers", e);
+      return undefined;
+    })]).then(([info, cfg]) => {
+      if (!live) return;
+      store.configureServers(info, cfg);
       setLang(info.lang);
     });
-    void api.serverStatus().then(store.setServer);
+    const unServer = observeServer(api);
     // 本机的被控端（桌面版）：主页上的控制码、谁在控制本机，设置里本机的选项
     const unHost = api.host?.onChanged(store.setHost);
     void api.host?.state().then(store.setHost);
@@ -76,8 +81,6 @@ function Main() {
     void api.updates?.status().then(store.setUpdate);
     void loadDevices();
     void supportedDecoders().then(store.setDecoders);
-    const unStatus = api.onServerStatus(store.setServer);
-    const unOnline = api.onHostOnline(store.hostOnline);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {
@@ -118,8 +121,8 @@ function Main() {
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
       unVisibility();
-      unStatus();
-      unOnline();
+      live = false;
+      unServer();
       unLang();
       unHost?.();
       unUpdate?.();

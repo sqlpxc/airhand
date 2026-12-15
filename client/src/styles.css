@@ -491,6 +491,9 @@ html.os-web .title-actions {
   background: var(--hover);
   color: var(--text);
 }
+.relay-name {
+  max-width: min(14vw, 140px);
+}
 .pill-btn.server.connected {
   background: var(--good-soft);
   color: var(--good);

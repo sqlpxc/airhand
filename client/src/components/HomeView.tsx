@@ -146,6 +146,7 @@ function HostAlerts({ host }: { host: HostState }) {
 
 function Codes({ host }: { host: HostState }) {
   const t = useT();
+  const primary = useStore((st) => st.servers.length > 1 ? st.servers[0].server : null);
   const { code, pairing } = host;
   const [copied, setCopied] = useState<"code" | "pairing" | "failed" | null>(null);
   useEffect(() => {
@@ -168,6 +169,7 @@ function Codes({ host }: { host: HostState }) {
       <div className="code-main">
         <div className="code-label">
           <span>{t("host.code")}</span>
+          {primary && <span className="field-hint ellipsis" title={primary}>{primary}</span>}
           <button className="icon-btn" title={t("host.newCode")} aria-label={t("host.newCode")} disabled={!code}
             onClick={() => store.setConfirm({ kind: "newCode" })}><IconRefresh size={16} /></button>
         </div>

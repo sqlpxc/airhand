@@ -78,6 +78,12 @@ const updates: Updates = {
 const serverSettings: ServerSettings = {
   get: () => invoke<ServerConfig>("server_config"),
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
+  setRelays: (relays) => invoke<ServerConfig>("set_relays", { relays }),
+  open: (server) => new ConsoleLink(async () => {
+    const url = new URL(await invoke<string>("console_url"));
+    url.searchParams.set("relay", server);
+    return url.href;
+  }),
 };
 
 /** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */

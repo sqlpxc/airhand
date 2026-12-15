@@ -43,6 +43,8 @@ use tracing::{error, info, warn};
 
 use crate::i18n::Lang;
 
+pub mod relays;
+
 #[cfg(target_os = "linux")]
 pub mod wayland;
 
@@ -345,14 +347,20 @@ pub fn settings() -> &'static Settings {
     &SETTINGS
 }
 
+pub fn configured_server(doc: &DocumentMut) -> &str {
+    doc.get("server")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SERVER)
+}
+
 fn parse(text: &str) -> Result<Settings> {
     let doc: DocumentMut = text.parse()?;
-    let mut s = Settings::default();
-    if let Some(v) = doc.get("server").and_then(|v| v.as_str())
-        && !v.trim().is_empty()
-    {
-        s.server = v.trim().to_string();
-    }
+    let mut s = Settings {
+        server: configured_server(&doc).to_owned(),
+        ..Settings::default()
+    };
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
     }
@@ -541,6 +549,8 @@ fn check_server(s: &str) -> Result<()> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
+    /// 仅用于控制其他设备；切换它们不会重新注册本机。
+    pub relays: Vec<relays::Relay>,
     /// 现在用的地址
     pub server: String,
     /// 固定的证书指纹（64 位小写十六进制），空字符串：没有固定
@@ -561,6 +571,7 @@ pub fn server_config() -> ServerConfig {
         Trust::Pinned(_) => None,
     };
     ServerConfig {
+        relays: relays::current(),
         server: now.server,
         fingerprint: now.fingerprint,
         remembered,
@@ -581,7 +592,21 @@ fn default_fingerprint() -> String {
 /// 换中转服务器的设置（控制台里改的）：先写进配置文件，写进去了再换（写不进去就不换，不然重新启动之后又变回去），
 /// 本进程里的被控端和控制台随之用新的设置重新连接（见 [`watch_link`]）。要写文件：不在主线程、异步任务里调用
 pub fn set_server(c: &ServerChoice) -> Result<()> {
+    if relays::contains(&relays::current(), &c.server) {
+        bail!("duplicate relay server");
+    }
+    let previous = link();
     edit(|doc| {
+        // 旧版设备没有 server 字段。在更换主服务器之前记下原来的归属，不能把凭证带到新服务器。
+        if previous.server != c.server
+            && let Some(devices) = doc.get_mut("device").and_then(Item::as_array_of_tables_mut)
+        {
+            for device in devices.iter_mut() {
+                if !device.contains_key("server") {
+                    device["server"] = toml_edit::value(&previous.server);
+                }
+            }
+        }
         put_server(doc, c);
         Ok(())
     })?;
@@ -988,12 +1013,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
             doc[key] = item.clone();
         }
     }
-    if let Some(item) = old.get("paired").filter(|i| i.is_array_of_tables()) {
-        doc["paired"] = item.clone();
-    }
-    // 设备写在最后，前面有自己的说明
-    if let Some(item) = old.get("device").filter(|i| i.is_array_of_tables()) {
-        doc["device"] = item.clone();
+    for key in ["paired", "relay", "device"] {
+        if let Some(item) = old.get(key).filter(|i| i.is_array_of_tables()) {
+            doc[key] = item.clone();
+        }
     }
     Ok(doc)
 }
@@ -2360,6 +2383,7 @@ mod tests {
 
     fn device(code: &str) -> crate::devices::Device {
         crate::devices::Device {
+            server: String::new(),
             code: code.into(),
             alias: None,
             name: format!("PC-{code}"),
@@ -2691,6 +2715,8 @@ mod tests {
         save_code(Some(code)).unwrap();
         let mut d = device("482913");
         save_devices(&crate::devices::for_file(vec![d.clone()]).unwrap()).unwrap();
+        // 旧版没有写 server 的设备归主服务器，不属于新增的任何服务器。
+        d.server = DEFAULT_SERVER.to_string();
         assert_eq!(crate::devices::load(), vec![d.clone()]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
         // Windows：文件里没有明文的控制码

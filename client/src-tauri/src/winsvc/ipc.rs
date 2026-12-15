@@ -68,6 +68,8 @@ pub struct AgentStatus {
     /// 托盘这边再换（见 [`ToAgent::SetServer`]）
     #[serde(default)]
     pub server: Option<crate::config::ServerChoice>,
+    #[serde(default)]
+    pub relays: Vec<crate::config::relays::Relay>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -147,6 +149,13 @@ pub enum ToAgent {
     SetServer {
         server: String,
         fingerprint: String,
+    },
+    SaveRelays {
+        relays: Vec<crate::config::relays::Relay>,
+    },
+    RememberRelay {
+        server: String,
+        fingerprint: [u8; 32],
     },
 }
 
@@ -265,6 +274,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
     let mut hub_rx = hub.subscribe();
     let mut auto_rx = agent.autostart.subscribe();
     let mut link_rx = crate::config::watch_link();
+    let mut relay_rx = crate::config::relays::watch();
     let mut last: Option<AgentStatus> = None;
     loop {
         let status = AgentStatus {
@@ -273,6 +283,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             server: Some(crate::config::ServerChoice::of(
                 &link_rx.borrow_and_update(),
             )),
+            relays: relay_rx.borrow_and_update().clone(),
         };
         if last.as_ref() != Some(&status) {
             send_line(&mut w, &status).await?;
@@ -282,6 +293,7 @@ async fn serve_tray(pipe: NamedPipeServer, hub: StatusHub, agent: Agent) -> Resu
             r = hub_rx.changed() => r?,
             r = auto_rx.changed() => r?,
             r = link_rx.changed() => r?,
+            r = relay_rx.changed() => r?,
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 match serde_json::from_str::<ToAgent>(&line) {
@@ -407,6 +419,27 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!("can't change the relay server: {e:#}"),
                 Err(e) => warn!("can't change the relay server: {e}"),
+            }
+        }
+        ToAgent::SaveRelays { relays } => {
+            if let Err(e) = tokio::task::spawn_blocking(move || crate::config::relays::save(relays))
+                .await
+                .unwrap_or_else(|e| Err(e.into()))
+            {
+                warn!("can't save controller relays: {e:#}");
+            }
+        }
+        ToAgent::RememberRelay {
+            server,
+            fingerprint,
+        } => {
+            if let Err(e) = tokio::task::spawn_blocking(move || {
+                crate::config::relays::remember(&server, &fingerprint)
+            })
+            .await
+            .unwrap_or_else(|e| Err(e.into()))
+            {
+                warn!("can't save controller relay certificate: {e:#}");
             }
         }
         ToAgent::SetAutostart { on } => {
@@ -651,6 +684,7 @@ async fn talk(
                 if let Some(server) = &st.server {
                     crate::config::apply_server(server);
                 }
+                crate::config::relays::apply(st.relays);
                 hub.send_modify(|s| {
                     s.host = st.host;
                     s.service = Some(ServiceStatus {
@@ -826,6 +860,54 @@ mod tests {
         assert_eq!(current(), changed);
         crate::config::apply_server(&before);
         assert_eq!(next().await.server.as_ref(), Some(&before));
+
+        // 附加服务器只影响控制端，不能改变被控端的注册链接，也不能覆盖已记住的证书。
+        let primary = crate::config::watch_link();
+        let mut relay = crate::config::relays::Relay {
+            server: "secondary.example.org:4433".into(),
+            name: "Secondary".into(),
+            fingerprint: String::new(),
+            remembered: None,
+        };
+        send_line(
+            &mut w,
+            &ToAgent::SaveRelays {
+                relays: vec![relay.clone()],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next().await.relays, vec![relay.clone()]);
+        send_line(
+            &mut w,
+            &ToAgent::RememberRelay {
+                server: relay.server.clone(),
+                fingerprint: [0xcd; 32],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next().await.relays[0].remembered, Some("cd".repeat(32)));
+        relay.name = "Renamed".into();
+        send_line(
+            &mut w,
+            &ToAgent::SaveRelays {
+                relays: vec![relay],
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next().await.relays[0].remembered, Some("cd".repeat(32)));
+        send_line(
+            &mut w,
+            &ToAgent::SaveRelays {
+                relays: first.relays.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(next().await.relays, first.relays);
+        assert!(!primary.has_changed().unwrap());
 
         // 另一个托盘只拿到状态；读取终端的回复只给请求者，不会当作新状态。
         let pipe = open_pipe(&name, false).unwrap();

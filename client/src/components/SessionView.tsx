@@ -308,7 +308,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {live && s.mode === "desktop" && s.hostPlatform === "windows" && (
             <button className="tb-btn icon" title={t("apps.alongside")} aria-label={t("apps.alongside")}
-              onClick={() => void openSession(s.code, s.settings, { mode: "application" })}>
+              onClick={() => void openSession(s.code, s.settings, { mode: "application", server: s.server })}>
               <IconAppWindow size={18} />
             </button>
           )}

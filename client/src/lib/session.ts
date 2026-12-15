@@ -37,6 +37,7 @@ import {
   type RouteStats,
   type SavedDevice,
   type SessionEvent,
+  type SessionTarget,
   type MicState,
   type Platform,
   type PrivacyState,
@@ -133,8 +134,8 @@ const GIVE_UP = new Set<Problem["kind"]>([
 ]);
 /** 与服务器（网页版还有控制端服务）的连接断了：等重新连上再试，不计入重试次数 */
 const NO_SERVER = new Set<Problem["kind"]>(["notConnected", "serverLost", "serverUnreachable", "consoleLost"]);
-/** 只是建议的提示：不盖住别的提示，关掉过就不再提示 */
-type TipKind = "awdl" | "windowsToGo";
+/** 不盖住其他提示，手动关闭后在这个标签里不再弹出。 */
+type TipKind = "awdl" | "windowsToGo" | "audioFailed";
 
 let nextId = 1;
 
@@ -159,6 +160,8 @@ export class RemoteSession implements GamepadTarget {
   private appFirstSeq?: number;
   readonly id = `s${nextId++}`;
   readonly code: string;
+  readonly server: string;
+  private readonly link: SessionTarget["link"];
   /** 画面：包着每一路画面的 canvas（只看一个显示器时只有一个）。键盘焦点、鼠标事件、锁定指针都在它上面 */
   readonly screen: HTMLDivElement;
 
@@ -187,8 +190,8 @@ export class RemoteSession implements GamepadTarget {
   stats = initialStats();
   /** 画面上方的提示（显示时才变成文字，见 messages.ts） */
   notice: SessionNotice | null = null;
-  /** 关掉过的建议（对方 Mac 走 Wi-Fi、对方电脑被标记成 Windows To Go）：这个标签页里不再提示（重连之后对方会再说一遍） */
-  private dismissedTips = new Set<TipKind>();
+  /** 切换前后台或重连时，对方可能会再次上报同一问题。 */
+  private readonly dismissedTips = new Set<TipKind>();
   /** 被控端为什么采集不到声音（英文技术信息）；正常、或者没开声音时为 null */
   audioError: string | null = null;
   settings: QualitySettings;
@@ -354,6 +357,7 @@ export class RemoteSession implements GamepadTarget {
    * 连上之前标签上就显示它的名字
    */
   constructor(
+    target: SessionTarget,
     code: string,
     settings: QualitySettings,
     saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
@@ -361,6 +365,8 @@ export class RemoteSession implements GamepadTarget {
     mode: DesktopMode = "desktop",
     extension?: ExtensionChoice,
   ) {
+    this.server = target.server;
+    this.link = target.link;
     this.initialMode = this.mode = mode;
     if (mode === "extension") {
       if (!extension) throw new Error("missing extension resolution");
@@ -384,7 +390,7 @@ export class RemoteSession implements GamepadTarget {
     const first = this.newCanvas(null);
     this.canvases.push(first);
     this.canvasHome.push(null);
-    this.view = api.view(first, {
+    this.view = this.link.view(first, {
       size: (stream, w, h, firstSeq) => {
         if (this.application && (firstSeq === undefined || firstSeq !== this.appFirstSeq)) return;
         this.frames[stream] = { w, h };
@@ -532,7 +538,7 @@ export class RemoteSession implements GamepadTarget {
     this.sentView = null;
     const clipboard = !this.viewOnly && this.clipboardSync;
     try {
-      info = await api.connect(
+      info = await this.link.connect(
         this.code,
         {
           resume: this.resume,
@@ -624,7 +630,8 @@ export class RemoteSession implements GamepadTarget {
       await this.connect();
     } catch (e) {
       const p = toProblem(e);
-      if (p.kind !== "hostOffline" || this.disposed) throw e;
+      // Ctrl+Shift+T 也能重新打开已释放连接的附加服务器：等服务器连上再试。
+      if (this.disposed || (p.kind !== "hostOffline" && !NO_SERVER.has(p.kind))) throw e;
       this.scheduleRetry(p);
     }
   }
@@ -875,20 +882,12 @@ export class RemoteSession implements GamepadTarget {
         } else if (n.kind === "missingPermissions" && this.hostPlatform === "android") {
           // 对方是手机：缺的是 Airhand 的"远程操作"（无障碍服务），不是 Mac 的系统权限
           this.notice = { kind: "androidNoInput" };
-        } else if (n.kind === "awdl") {
-          // 只是建议：不盖住正在显示的其它提示，关掉过就不再提示；对方插上网线、暂停了 AWDL 时撤下
-          if (!n.active) {
-            if (this.notice?.kind === "awdl") this.notice = null;
-          } else if (!this.notice && !this.dismissedTips.has(n.kind)) {
-            this.notice = n;
-          }
-        } else if (n.kind === "windowsToGo") {
-          // 同上：只是建议（改对方的注册表、重启），不盖住别的提示，关掉过就不再提示
-          if (!this.notice && !this.dismissedTips.has(n.kind)) this.notice = n;
-        } else if (n.kind === "audioFailed") {
-          this.audioError = n.detail;
-          // 声音的问题不盖住正在显示的其它提示（例如缺少权限、Wayland），原因在声音菜单里一直能看到
-          if (!this.notice || this.notice.kind === "audioFailed") this.notice = n;
+        } else if (n.kind === "awdl" && !n.active) {
+          if (this.notice?.kind === "awdl") this.notice = null;
+        } else if (n.kind === "awdl" || n.kind === "windowsToGo" || n.kind === "audioFailed") {
+          // 关闭的是黄条，不是声音菜单里的实时状态。
+          if (n.kind === "audioFailed") this.audioError = n.detail;
+          if ((!this.notice || this.notice.kind === n.kind) && !this.dismissedTips.has(n.kind)) this.notice = n;
         } else {
           this.notice = n;
         }
@@ -924,7 +923,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 对会话的操作（失败了也没关系：会话断了会另外收到 closed） */
   private command(c: Command) {
-    void api.command(c).catch(() => {});
+    void this.link.command(c).catch(() => {});
   }
 
   /** 音画同步当前是否生效（开关打开且正在播放声音） */
@@ -1956,7 +1955,7 @@ export class RemoteSession implements GamepadTarget {
    */
   offerFiles(files: LocalFiles): boolean {
     if (this.viewOnly || this.sid === null || !this.clipboardSync) return false;
-    api.offerFiles(this.sid, files).catch((e) => {
+    this.link.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
       console.warn("can't offer the files", e);
@@ -1973,7 +1972,7 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
     let last = 0;
     try {
-      const saved = await downloadFiles(api, this.sid, offer.clip, offer.items, (done, total) => {
+      const saved = await downloadFiles(this.link, this.sid, offer.clip, offer.items, (done, total) => {
         this.download = { done, total };
         // 进度条不用每一块都刷新
         const now = performance.now();
@@ -2005,7 +2004,8 @@ export class RemoteSession implements GamepadTarget {
       this.emit();
       return;
     }
-    if (this.notice?.kind === "awdl" || this.notice?.kind === "windowsToGo") this.dismissedTips.add(this.notice.kind);
+    const kind = this.notice?.kind;
+    if (kind === "awdl" || kind === "windowsToGo" || kind === "audioFailed") this.dismissedTips.add(kind);
     this.notice = null;
     this.emit();
   }

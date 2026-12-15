@@ -88,6 +88,23 @@ pub struct AppState {
     software_cursor: AtomicBool,
 }
 
+#[cfg(windows)]
+impl AppState {
+    /// 为所有用户安装时，配置文件只能由服务写。不能把未连接误报成保存成功。
+    fn send_to_service(&self, msg: winsvc::ipc::ToAgent) -> Result<(), Problem> {
+        let connected = self.hub.borrow().service.is_some_and(|s| s.connected);
+        match &self.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) if connected => {
+                link.send(msg);
+                Ok(())
+            }
+            _ => Err(Problem::failed(
+                "the Airhand service isn't reachable from this session",
+            )),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Services {
     host: Option<Hosting>,
@@ -809,17 +826,7 @@ async fn devices_save(
     // Windows 安装版：配置文件在安装目录里，由服务里的被控端维护（托盘没有写权限），经命名管道交给它写
     #[cfg(windows)]
     if state.service_mode {
-        let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-        let sv = state.services.lock().unwrap();
-        return match &sv.host {
-            Some(Hosting::Service(link)) if connected => {
-                link.send(winsvc::ipc::ToAgent::SaveDevices { devices: list });
-                Ok(())
-            }
-            _ => Err(Problem::failed(
-                "the Airhand service isn't reachable from this session",
-            )),
-        };
+        return state.send_to_service(winsvc::ipc::ToAgent::SaveDevices { devices: list });
     }
     tauri::async_runtime::spawn_blocking(move || config::save_devices(&list))
         .await
@@ -847,28 +854,18 @@ async fn set_server_config(
 ) -> Result<config::ServerConfig, Problem> {
     let choice = config::ServerChoice::new(&server, &fingerprint)
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    if config::relays::contains(&config::relays::current(), &choice.server) {
+        return Err(Problem::failed("duplicate relay server"));
+    }
     // Windows 安装版：配置文件由服务里的被控端维护（托盘没有写权限），经命名管道交给它写、换服务器。
     // 它换好了在状态里告诉托盘，托盘这边（控制台）再换过去（见 winsvc::ipc 的 AgentStatus::server）
     #[cfg(windows)]
     if state.service_mode {
         let mut links = config::watch_link();
-        {
-            let connected = state.hub.borrow().service.is_some_and(|s| s.connected);
-            let sv = state.services.lock().unwrap();
-            match &sv.host {
-                Some(Hosting::Service(link)) if connected => {
-                    link.send(winsvc::ipc::ToAgent::SetServer {
-                        server: choice.server.clone(),
-                        fingerprint: choice.fingerprint.clone(),
-                    })
-                }
-                _ => {
-                    return Err(Problem::failed(
-                        "the Airhand service isn't reachable from this session",
-                    ));
-                }
-            }
-        }
+        state.send_to_service(winsvc::ipc::ToAgent::SetServer {
+            server: choice.server.clone(),
+            fingerprint: choice.fingerprint.clone(),
+        })?;
         let applied = links.wait_for(|l| config::ServerChoice::of(l) == choice);
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), applied).await,
@@ -884,6 +881,40 @@ async fn set_server_config(
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    server_config().await
+}
+
+/// 只改控制端的附加服务器，不触发主服务器的 watch_link 和被控端重连。
+#[tauri::command]
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn set_relays(
+    state: tauri::State<'_, AppState>,
+    mut relays: Vec<config::relays::Relay>,
+) -> Result<config::ServerConfig, Problem> {
+    config::relays::validate(&mut relays, &config::link().server).map_err(Problem::failed)?;
+    #[cfg(windows)]
+    if state.service_mode {
+        let mut changes = config::relays::watch();
+        state.send_to_service(winsvc::ipc::ToAgent::SaveRelays {
+            relays: relays.clone(),
+        })?;
+        let saved = changes.wait_for(|list| {
+            list.len() == relays.len() && list.iter().zip(&relays).all(|(a, b)| a.same_settings(b))
+        });
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(5), saved).await,
+            Ok(Ok(_))
+        ) {
+            return Err(Problem::failed(
+                "the Airhand service didn't save the relay servers",
+            ));
+        }
+        return server_config().await;
+    }
+    tauri::async_runtime::spawn_blocking(move || config::relays::save(relays))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(Problem::failed)?;
     server_config().await
 }
 
@@ -1223,6 +1254,7 @@ pub fn run() {
             devices_save,
             server_config,
             set_server_config,
+            set_relays,
             update_status,
             update_check,
             update_install,

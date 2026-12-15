@@ -100,7 +100,7 @@
 .compact-presets {
   display: none;
 }
-.compact-presets, .resolution-presets {
+.compact-presets, .resolution-presets, .relay-select {
   width: 100%;
   padding-inline: 10px;
   min-height: 44px;
@@ -110,6 +110,10 @@
   color: var(--text);
   border: 1px solid var(--border-2);
   background: var(--surface);
+}
+.relay-select {
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .choices label { position: relative; flex: 1 1 0; }
 .choices input {

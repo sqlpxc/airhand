@@ -11,6 +11,7 @@ import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
+import { sameDevice } from "../src/lib/devices.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -58,6 +59,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented,
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
+    RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
     store: { get: () => storeState },
     // 手柄：记下交给了哪个会话、震动、要重发
     MAX_PADS: 4,
@@ -91,6 +93,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   vm.runInNewContext(js, sandbox);
   const session = Object.create(sandbox.RemoteSession.prototype);
   Object.assign(session, {
+    link: sandbox.api, server: "a:4433",
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {},
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
@@ -108,13 +111,13 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   });
   session.input.cursor = new LocalCursor(session.screen);
   // 也可以走真正的构造函数和输入队列。
-  const create = (mode: string) => {
+  const create = (mode: string, target = { server: "a:4433", link: sandbox.api }) => {
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
     sandbox.ViewScroll = class { detach() {} };
     sandbox.AudioOutput = class { enable() {} disable() {} };
     sandbox.MicCapture = class {};
     sandbox.api.view = () => session.view;
-    return new sandbox.RemoteSession("123456", {}, { mouse: "game" }, null, mode);
+    return new sandbox.RemoteSession(target, "123456", {}, { mouse: "game" }, null, mode);
   };
   return { session, create, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
@@ -857,12 +860,90 @@ test("后台限速：按当前画质计算整数 kbps，不低于协议下限，
   }
 });
 
-test("控制台最小化时暂停视频，不切换前台会话；恢复到总览时恢复各自画质并要关键帧", () => {
+function storeHarness(api: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  const store = vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
+  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay})", {
+    api, sameDevice,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
   });
+}
+
+test("两个服务器分配相同控制码、sid：切换主页不迁移标签，状态、上线通知、命令和重连按原服务器路由", async () => {
+  const h = sessionHarness();
+  const fakeLink = () => {
+    const sent: any[] = [];
+    const link = {
+      sent, connects: 0, disposed: false,
+      status: (_s: any) => {}, online: (_code: number) => {},
+      serverStatus: async () => ({ state: "connecting" }),
+      onServerStatus(cb: (s: any) => void) { link.status = cb; return () => {}; },
+      onHostOnline(cb: (code: number) => void) { link.online = cb; return () => {}; },
+      view: () => h.session.view,
+      async connect() { link.connects++; return granted; },
+      async command(c: any) { sent.push(c); },
+      dispose() { link.disposed = true; },
+    };
+    return link;
+  };
+  const a = fakeLink(), b = fakeLink();
+  let opens = 0;
+  const { store, observeServer, selectedRelay, visibleRelay } = storeHarness(Object.assign(a, {
+    serverSettings: { open(server: string) { opens++; assert.equal(server, "b:4433"); return b; } },
+  }));
+  observeServer(a);
+  const app = { server: "a:4433" };
+  const cfg = { ...app, fingerprint: "", relays: [{ name: "B", server: "b:4433", fingerprint: "" }] };
+  store.configureServers(app, cfg);
+  assert.equal(opens, 0, "还没选择就不连接");
+  a.status({ state: "connected" });
+  const first = h.create("desktop", selectedRelay(store.get()));
+  await first.start();
+  store.add(first);
+  store.patchDraft({ code: "123456", pairing: "987654" });
+  store.selectServer("b:4433");
+  assert.equal(store.get().draft.pairing, "");
+  assert.equal(store.get().draft.code, "");
+  assert.equal(visibleRelay(store.get()).link, a);
+  b.status({ state: "connected" });
+  const second = h.create("desktop", selectedRelay(store.get()));
+  await second.start();
+  store.add(second);
+  assert.equal(first.sid, second.sid);
+  assert.equal(first.code, second.code);
+  store.selectServer("a:4433");
+  assert.equal(visibleRelay(store.get()).link, b);
+  second.setClipboardSync(false);
+  assert.equal(b.sent.at(-1).cmd, "clipboardSync");
+  assert.equal(a.sent.some((m) => m.cmd === "clipboardSync"), false);
+  b.status({ state: "disconnected", reason: { kind: "serverLost" } });
+  assert.equal(selectedRelay(store.get()).status.state, "connected");
+  assert.equal(visibleRelay(store.get()).problem.kind, "serverLost");
+  first.state = second.state = "waiting";
+  b.online(123456);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([a.connects, b.connects], [1, 2]);
+  second.state = "reconnecting";
+  second.closedReason = { kind: "serverLost" };
+  b.status({ state: "connected" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual([a.connects, b.connects], [1, 3]);
+  store.selectServer("b:4433");
+  assert.equal(opens, 1);
+  store.selectServer("a:4433");
+  assert.equal(b.disposed, false);
+  store.remove(second.id);
+  assert.equal(b.disposed, true);
+  assert.equal(a.disposed, false);
+  assert.equal(a.sent.some((m) => m.cmd === "disconnect"), false);
+  store.remove(first.id);
+  assert.deepEqual(plain(store.get().recent.map((r: any) => r.server)), ["a:4433", "b:4433"]);
+  store.configureServers(app, { ...cfg, relays: [] });
+  assert.equal(store.get().recent.length, 1, "移除服务器后不能把它的最近连接转给主服务器");
+});
+
+test("控制台最小化时暂停视频，不切换前台会话；恢复到总览时恢复各自画质并要关键帧", () => {
+  const { store } = storeHarness();
   const a = sessionHarness(), b = sessionHarness();
   const settings = Object.freeze({ fps: 120, bitrateKbps: 10000, maxShort: 0, adaptive: true, codec: "h265" });
   const background = { ...settings, fps: 5, bitrateKbps: 417 };
@@ -1510,6 +1591,35 @@ test("stale completion cannot finish a newer attempt", () => {
   assert.equal(attempt.attempting, true);
   attempt.finish(current);
   assert.equal(attempt.attempting, false);
+});
+
+test("关闭声音采集失败提示后切回标签不再弹出；声音菜单、其他问题和新会话仍然正常", () => {
+  const h = sessionHarness();
+  const a = h.create("desktop");
+  const b = h.create("desktop");
+  a.sid = 7;
+  b.sid = 8;
+  const failed = (s: typeof a, detail: string) => s.onEvent({ type: "notice", notice: { kind: "audioFailed", detail } });
+  a.setForeground(true);
+  failed(a, "no output");
+  assert.equal(a.notice.kind, "audioFailed");
+  a.dismissNotice();
+  a.setForeground(false);
+  assert.equal(a.audioError, null);
+  b.setForeground(true);
+  failed(b, "no output");
+  assert.equal(b.notice.kind, "audioFailed");
+  b.setForeground(false);
+  a.setForeground(true);
+  failed(a, "no output");
+  assert.equal(a.notice, null);
+  assert.equal(a.audioError, "no output");
+  a.onEvent({ type: "notice", notice: { kind: "captureFailed", detail: "no screen" } });
+  failed(a, "device busy");
+  assert.equal(a.audioError, "device busy");
+  a.onEvent({ type: "notice", notice: { kind: "audioRecovered" } });
+  assert.equal(a.audioError, null);
+  assert.equal(a.notice.kind, "captureFailed");
 });
 
 test("对方 Mac 走 Wi-Fi 的提示：不盖住别的提示，撤下时只撤自己，关掉过就不再提示", () => {

@@ -21,6 +21,7 @@ import {
   useSession,
   useSessionTitle,
   useStore,
+  visibleRelay,
   type Session,
 } from "../lib/store";
 import {
@@ -200,7 +201,8 @@ function SessionTab({
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
+  const multi = useStore((st) => st.servers.length > 1);
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${multi ? ` · ${s.server}` : ""}`;
   const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
@@ -292,19 +294,20 @@ function ControlledIndicator() {
 /** 始终同时显示指示灯和连接状态，点击直达服务器设置。 */
 function ServerIndicator() {
   const t = useT();
-  const status = useStore(serverStatus);
-  const server = useStore((s) => s.server);
-  const app = useStore((s) => s.app);
-  const label = t(`server.${server.state}`);
+  const relay = useStore(visibleRelay);
+  const status = serverStatus(relay);
+  const multi = useStore((s) => s.servers.length > 1);
+  const label = `${t("server.title")} · ${t(`server.${relay.status.state}`)} · ${relay.server}`;
   return (
     <button
-      className={`pill-btn server ${status} ${server.state === "connecting" ? "trying" : ""}`}
-      title={`${t("server.title")} · ${label}${app && server.state === "connected" ? ` · ${app.server}` : ""}`}
-      aria-label={`${t("server.title")} · ${label}`}
+      className={`pill-btn server ${status} ${relay.status.state === "connecting" ? "trying" : ""}`}
+      title={label}
+      aria-label={label}
       onMouseDown={keepFocus}
       onClick={() => store.openSettings("server")}
     >
       <span className="dot" />
+      {multi && <span className="relay-name ellipsis">{relay.name || relay.server}</span>}
       <span className="pill-text">{t(`server.short.${status}`)}</span>
     </button>
   );

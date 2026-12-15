@@ -7,7 +7,7 @@
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type PrivacyChange, type Problem, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -736,15 +736,13 @@ function VirtualDisplayGpuRow({ value }: { value: string }) {
 
 function ServerPage() {
   const t = useT();
-  const status = useStore(serverStatus);
-  const server = useStore((s) => s.server);
-  const problem = useStore((s) => s.serverProblem);
-  const switching = useStore((s) => s.switchingServer);
+  const servers = useStore((s) => s.servers);
+  const selected = useStore((s) => s.selectedServer);
+  const sessions = useStore((s) => s.sessions);
+  const busy = useStore((s) => s.draft.busy || s.savingServers);
   const app = useStore((s) => s.app);
-  const [editing, setEditing] = useState(false);
-  // 刚换了服务器设置、和控制端服务断开的那一下也写"正在连接"
-  const state = switching && server.state === "disconnected" ? "connecting" : server.state;
-  const tone = status === "connected" ? "good" : status === "connecting" ? "warn" : "bad";
+  // null：列表；""：添加；其他：编辑该地址。
+  const [editing, setEditing] = useState<string | null>(null);
   return (
     <>
       <h1 className="page-title">{t("settings.server")}</h1>
@@ -753,59 +751,49 @@ function ServerPage() {
         foot={
           <>
             {t("server.hint")}
-            {api.kind === "web" && <span className="block">{t("server.webHint")}</span>}
+            <span className="block">{t(api.kind === "web" ? "server.webHint" : "server.multiHint")}</span>
           </>
         }
       >
-        <Row
-          title={t(`server.${state}`)}
-          desc={
-            problem && status !== "connected" ? (
-              <>
-                {problemText(problem)}
-                <span className="block">{t(server.state === "connecting" ? "server.retrying" : "server.retryLater")}</span>
-              </>
-            ) : undefined
-          }
-        >
-          <span className={`status-pill ${tone} ${server.state === "connecting" ? "trying" : ""}`}>
-            <span className="dot" />
-            {t(`server.short.${status}`)}
-          </span>
-        </Row>
-        {app &&
-          (editing && api.serverSettings ? (
-            <div className="row stack">
-              <ServerForm
-                onCancel={() => setEditing(false)}
-                onSaved={(cfg, changed) => {
-                  setEditing(false);
-                  if (changed) store.serverSwitched();
-                  store.setApp({ ...app, server: cfg.server, pinned: cfg.fingerprint !== "" });
-                }}
-              />
-            </div>
-          ) : (
-            <Row
-              title={t("server.address")}
-              desc={
-                <>
-                  <span className="mono">{app.server}</span>
-                  {!app.pinned && (
-                    <span className="badge warn" title={t("server.unpinnedHint")}>
-                      {t("server.unpinned")}
-                    </span>
-                  )}
-                </>
-              }
-            >
-              {api.serverSettings && (
-                <button className="ghost-btn small" onClick={() => setEditing(true)}>
-                  {t("server.edit")}
-                </button>
-              )}
+        {app && servers.map((r, index) => {
+          const status = serverStatus(r);
+          const tone = status === "connected" ? "good" : status === "connecting" ? "warn" : "bad";
+          const inUse = sessions.some((s) => s.server === r.server);
+          const pinned = index === 0 ? app.pinned : !!r.fingerprint;
+          return (
+            <Row key={r.server}
+              title={index === 0 && api.serverSettings ? t("server.primary") : r.name || t("server.address")}
+              desc={<>
+                <span className="mono">{r.server}</span>
+                {!pinned && <span className="badge warn" title={t("server.unpinnedHint")}>{t("server.unpinned")}</span>}
+                {r.problem && <span className="block field-error">{problemText(r.problem)} · {t(r.status.state === "connecting" ? "server.retrying" : "server.retryLater")}</span>}
+                {api.serverSettings && inUse && <span className="block">{t("server.inUse")}</span>}
+              </>}>
+              {r.link && <span className={`status-pill ${tone} ${r.status.state === "connecting" ? "trying" : ""}`}>
+                <span className="dot" />{t(`server.short.${status}`)}
+              </span>}
+              {servers.length > 1 && (r.server === selected
+                ? <span className="badge">{t("server.selected")}</span>
+                : <button className="ghost-btn small" disabled={busy || editing !== null}
+                    onClick={() => store.selectServer(r.server)}>{t("server.select")}</button>)}
+              {api.serverSettings && <button className="ghost-btn small" disabled={inUse || busy || editing !== null}
+                onClick={() => setEditing(r.server)}>{t("server.edit")}</button>}
             </Row>
-          ))}
+          );
+        })}
+        {app && api.serverSettings && (editing !== null ? (
+          <div className="row stack">
+            <ServerForm original={editing} onCancel={() => setEditing(null)} onSaved={(cfg, select) => {
+              store.configureServers(app, cfg, select);
+              setEditing(null);
+            }} />
+          </div>
+        ) : (
+          <div className="row">
+            <button className="ghost-btn small" disabled={busy || servers.length > 16}
+              onClick={() => setEditing("")}>{t("server.add")}</button>
+          </div>
+        ))}
       </Group>
       <Group foot={t("route.apply")}>
         <RoutePreference />
@@ -814,42 +802,51 @@ function ServerPage() {
   );
 }
 
-/**
- * 改服务器地址和证书指纹（桌面版）。规则和 Rust 的一样（见 server-config.ts），填得不对时就在输入框下面说明、不让保存。
- * 保存后 Rust 写进 config.toml，本机的被控端和主窗口马上换过去；`changed`：设置变了（和控制端服务的连接会断开一下）
- */
-function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg: ServerConfig, changed: boolean) => void }) {
+/** 主服务器和附加服务器共用校验与证书编辑。打开时重新读取首次信任的指纹。 */
+function ServerForm({ original, onCancel, onSaved }: {
+  original: string; onCancel: () => void; onSaved: (cfg: ServerConfig, select?: string) => void;
+}) {
   const t = useT();
   const settings = api.serverSettings!;
   const [cfg, setCfg] = useState<ServerConfig | null>(null);
+  const [name, setName] = useState("");
+  const [removing, setRemoving] = useState(false);
   const [address, setAddress] = useState("");
   const [fingerprint, setFingerprint] = useState("");
-  const [busy, setBusy] = useState(false);
+  const busy = useStore((s) => s.savingServers);
   const [error, setError] = useState<Problem | null>(null);
   const addressId = useId();
   const fpId = useId();
+  const nameId = useId();
 
   useEffect(() => {
     let live = true;
     settings.get().then(
       (c) => {
         if (!live) return;
+        const existing = c.relays.find((r) => r.server === original);
+        if (original && original !== c.server && !existing) {
+          setError({ kind: "failed", detail: t("server.notFound") });
+          return;
+        }
         setCfg(c);
-        setAddress(c.server);
-        setFingerprint(c.fingerprint);
+        setName(existing?.name ?? "");
+        setAddress(original);
+        setFingerprint(existing?.fingerprint ?? (original === c.server ? c.fingerprint : ""));
       },
       (e) => live && setError(toProblem(e)),
     );
     return () => {
       live = false;
     };
-  }, [settings]);
+  }, [settings, original, t]);
 
   if (!cfg) {
     return error ? (
       <div className="alert bad" role="alert">
         <IconWarn size={16} />
         <span className="alert-text">{problemText(error)}</span>
+        <button type="button" className="ghost-btn small" onClick={onCancel}>{t("confirm.cancel")}</button>
       </div>
     ) : (
       <div className="loading">
@@ -858,52 +855,78 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
     );
   }
 
-  const addressOk = validServer(address);
+  const primary = original === cfg.server;
+  const previous = primary ? { ...cfg, name: "" } : cfg.relays.find((r) => r.server === original);
+  const server = address.trim();
+  const duplicate = [cfg, ...cfg.relays].some((r) => r.server !== original && r.server.toLowerCase() === server.toLowerCase());
+  const addressOk = validServer(address) && !duplicate;
   const fp = normalizeFingerprint(fingerprint);
-  const changed = address.trim() !== cfg.server || fp !== cfg.fingerprint;
-  const isDefault = address.trim() === cfg.defaultServer && fp === cfg.defaultFingerprint;
+  const changed = server !== original || fp !== previous?.fingerprint || name.trim() !== previous?.name;
+  const isDefault = server === cfg.defaultServer && fp === cfg.defaultFingerprint;
   // 没有固定指纹、还是这个服务器时，给看第一次连接时记住的证书（可以和服务器日志对一下，一键固定）
-  const remembered = !fp && address.trim() === cfg.server ? cfg.remembered : null;
+  const remembered = !fp && server === original ? previous?.remembered : null;
   const canSave = addressOk && fp !== null && changed && !busy;
 
-  const save = async () => {
-    if (!canSave || fp === null) return;
-    setBusy(true);
+  const save = async (remove = false) => {
+    if (store.get().savingServers || (!remove && !canSave)) return;
+    store.setSavingServers(true);
     setError(null);
     try {
-      const next = await settings.set(address.trim(), fp);
-      onSaved(next, next.server !== cfg.server || next.fingerprint !== cfg.fingerprint);
+      if (remove) {
+        onSaved(await settings.setRelays(cfg.relays.filter((r) => r.server !== original)));
+      } else if (fp !== null && primary) {
+        onSaved(await settings.set(server, fp));
+      } else if (fp !== null) {
+        const entry: Relay = { server, name: name.trim(), fingerprint: fp };
+        const list = original ? cfg.relays.map((r) => r.server === original ? entry : r) : [...cfg.relays, entry];
+        const select = !original || store.get().selectedServer === original;
+        onSaved(await settings.setRelays(list), select ? server : undefined);
+      }
     } catch (e) {
       setError(toProblem(e));
-      setBusy(false);
+    } finally {
+      store.setSavingServers(false);
     }
   };
 
   return (
     <form
       className="form"
+      method="post"
+      aria-label={t(original ? "server.edit" : "server.add")}
       onSubmit={(e) => {
         e.preventDefault();
-        void save();
+        if (!removing) void save();
       }}
     >
+      <h3 className="row-title">{t(primary ? "server.primary" : original ? "server.editExtra" : "server.add")}</h3>
+      {!primary && <div className="field">
+        <label className="field-label" htmlFor={nameId}>{t("server.name")}</label>
+        <input id={nameId} name="name" className="text-input" value={name} maxLength={60}
+          autoComplete="off" autoFocus disabled={busy} onChange={(e) => setName(e.target.value)} />
+      </div>}
       <div className="field">
         <label className="field-label" htmlFor={addressId}>
           {t("server.address")}
         </label>
         <input
           id={addressId}
+          name="server"
+          required
+          maxLength={512}
+          aria-invalid={!!address.trim() && !addressOk}
+          aria-describedby={address.trim() && !addressOk ? `${addressId}-error` : undefined}
           className={`text-input mono ${address.trim() && !addressOk ? "invalid" : ""}`}
           value={address}
           placeholder={cfg.defaultServer}
           spellCheck={false}
           autoComplete="off"
           autoCapitalize="off"
-          autoFocus
+          autoFocus={primary}
           disabled={busy}
           onChange={(e) => setAddress(e.target.value)}
         />
-        {address.trim() && !addressOk && <div className="field-error">{t("server.invalidAddress")}</div>}
+        {address.trim() && !addressOk && <div id={`${addressId}-error`} className="field-error">{t(duplicate ? "server.duplicate" : "server.invalidAddress")}</div>}
       </div>
 
       <div className="field">
@@ -914,6 +937,9 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
         </label>
         <textarea
           id={fpId}
+          name="fingerprint"
+          aria-invalid={fp === null}
+          aria-describedby={`${fpId}-hint`}
           className={`text-input mono ${fp === null ? "invalid" : ""}`}
           rows={2}
           value={fingerprint}
@@ -925,16 +951,16 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
           onChange={(e) => setFingerprint(e.target.value)}
           // 指纹里没有换行：回车和地址栏一样是保存
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+            if (!removing && e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
               e.preventDefault();
               void save();
             }
           }}
         />
         {fp === null ? (
-          <div className="field-error">{t("server.invalidFingerprint")}</div>
+          <div id={`${fpId}-hint`} className="field-error">{t("server.invalidFingerprint")}</div>
         ) : (
-          <div className="field-hint">{t(fp ? "server.pinnedHint" : "server.unpinnedEditHint")}</div>
+          <div id={`${fpId}-hint`} className="field-hint">{t(fp ? "server.pinnedHint" : "server.unpinnedEditHint")}</div>
         )}
         {remembered && (
           <div className="remembered">
@@ -949,7 +975,8 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
         )}
       </div>
 
-      <div className="field-hint">{t("server.applyHint")}</div>
+      {primary && <div className="field-hint">{t("server.applyHint")}</div>}
+      {removing && <div className="alert warn" role="alert">{t("server.removeHint", { server: original })}</div>}
 
       {error && (
         <div className="alert bad" role="alert">
@@ -959,7 +986,7 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
       )}
 
       <div className="form-actions">
-        {!isDefault && (
+        {primary && !isDefault && (
           <button
             type="button"
             className="text-btn"
@@ -973,14 +1000,17 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
             {t("server.useDefault")}
           </button>
         )}
+        {!primary && original && !removing && <button type="button" className="danger-ghost" disabled={busy}
+          onClick={() => setRemoving(true)}>{t("server.remove")}</button>}
         <span className="spacer" />
-        <button type="button" className="ghost-btn" disabled={busy} onClick={onCancel}>
+        <button type="button" className="ghost-btn" disabled={busy} onClick={() => removing ? setRemoving(false) : onCancel()}>
           {t("confirm.cancel")}
         </button>
-        <button type="submit" className="primary-btn" disabled={!canSave}>
+        {removing ? <button type="button" className="danger-btn" disabled={busy}
+          onClick={() => void save(true)}>{t("server.remove")}</button> : <button type="submit" className="primary-btn" disabled={!canSave}>
           {busy && <span className="spinner tiny" />}
           {t("server.save")}
-        </button>
+        </button>}
       </div>
     </form>
   );
