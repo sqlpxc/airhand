@@ -295,6 +295,17 @@ fn show_console_window(app: &AppHandle) {
         let handle = app.clone();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
+                // 控制台用临时数据目录，WebView 记不住授权。用户在连接里主动打开转发后，
+                // 只对控制台页面免去 WebView 的重复询问，系统的隐私权限仍然生效。
+                .on_permission_request(|view, kind| {
+                    if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                        && console::is_console_page(&view)
+                    {
+                        PermissionResponse::Allow
+                    } else {
+                        PermissionResponse::Default
+                    }
+                })
                 // 把对方的一个显示器放到单独的窗口里（见 popout）
                 .on_new_window(move |url, features| popout::on_new_window(&handle, url, features));
         // WebView2 / WebKitGTK 需要一个数据目录（放在临时目录里，用完删除，见 ephemeral）；
@@ -1266,12 +1277,6 @@ pub fn run() {
             theme: Mutex::new(config::settings().theme),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
             play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
-        })
-        // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
-        // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
-        .on_permission_request(|_, kind| match kind {
-            PermissionKind::Microphone => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
         })
         .invoke_handler(tauri::generate_handler![
             console_url,

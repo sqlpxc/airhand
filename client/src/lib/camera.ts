@@ -1,4 +1,4 @@
-// 只有用户已主动打开转发、对方又正在读摄像头，才打开本机摄像头。浏览器保留自己的权限询问。
+// 只有用户已主动打开转发、对方又正在读摄像头，才打开本机摄像头。网页版由浏览器处理授权。
 // 主线程只移交 VideoFrame；等到 Worker 处理完才取下一帧，既不排队也不读回像素。
 export type CameraError = "unsupported" | "denied" | "noDevice" | "failed";
 

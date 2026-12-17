@@ -37,6 +37,29 @@ const CONSOLE_ORIGINS: [&str; 3] = [
     "tauri://localhost",
 ];
 
+fn dev_origin(app: &AppHandle) -> Option<String> {
+    cfg!(debug_assertions)
+        .then(|| app.config().build.dev_url.as_ref())
+        .flatten()
+        .map(|u| u.origin().ascii_serialization())
+}
+
+fn is_console_origin(origin: &str, dev_origin: Option<&str>) -> bool {
+    CONSOLE_ORIGINS.contains(&origin) || dev_origin == Some(origin)
+}
+
+/// 主窗口如果导航到了其他页面，不能沿用控制台的摄像头和麦克风权限。
+pub fn is_console_page(view: &tauri::Webview) -> bool {
+    view.url()
+        .is_ok_and(|url| is_console_url(&url, dev_origin(view.app_handle()).as_deref()))
+}
+
+fn is_console_url(url: &tauri::Url, dev_origin: Option<&str>) -> bool {
+    // `tauri://localhost` 的 Url::origin() 是不透明的，改用根 URL 比较，保留协议和端口。
+    url.join("/")
+        .is_ok_and(|root| is_console_origin(root.as_str().trim_end_matches('/'), dev_origin))
+}
+
 /// 谁能连上来
 struct Gate {
     /// 地址里的随机令牌
@@ -54,10 +77,7 @@ impl Gate {
             .strip_prefix('/')
             .is_some_and(|t| same(t.as_bytes(), self.token.as_bytes()));
         let origin = req.headers().get(ORIGIN).and_then(|o| o.to_str().ok());
-        token_ok
-            && origin.is_some_and(|o| {
-                CONSOLE_ORIGINS.contains(&o) || self.dev_origin.as_deref() == Some(o)
-            })
+        token_ok && origin.is_some_and(|o| is_console_origin(o, self.dev_origin.as_deref()))
     }
 }
 
@@ -105,10 +125,7 @@ pub async fn listen(app: AppHandle) -> std::io::Result<String> {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect(),
-        dev_origin: cfg!(debug_assertions)
-            .then(|| app.config().build.dev_url.as_ref())
-            .flatten()
-            .map(|u| u.origin().ascii_serialization()),
+        dev_origin: dev_origin(&app),
     });
     let url = format!("ws://{}/{}", listener.local_addr()?, gate.token);
     tauri::async_runtime::spawn(async move {
@@ -411,6 +428,20 @@ mod tests {
         assert!(parse("/token?relay=").is_err());
         assert!(parse("/token?relay=a&relay=b").is_err());
         assert!(parse("/token?server=a").is_err());
+    }
+
+    #[test]
+    fn media_permissions_only_apply_to_console_urls() {
+        let trusted = |url: &str, dev| is_console_url(&tauri::Url::parse(url).unwrap(), dev);
+        for origin in CONSOLE_ORIGINS {
+            assert!(trusted(&format!("{origin}/index.html#session"), None));
+        }
+        assert!(!trusted("about:blank#popout-1", None));
+        assert!(!trusted("https://tauri.localhost.example/", None));
+        assert!(!trusted("http://tauri.localhost:1420/", None));
+        let dev = "http://localhost:1420";
+        assert!(!trusted(dev, None));
+        assert!(trusted(dev, Some(dev)));
     }
 
     /// 只有带着令牌、从控制台页面发来的握手才接受

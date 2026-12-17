@@ -528,7 +528,7 @@ export default {
   "camera.hint": "对方电脑上的程序可以读取摄像头画面。切换连接或断线时关闭。",
   "camera.starting": "正在创建 USB 摄像头…",
   "camera.ready": "请在对方的程序里选择 Airhand Camera。有人读取时才会打开本机摄像头。",
-  "camera.live": "对方正在读取 Airhand Camera。请按提示允许使用本机摄像头。",
+  "camera.live": "对方正在读取 Airhand Camera。如有提示，请允许使用本机摄像头。",
   "camera.screen": "把远程画面输出为本机摄像头",
   "camera.screenHint": "本机的 OBS 等程序可读取远程画面（多屏时为第一路）。切换连接或断线时关闭。",
   "camera.screenReady": "请在本机 OBS 的「视频采集设备」中选择 Airhand Screen。",
