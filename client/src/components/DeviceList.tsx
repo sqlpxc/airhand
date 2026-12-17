@@ -157,6 +157,37 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
       {quality && <span className="ellipsis">· {quality}</span>}
     </span>
   );
+  const summary = (
+    <>
+      <span className="avatar"><Icon size={19} /></span>
+      <span className="device-meta">
+        {editing ? (
+          <input className="device-rename" autoFocus defaultValue={title} maxLength={60} aria-label={t("devices.rename")}
+            autoComplete="off" spellCheck={false} enterKeyHint="done"
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === "Escape") e.currentTarget.value = title;
+              if (e.key === "Escape" || e.key === "Enter") {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={(e) => {
+              if (e.currentTarget.value !== title) renameDevice(device, e.currentTarget.value);
+              setEditing(false);
+            }} />
+        ) : (
+          <>
+            {action && <span className="visually-hidden">{action} </span>}
+            <span className="device-name ellipsis">{title}</span>
+            {device.os && <span className="visually-hidden">{device.os}</span>}
+          </>
+        )}
+        {meta}
+      </span>
+    </>
+  );
   return (
     <li className={`device-item ${session ? "open" : ""}`}
       // 按下时先别让上一行失焦收起：列表会移动，松手时可能点不到原来的按钮。
@@ -174,68 +205,44 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
         }
       }}>
       {editing ? (
-        <div className="device-meta">
-          <input className="device-rename" autoFocus defaultValue={title} maxLength={60} aria-label={t("devices.rename")}
-            onFocus={(e) => e.currentTarget.select()}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-              if (e.key === "Escape") e.currentTarget.value = title;
-              if (e.key === "Escape" || e.key === "Enter") {
-                e.preventDefault();
-                e.currentTarget.blur();
-              }
-            }}
-            onBlur={(e) => {
-              if (e.currentTarget.value !== title) renameDevice(device, e.currentTarget.value);
-              setEditing(false);
-            }} />
-          {meta}
-        </div>
+        <div className="device-main">{summary}</div>
       ) : (
-        <>
-          <button className="device-open" title={action ? `${action} · ${detail}` : detail}
-            disabled={disabled && !session} onClick={(e) => {
-              e.currentTarget.focus({ preventScroll: true });
-              onOpen();
-            }}>
-            <span className="avatar"><Icon size={19} /></span>
-            <span className="device-meta">
-              {action && <span className="visually-hidden">{action} </span>}
-              <span className="device-name ellipsis">{title}</span>
-              {device.os && <span className="visually-hidden">{device.os}</span>}
-              {meta}
-            </span>
-          </button>
-          <button ref={more} className="icon-btn more" aria-label={t("devices.actions", { name: title })}
-            aria-expanded={expanded} onClick={(e) => {
-              e.currentTarget.focus({ preventScroll: true });
-              setExpanded(!expanded);
-            }}><IconMore size={21} /></button>
-          {expanded && (
-            <div className="device-actions" ref={actions} onClick={() => setExpanded(false)}>
-              {canUsePrivacy && (
-                <div className="device-privacy" onClick={(e) => e.stopPropagation()}>
-                  <ToggleRow
-                    title={t("devices.autoPrivacy")}
-                    desc={t("devices.autoPrivacyHint")}
-                    checked={device.autoPrivacy === true}
-                    onChange={(on) => setAutoPrivacy(device, on)}
-                  />
-                </div>
-              )}
-              {mode === "desktop" && platform === "windows" && (
-                <button disabled={disabled} onClick={onApp}><IconAppWindow size={17} />{t("apps.choose")}</button>
-              )}
-              {mode !== "viewOnly" && mode !== "terminal" && (
-                <button disabled={disabled} title={t("devices.terminal")} onClick={() => void openTerminal(device.code)}>
-                  <IconTerminal size={17} />{t("connect.openTerminal")}
-                </button>
-              )}
-              <button onClick={() => setEditing(true)}><IconPencil size={16} />{t("devices.rename")}</button>
-              <button onClick={onForget}><IconTrash size={16} />{t("devices.forget")}</button>
+        <button className="device-main device-open" title={action ? `${action} · ${detail}` : detail}
+          disabled={disabled && !session} onClick={(e) => {
+            e.currentTarget.focus({ preventScroll: true });
+            onOpen();
+          }}>
+          {summary}
+        </button>
+      )}
+      <button ref={more} className="icon-btn more" aria-label={t("devices.actions", { name: title })}
+        aria-expanded={expanded} onClick={(e) => {
+          e.currentTarget.focus({ preventScroll: true });
+          setExpanded(!expanded);
+        }}><IconMore size={21} /></button>
+      {expanded && (
+        <div className="device-actions" ref={actions} onClick={() => setExpanded(false)}>
+          {canUsePrivacy && (
+            <div className="device-privacy" onClick={(e) => e.stopPropagation()}>
+              <ToggleRow
+                title={t("devices.autoPrivacy")}
+                desc={t("devices.autoPrivacyHint")}
+                checked={device.autoPrivacy === true}
+                onChange={(on) => setAutoPrivacy(device, on)}
+              />
             </div>
           )}
-        </>
+          {mode === "desktop" && platform === "windows" && (
+            <button disabled={disabled} onClick={onApp}><IconAppWindow size={17} />{t("apps.choose")}</button>
+          )}
+          {mode !== "viewOnly" && mode !== "terminal" && (
+            <button disabled={disabled} title={t("devices.terminal")} onClick={() => void openTerminal(device.code)}>
+              <IconTerminal size={17} />{t("connect.openTerminal")}
+            </button>
+          )}
+          <button onClick={() => setEditing(true)}><IconPencil size={16} />{t("devices.rename")}</button>
+          <button onClick={onForget}><IconTrash size={16} />{t("devices.forget")}</button>
+        </div>
       )}
     </li>
   );
