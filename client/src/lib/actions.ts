@@ -35,7 +35,7 @@ function targetFor(opts: OpenOptions) {
 
 /**
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
- * 已经有这台电脑的标签：切过去（断开了就重新连接）。
+ * 已经有这台电脑的活动标签：切过去。已断开的标签从主页重新连接时按新会话处理。
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
   const target = targetFor(opts);
@@ -59,18 +59,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const id = { server: target.server, code };
   const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && devices.sameDevice(s, id));
-  if (dup && dup.state === "closed" && extension &&
-      (dup.extension?.width !== extension.width || dup.extension.height !== extension.height || dup.extension.follow !== extension.follow)) {
-    store.remove(dup.id);
-  } else if (dup) {
+  if (dup && dup.state !== "closed") {
     store.setView(dup.id);
-    if (dup.state === "closed") {
-      if (opts.pairing) dup.pairWith(opts.pairing);
-      else dup.reconnect();
-    }
     return;
   }
   if (st.draft.busy) return;
+  // 从主页发起新连接，不沿用旧标签里临时打开的声音或关闭的防窥。标签内重连仍保留本次选择。
+  if (dup) store.remove(dup.id);
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
@@ -198,7 +193,11 @@ function saveDevices() {
     try {
       if (!dirty) return;
       dirty = false;
-      await api.saveDevices(store.get().devices).catch((e) => console.warn("can't save the devices", e));
+      await api.saveDevices(store.get().devices);
+      store.setDevicesSaveFailed(false);
+    } catch (e) {
+      console.warn("can't save the devices", e);
+      store.setDevicesSaveFailed(true);
     } finally {
       unsaved--;
     }
@@ -253,6 +252,8 @@ function rememberInputSettings(s: RemoteSession) {
 
 export const renameDevice = (id: devices.DeviceId, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, id, name));
+export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
+  setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

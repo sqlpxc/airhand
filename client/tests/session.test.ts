@@ -56,7 +56,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false };
+  const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false, playRemoteSound: true };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -84,7 +84,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
       command: async (c: any) => {
         calls.push(
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
-          : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "mic" || c.cmd === "audio" ? [c.cmd, c.sid, c.enabled]
           : c.cmd === "camera" ? [c.cmd, c.sid, c.generation]
           : c.cmd === "annotate" ? [c.cmd, c.sid, c.generation, plain(c.action)]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
@@ -628,6 +628,70 @@ test("选路偏好保存在控制端，未知值回退到自动", () => {
   }
   prefs.set("airhand.route", "invalid");
   assert.equal(load().get().route, "auto");
+});
+
+test("连接时播放远程声音默认开启，桌面配置和浏览器存储互不影响", () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.equal(web.get().playRemoteSound, true);
+  web.setPlayRemoteSound(false);
+  assert.equal(loadStore(prefs).get().playRemoteSound, false);
+  const saved: boolean[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_PLAY_REMOTE_SOUND__: true,
+    api: { async savePlayRemoteSound(on: boolean) { saved.push(on); } },
+  });
+  assert.equal(desktop.get().playRemoteSound, true);
+  desktop.setPlayRemoteSound(false);
+  desktop.setPlayRemoteSound(false);
+  desktop.setPlayRemoteSound(true);
+  assert.deepEqual(saved, [false, true]);
+  assert.equal(loadStore(prefs).get().playRemoteSound, false);
+  web.setPlayRemoteSound(true);
+  assert.equal(loadStore(prefs, { __AIRHAND_PLAY_REMOTE_SOUND__: false }).get().playRemoteSound, false);
+});
+
+test("声音偏好保存失败时提示用户，本次仍能静音，下次保存成功清除提示", async () => {
+  const web = loadStore(new Map(), { localStorage: undefined });
+  await web.setPlayRemoteSound(false);
+  assert.equal(web.get().soundSaveFailed, true);
+  assert.equal(web.get().playRemoteSound, false);
+  const desktop = loadStore(new Map(), {
+    api: { async savePlayRemoteSound(on: boolean) { if (!on) throw new Error("read-only"); } },
+  });
+  await desktop.setPlayRemoteSound(false);
+  assert.equal(desktop.get().soundSaveFailed, true);
+  await desktop.setPlayRemoteSound(true);
+  assert.equal(desktop.get().soundSaveFailed, false);
+});
+
+test("关闭默认播放：握手和切到前台均不订阅，临时打开只在本会话重连时保留", async () => {
+  const audio: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    audio.push(opts.audio);
+    return granted;
+  });
+  assert.equal(h.create("desktop").audioEnabled, true);
+  assert.equal(h.create("application").audioEnabled, false);
+  h.store.playRemoteSound = false;
+  const s = h.create("desktop");
+  assert.equal(s.micEnabled, false);
+  assert.equal(h.create("viewOnly").audioEnabled, false);
+  assert.equal(h.create("extension", undefined, {}, { width: 1280, height: 720 }).audioEnabled, false);
+  const sent = () => h.calls.filter((c) => ["audio", "mic", "hostMute"].includes(c[0]));
+  s.setForeground(true);
+  await s.start();
+  s.setForeground(false);
+  s.setForeground(true);
+  assert.deepEqual(audio, [false]);
+  assert.deepEqual(sent(), []);
+  s.setAudioEnabled(true);
+  assert.deepEqual(sent(), [["audio", 7, true]]);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.deepEqual(audio, [false, true]);
+  assert.equal(h.create("desktop").audioEnabled, false);
+  s.dispose();
 });
 
 test("软件光标默认关闭，浏览器和桌面版分别保存，切换立即刷新所有桌面会话", () => {
@@ -1757,6 +1821,41 @@ test("被控端静音和声音播放独立；只在对方支持时发送，重�
   report(false);
   assert.deepEqual(sent().at(-1), ["hostMute", 7, false]);
   assert.equal(s.audioEnabled, true);
+});
+
+test("只有普通远程桌面在首次握手请求自动防窥，临时关闭后重连不重开", async () => {
+  const privacy: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    privacy.push(opts.privacy);
+    return granted;
+  });
+  const saved = { autoPrivacy: true, os: "Windows 11" };
+  const open = async (mode: string, device = saved) => {
+    const size = mode === "extension" ? { width: 1280, height: 720 } : undefined;
+    const s = h.create(mode, undefined, device, size);
+    await s.start();
+    return s;
+  };
+  for (const mode of ["application", "extension", "viewOnly"]) (await open(mode)).dispose();
+  (await open("desktop", { ...saved, autoPrivacy: false })).dispose();
+  const s = await open("desktop");
+  assert.deepEqual(privacy, [false, false, false, false, true]);
+  assert.equal(s.privacyState, null, "发出请求不等于已经生效");
+  h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(h.calls.some((c) => c[0] === "privacy"), false);
+  s.setPrivacy(false);
+  h.event({ type: "privacy", state: "off", detail: null });
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.equal(privacy.at(-1), false);
+  s.dispose();
+  const next = await open("desktop");
+  assert.equal(privacy.at(-1), true);
+  h.event({ type: "privacy", state: "notAllowed", detail: null });
+  assert.equal(next.privacyWarning, true);
+  assert.equal(next.privacyWanted, false);
+  assert.deepEqual(h.calls.filter((c) => c[0] === "privacy"), [["privacy", 7, false]]);
+  next.dispose();
 });
 
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {

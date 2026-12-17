@@ -18,8 +18,8 @@
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
 // * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
 // * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
-// * 防窥模式（Windows、macOS 被控端）：对方决定是否允许、是否自动开启。开关是被控端整台电脑
-//   共享的状态，断线重连时在连接选项里带上，不当成控制端偏好保存；
+// * 防窥模式（Windows、macOS 被控端）：新建桌面时可按设备请求开启。实际状态由对方整台电脑共享，
+//   断线重连时带上本次的开关，不用它覆盖设备偏好；
 // * 音画同步（可选）：按采集时间把画面推迟到与声音对齐后再解码显示，见 avsync.ts（也在 Worker 里）。
 import {
   api,
@@ -208,7 +208,7 @@ export class RemoteSession implements GamepadTarget {
   /** 双向同步剪贴板文本 */
   clipboardSync = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
-  audioEnabled = true;
+  audioEnabled: boolean;
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
   hostMute: boolean | null = null;
   hostMuteFailed = false;
@@ -399,7 +399,9 @@ export class RemoteSession implements GamepadTarget {
       if (!extension) throw new Error("missing extension resolution");
       this.extension = extension;
     }
-    if (this.application) this.audioEnabled = false;
+    // 只在新建会话时应用默认值。重连时 start() 使用会话内的实际选择。
+    this.audioEnabled = !this.application && store.get().playRemoteSound;
+    this.privacyWanted = mode === "desktop" && saved?.autoPrivacy === true;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
@@ -585,7 +587,7 @@ export class RemoteSession implements GamepadTarget {
           route: store.get().route,
           audio,
           view,
-          privacy: !this.viewOnly && !this.extension && this.privacyWanted,
+          privacy: this.mode === "desktop" && this.privacyWanted,
           ...(this.extension && { extension: { width: this.extension.width, height: this.extension.height } }),
           ...(this.viewOnly && { viewOnly: true }),
           ...(this.application && { application: true }),
@@ -885,15 +887,18 @@ export class RemoteSession implements GamepadTarget {
         else if (ev.state === "ready") this.camera.stop();
         else this.setCameraEnabled(false);
         break;
-      case "privacy":
-        if (this.viewOnly || this.extension) return;
+      case "privacy": {
+        if (this.mode !== "desktop") return;
+        const requested = this.privacyState === null && this.privacyWanted;
         this.privacyState = ev.state;
         this.privacyDetail = ev.detail;
-        this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
+        this.privacyWarning = (requested && !this.privacyWanted) || ev.state === "screenOnly"
+          || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         if (this.privacyWanted) this.setAnnotating(false);
         break;
+      }
       case "virtualDisplay":
         if (this.viewOnly || this.application) return;
         this.syncVirtualDisplay(ev.status);
@@ -1686,7 +1691,7 @@ export class RemoteSession implements GamepadTarget {
    * 还没连上时只记下来，连上时在连接选项里告诉对方
    */
   setPrivacy(on: boolean) {
-    if (this.viewOnly || this.extension) return;
+    if (this.mode !== "desktop") return;
     if (on) this.setAnnotating(false);
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {

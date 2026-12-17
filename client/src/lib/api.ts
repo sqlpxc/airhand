@@ -385,6 +385,8 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
+  autoPrivacy?: boolean;
   /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
   viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
   /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
@@ -773,6 +775,7 @@ export interface Backend {
   setTheme(theme: ThemePref): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
+  savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

@@ -36,6 +36,16 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: saved).doubleTapKeyboard)
     }
 
+    func testAutoPrivacyIsOptInForExistingDevices() throws {
+        let original = SavedDevice(code: "482913", name: "Mac", hostOs: "macOS")
+        let data = try JSONEncoder().encode(original)
+        var device = try JSONDecoder().decode(SavedDevice.self, from: data)
+        XCTAssertNil(device.autoPrivacy)
+        device.autoPrivacy = true
+        let saved = try JSONEncoder().encode(device)
+        XCTAssertEqual(try JSONDecoder().decode(SavedDevice.self, from: saved), device)
+    }
+
     func testMenuIsLocalized() {
         let keys = SessionTab.allCases.map(\.rawValue) + ["menu_open", "menu_swap_edge", "menu_pointer", "menu_audio",
             "tips_menu", "double_tap_keyboard", "double_tap_keyboard_desc", "g_menu_keyboard"]

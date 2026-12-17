@@ -84,17 +84,23 @@ pub struct AppState {
     updater: std::sync::OnceLock<update::Updater>,
     /// 主窗口的外观（见 [`theme`]）
     theme: Mutex<theme::Theme>,
-    /// 控制台关闭再打开时沿用上次的光标设置。
+    /// 控制台关闭再打开时沿用上次的控制端偏好。
     software_cursor: AtomicBool,
+    play_remote_sound: AtomicBool,
 }
 
 #[cfg(windows)]
 impl AppState {
-    /// 为所有用户安装时，配置文件只能由服务写。不能把未连接误报成保存成功。
+    /// 为所有用户安装时，配置文件只能由服务写。只有管道重连时会补发的偏好允许离线排队。
     fn send_to_service(&self, msg: winsvc::ipc::ToAgent) -> Result<(), Problem> {
+        use winsvc::ipc::ToAgent;
         let connected = self.hub.borrow().service.is_some_and(|s| s.connected);
+        let queued = matches!(
+            msg,
+            ToAgent::SetSoftwareCursor { .. } | ToAgent::SetPlayRemoteSound { .. }
+        );
         match &self.services.lock().unwrap().host {
-            Some(Hosting::Service(link)) if connected => {
+            Some(Hosting::Service(link)) if connected || queued => {
                 link.send(msg);
                 Ok(())
             }
@@ -280,6 +286,7 @@ fn show_console_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     let theme = *state.theme.lock().unwrap();
     let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -301,9 +308,11 @@ fn show_console_window(app: &AppHandle) {
         };
         let builder = builder
             .title(console_title())
-            // WebView 数据目录是临时的，建窗时注入当前语言、外观和软件光标偏好。
+            // WebView 数据目录是临时的，建窗时注入当前设置，在第一次连接前就能读到。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
+                 window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -952,15 +961,22 @@ async fn set_software_cursor(state: tauri::State<'_, AppState>, on: bool) -> Res
     state.software_cursor.store(on, Ordering::Relaxed);
     #[cfg(windows)]
     if state.service_mode {
-        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetSoftwareCursor { on });
-            return Ok(());
-        }
-        return Err(Problem::failed(
-            "the Airhand service isn't reachable from this session",
-        ));
+        return state.send_to_service(winsvc::ipc::ToAgent::SetSoftwareCursor { on });
     }
     tauri::async_runtime::spawn_blocking(move || config::save_software_cursor(on))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+#[tauri::command]
+async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
+    state.play_remote_sound.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetPlayRemoteSound { on });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_play_remote_sound(on))
         .await
         .map_err(Problem::failed)?
         .map_err(|e| Problem::failed(format!("{e:#}")))
@@ -1243,6 +1259,7 @@ pub fn run() {
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
             software_cursor: AtomicBool::new(config::settings().software_cursor),
+            play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
         })
         // 控制台的麦克风（把本机的麦克风发给对方，见 client/src/lib/mic.ts）：用户在连接里打开了才会用到，
         // 直接允许，不再弹 WebView 自己的询问（控制台的数据目录是临时的，不然每次打开控制台都要问一遍）
@@ -1255,6 +1272,7 @@ pub fn run() {
             set_language,
             set_theme,
             set_software_cursor,
+            set_play_remote_sound,
             host_state,
             read_terminal,
             virtual_display_gpus,

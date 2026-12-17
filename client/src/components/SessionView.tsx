@@ -1108,6 +1108,7 @@ function privacyHint(s: RemoteSession): string {
     case "failed":
       return t("privacy.failed", { detail: s.privacyDetail ?? "—" });
     default:
+      if (s.privacyWarning) return t("privacy.notStarted");
       return t(mac ? "privacy.offMac" : "privacy.off");
   }
 }

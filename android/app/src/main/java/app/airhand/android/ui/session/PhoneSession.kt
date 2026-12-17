@@ -181,6 +181,7 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val privacyDeclined by session.privacyDeclined.collectAsState()
     val extendedDisplay by session.extensionDisplay.collectAsState()
     val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
@@ -347,8 +348,10 @@ fun PhoneSession(
                 when {
                     privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
                     privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
+                    privacyDeclined && privacy == PrivacyState.NOT_ALLOWED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_allowed)
+                    privacyDeclined && privacy == PrivacyState.OFF -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_started)
                     // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
-                    privacy == PrivacyState.UNAVAILABLE && privacyDetail != null ->
+                    privacy == PrivacyState.UNAVAILABLE && (privacyDeclined || privacyDetail != null) ->
                         PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
                     else -> null
                 },

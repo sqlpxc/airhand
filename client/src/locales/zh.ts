@@ -145,6 +145,9 @@ export default {
   "toolbar.left": "左侧",
   "toolbar.right": "右侧",
   "settings.language": "语言",
+  "settings.playRemoteSound": "连接时播放远程声音",
+  "settings.playRemoteSoundHint": "仅影响新连接。可在工具栏单独开关本次播放，不改变对方的扬声器设置。",
+  "settings.soundSaveFailed": "未能保存声音设置。重新打开控制台后，请在连接前检查此开关。",
   "settings.name": "本机名称",
   "settings.nameHint": "对方电脑上显示的这台设备的名字（计算机名）",
   "settings.nameHintWeb": "对方电脑上显示的控制端名称（AIRHAND_NAME）",
@@ -169,6 +172,7 @@ export default {
   "privacySettings.policyHint": "防窥会隐藏本机桌面，默认停用本机键盘和鼠标。选择“禁止使用”会立即退出防窥。",
   "privacySettings.disabled": "禁止使用",
   "privacySettings.manual": "手动开启",
+  "privacySettings.manualHint": "由控制端决定何时开启。对方也可以在“我的设备”里为本机设置连接时自动开启。",
   "privacySettings.automatic": "远程桌面连接时自动开启",
   "privacySettings.automaticHint": "每次开始远程桌面控制时尝试一次。临时关闭后，断线重连或其他控制端加入不会再次开启。正在使用扩展屏时不会自动开启。",
   "privacySettings.title": "防窥方式",
@@ -354,6 +358,7 @@ export default {
   "devices.recent": "最近连接",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
+  "devices.saveFailed": "未能保存设备或偏好。重新打开控制台后，请检查自动防窥设置。",
   "devices.empty": "连接成功后，设备会自动保存在这里，方便下次连接。",
   "devices.clearSearch": "清除搜索",
   "devices.search": "搜索名称或控制码",
@@ -365,6 +370,8 @@ export default {
   "devices.open": "已打开",
   "devices.known": "{name}",
   "devices.terminal": "打开终端（不传画面）",
+  "devices.autoPrivacy": "连接时自动开启防窥模式",
+  "devices.autoPrivacyHint": "下次远程控制时按对方设置尝试开启。请确认防窥已开启后再操作。",
 
   // 画质预设
   "preset.saver": "省流",
@@ -697,6 +704,7 @@ export default {
   "privacy.failed": "防窥模式未开启，对方的屏幕可能仍然可见（{detail}）",
   "privacy.unavailable": "对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保",
   "privacy.notAllowed": "对方电脑已禁止使用防窥模式",
+  "privacy.notStarted": "防窥模式未开启，对方的屏幕可能仍然可见",
   "privacy.note": "对方电脑前的人可以断开它的网络或者重启它来结束防窥模式",
   // 对方是 Mac：显示器调黑、盖上黑窗口，不换虚拟显示器（见 client/src-tauri/src/host/virtual_display/curtain.rs）
   "privacy.offMac": "打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复",

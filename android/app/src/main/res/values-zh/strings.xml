@@ -76,6 +76,7 @@
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>
+    <string name="device_auto_privacy">连接时自动开启防窥模式</string>
     <string name="copy_code">复制控制码</string>
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
@@ -488,6 +489,7 @@
     <string name="privacy_unavailable">对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保</string>
     <string name="privacy_unavailable_mac">对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand</string>
     <string name="privacy_not_allowed">对方电脑已禁止使用防窥模式</string>
+    <string name="privacy_not_started">防窥模式未开启，对方的屏幕可能仍然可见</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->

@@ -73,6 +73,24 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
 });
 
+test("自动防窥按中转和设备保存，桌面和终端连接不覆盖，移除设备后清除", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  assert.ok(list.every((d) => !d.autoPrivacy));
+  list = patchDevice(list, a, { autoPrivacy: true });
+  list = remember(list, a, 4);
+  list = remember(list, { ...a, quality: null }, 5);
+  assert.deepEqual(list.map((d) => d.autoPrivacy), [true, false, false]);
+  const removed = list[0];
+  list = forgetDevice(list, a);
+  assert.equal(remember(list, a, 6)[0].autoPrivacy, false);
+  list = restoreDevice(list, removed);
+  assert.equal(list[0].autoPrivacy, true);
+  assert.equal(remember(patchDevice(list, a, { autoPrivacy: false }), a, 7)[0].autoPrivacy, false);
+});
+
 test("本地显示方式和虚拟屏分别按服务器与控制码保存，终端连接不覆盖，恢复默认或移除后清空", () => {
   const a = seen("482913");
   const b = { ...a, server: "b:4433" };

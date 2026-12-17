@@ -1,6 +1,6 @@
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、全屏悬浮条位置、语言、本机名称；
+// * 通用：外观、全屏悬浮条位置、连接时播放远程声音、语言、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
@@ -141,7 +141,7 @@ function Row({ title, desc, children, stack }: { title: ReactNode; desc?: ReactN
 /**
  * 一个开关。改了之后先显示新的值，等 Rust 那边改好了（状态跟着变）再以它为准；一直没变（没改成）就过一会儿退回去
  */
-function ToggleRow({
+export function ToggleRow({
   title,
   desc,
   checked,
@@ -228,6 +228,8 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const playRemoteSound = useStore((s) => s.playRemoteSound);
+  const soundSaveFailed = useStore((s) => s.soundSaveFailed);
   const web = api.kind === "web";
   return (
     <>
@@ -240,6 +242,14 @@ function GeneralPage() {
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
+      </Group>
+      <Group title={t("session.sound")}>
+        <ToggleRow
+          title={t("settings.playRemoteSound")}
+          desc={soundSaveFailed ? <span role="alert">{t("settings.soundSaveFailed")}</span> : t("settings.playRemoteSoundHint")}
+          checked={playRemoteSound}
+          onChange={store.setPlayRemoteSound}
+        />
       </Group>
       <Group title={t("settings.language")}>
         <Row title="Language / 语言">
@@ -586,6 +596,7 @@ function PrivacyRows({ value, vdd, usbEnabled }: {
               </label>
             ))}
           </div>
+          {value.policy === "manual" && <div className="row-desc">{t("privacySettings.manualHint")}</div>}
           {value.policy === "automatic" && <div className="row-desc">{t("privacySettings.automaticHint")}</div>}
         </fieldset>
       )}

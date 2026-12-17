@@ -147,6 +147,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[[relay]]` | One entry for each additional relay in the desktop controller (up to 16). Set `server` to `host:port`, with an optional `name` and pinned `fingerprint`. Without a pin, Airhand saves the first certificate fingerprint as `remembered` in this entry |
 | `autostart` | Windows: start with Windows, or when you sign in when installed just for you (also in Settings → This device). macOS: a record of Open at login; System Settings is what counts, so editing only this line has no effect. Without it, Open at login hasn't been turned on by default yet (see above) |
 | `language` | UI language, `"zh"` or `"en"`: written when you pick one in Settings (see [Language](#language)). Without it, the system language. On Windows installed for all users it applies to every account on the computer (the file is shared) |
+| `play_remote_sound` | Controller: play remote sound locally on new connections. Defaults to `true`. Change it in Settings → General |
 | `privacy_mode` | Windows, macOS: allow [privacy mode](#privacy-mode), `true` by default. `false` blocks both manual and automatic activation, overriding `privacy_on_start` |
 | `privacy_on_start` | Windows, macOS: try to enable privacy mode when remote desktop control begins, `false` by default. Set together with `privacy_mode` in Settings → This device → Privacy mode |
 | `privacy_saver` | Windows: `true` for the privacy screen, `false` for physical display isolation. Defaults to the privacy screen on Windows 10 2004 or later and isolation on earlier versions. Saved choices are preserved |
@@ -169,7 +170,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
 | `[controller]` | Maintained by Airhand: the main window's (the controller's) end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize this controller by it; delete it and you'll have to pair again |
-| `[[device]]` | **My devices** on Home: names, quality, view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
+| `[[device]]` | **My devices** on Home: names, quality, automatic privacy mode `auto_privacy` (off by default), view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
 
 - Restart Airhand after editing settings by hand (Quit, then open it again); settings changed in the main window's Settings take effect right away. Airhand keeps your edits and comments when it saves the code or devices
 - **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. If the running app has a copy of the previous configuration, it restores settings including this computer's control code, the server address and fingerprint, autostart (on macOS, the record of Open at login), the UI language, privacy policy and method, end-to-end identities, paired controllers and My devices
@@ -421,6 +422,12 @@ While clipboard sync is on (the clipboard button in the toolbar, on by default),
 
 See [Known limitations](limitations.md) for the details.
 
+### Play remote sound when connecting
+
+To start quietly, turn off **Settings → General → Play remote sound when connecting** (on by default) in the desktop or web console. New connections won't request audio until you turn playback on. The desktop console saves this in `config.toml`, the web console in your browser.
+
+**Sound → Play remote sound** in the toolbar affects only the current session, including reconnects. Remote apps still start with sound off. This setting doesn't change the host's speakers or turn on microphone forwarding.
+
 ### Mute host speakers
 
 Choose **Sound → Mute host speakers** in the controller toolbar, or use the session menu on a phone or TV. Leave **Play remote sound** on to listen on your device only. Turning off playback or switching tabs won’t turn the host’s speakers back on.
@@ -450,9 +457,13 @@ Send this computer's microphone to the remote computer: programs there (meetings
 
 Privacy mode hides the desktop locally and by default blocks the host keyboard and mouse while you keep controlling the computer. Linux and mobile hosts don't offer this switch.
 
+**For a specific computer from this controller**, open **My devices → … → Start privacy mode when connecting** next to a Windows PC or Mac (off by default). On Android tap **⋮**; on iPhone or iPad long-press the device. In the web console, use **Recent connections**. Like the device list, this preference lasts only until you reload the page.
+
+New remote desktop connections will request privacy mode using the host's chosen method. If you turn it off during a session, reconnecting won't request it again, but the next new session will. Turning off this preference doesn't override automatic activation on the host.
+
 On the **Windows or Mac host**, go to **Settings → This device → Privacy mode**:
 
-- **Turn on manually** (default): on the controller, choose the toolbar shield → **Privacy mode**. On a phone, tap the thin line at the edge of the picture and choose **Privacy mode**.
+- **Turn on manually** (default): accepts per-device requests from the controller. You can also use the toolbar shield → **Privacy mode**. On a phone, tap the thin line at the edge of the picture and choose **Privacy mode**.
 - **Turn on when remote desktop starts**: the host tries once when the first remote desktop controller confirms the connection. If you turn it off, joining from another device or reconnecting within the 30-second grace period won't turn it back on. Disconnect all remote desktop sessions normally and the next connection will try again.
 - **Disallow**: turns privacy mode off immediately and prevents controllers from turning it on. Switching between manual and automatic leaves the current state unchanged.
 

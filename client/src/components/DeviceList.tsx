@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice } from "../lib/actions";
+import { forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoPrivacy } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { devicePlatform, deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
@@ -8,10 +8,11 @@ import { sessionStateText } from "../lib/messages";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, selectedRelay, store, useSession, useStore, type Draft } from "../lib/store";
+import { ToggleRow } from "./SettingsView";
 import devicesIllustration from "./devices.svg";
 import {
   IconAndroid, IconApple, IconAppWindow, IconHistory, IconLayers, IconLinux, IconMonitor,
-  IconMore, IconPencil, IconPlus, IconSearch, IconTerminal, IconTrash, IconWindows,
+  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconWindows,
 } from "./Icons";
 
 const DEVICE_ICONS = {
@@ -24,6 +25,7 @@ export function DeviceList() {
   const relay = useStore(selectedRelay);
   const devices = useStore((s) => s.devices).filter((d) => d.server === relay.server);
   const saved = useStore((s) => s.devicesSaved);
+  const saveFailed = useStore((s) => s.devicesSaveFailed);
   const sessions = useStore((s) => s.sessions);
   const busy = useStore((s) => s.draft.busy || s.savingServers);
   const disabled = busy || relay.status.state !== "connected";
@@ -107,6 +109,7 @@ export function DeviceList() {
           </div>
         </div>
       )}
+      {saveFailed && <p className="field-error" role="alert">{t("devices.saveFailed")}</p>}
       {!saved && <p className="card-foot"><IconHistory size={16} />{t("devices.hintWeb")}</p>}
     </section>
   );
@@ -133,6 +136,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   const title = deviceTitle(device);
   const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
   const platform = session?.hostPlatform ?? devicePlatform(device.os);
+  const canUsePrivacy = platform === "windows" || platform === "mac";
   const Icon = DEVICE_ICONS[platform];
   const preset = device.quality && matchPreset(device.quality);
   const status = session
@@ -143,6 +147,11 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   const meta = (
     <span className="device-sub">
       {session && <span className={`dot ${session.state}`} />}
+      {mode === "desktop" && !session && canUsePrivacy && device.autoPrivacy && (
+        <span className="device-auto-privacy" title={t("devices.autoPrivacy")}>
+          <IconShield size={14} /><span className="visually-hidden">{t("devices.autoPrivacy")}</span>
+        </span>
+      )}
       <span>{fmtCode(device.code)}</span>
       {status && <span className="ellipsis">· {status}</span>}
       {quality && <span className="ellipsis">· {quality}</span>}
@@ -150,6 +159,11 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   );
   return (
     <li className={`device-item ${session ? "open" : ""}`}
+      // 按下时先别让上一行失焦收起：列表会移动，松手时可能点不到原来的按钮。
+      // 点击标签时也要等浏览器把焦点交给开关。
+      onMouseDown={(e) => {
+        if (e.target instanceof Element && e.target.closest(".device-open, .more, label")) e.preventDefault();
+      }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false);
       }}
@@ -180,7 +194,10 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
       ) : (
         <>
           <button className="device-open" title={action ? `${action} · ${detail}` : detail}
-            disabled={disabled && !session} onClick={onOpen}>
+            disabled={disabled && !session} onClick={(e) => {
+              e.currentTarget.focus({ preventScroll: true });
+              onOpen();
+            }}>
             <span className="avatar"><Icon size={19} /></span>
             <span className="device-meta">
               {action && <span className="visually-hidden">{action} </span>}
@@ -190,9 +207,22 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
             </span>
           </button>
           <button ref={more} className="icon-btn more" aria-label={t("devices.actions", { name: title })}
-            aria-expanded={expanded} onClick={() => setExpanded(!expanded)}><IconMore size={21} /></button>
+            aria-expanded={expanded} onClick={(e) => {
+              e.currentTarget.focus({ preventScroll: true });
+              setExpanded(!expanded);
+            }}><IconMore size={21} /></button>
           {expanded && (
             <div className="device-actions" ref={actions} onClick={() => setExpanded(false)}>
+              {canUsePrivacy && (
+                <div className="device-privacy" onClick={(e) => e.stopPropagation()}>
+                  <ToggleRow
+                    title={t("devices.autoPrivacy")}
+                    desc={t("devices.autoPrivacyHint")}
+                    checked={device.autoPrivacy === true}
+                    onChange={(on) => setAutoPrivacy(device, on)}
+                  />
+                </div>
+              )}
               {mode === "desktop" && platform === "windows" && (
                 <button disabled={disabled} onClick={onApp}><IconAppWindow size={17} />{t("apps.choose")}</button>
               )}

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -82,6 +83,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -515,6 +518,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     } else go(d.code, mode)
                 },
                 onAction = { confirming = d to it },
+                onAutoPrivacy = { app.devices.setAutoPrivacy(d.code, it) },
                 onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -808,6 +812,7 @@ private fun DeviceRow(
     error: String?,
     onConnect: (Mode?) -> Unit,
     onAction: (DeviceAction) -> Unit,
+    onAutoPrivacy: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -878,6 +883,12 @@ private fun DeviceRow(
                     if (os.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
                     if (os == OsKind.WINDOWS || os == OsKind.MAC) {
                         item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
+                        DropdownMenuItem(
+                            modifier = Modifier.semantics { toggleableState = ToggleableState(d.autoPrivacy) },
+                            text = { Text(stringResource(R.string.device_auto_privacy)) },
+                            leadingIcon = { Checkbox(checked = d.autoPrivacy, onCheckedChange = null) },
+                            onClick = { onAutoPrivacy(!d.autoPrivacy) },
+                        )
                     }
 
                     val actions = DeviceAction.forHost(os)

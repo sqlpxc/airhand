@@ -9,6 +9,7 @@
 //! last_used = 2026-11-08T10:20:30Z
 //! quality = { fps = 30, bitrate_kbps = 4000, max_short = 1080, adaptive = true, codec = "h264" }
 //! mouse = "game"
+//! auto_privacy = true
 //! view_style = { mode = "native", percent = 150 }
 //! virtual_display = { width = 2560, height = 1440, follow = false, scale = 125 }
 //! resume = "q83vEjRWeJCrze8SNFZ4kA=="
@@ -79,6 +80,9 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 新建远程桌面时请求防窥，不保存会话中临时切换的状态。
+    #[serde(default)]
+    pub auto_privacy: bool,
     #[serde(default)]
     pub view_style: Option<ViewStyle>,
     /// 普通桌面的虚拟屏请求。Windows 读回的实际值、扩展屏的握手尺寸都不保存在这里。
@@ -222,6 +226,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
         view_style: t.get("view_style").and_then(view_style_from),
         virtual_display: t.get("virtual_display").and_then(virtual_display_from),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
@@ -350,6 +355,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
     }
+    if d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(true);
+    }
     if let Some(style) = d.view_style.filter(ViewStyle::valid) {
         let mut it = InlineTable::new();
         match style {
@@ -468,6 +476,7 @@ mod tests {
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: true,
             view_style: Some(ViewStyle::Native { percent: 150 }),
             virtual_display: Some(VirtualDisplaySettings {
                 width: 2560,
@@ -520,6 +529,7 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: false,
             view_style: None,
             virtual_display: None,
             last_used: 0,
@@ -528,7 +538,9 @@ mod tests {
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
         assert_eq!(from_table(&bare_table), Some(bare));
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
@@ -591,6 +603,7 @@ code = "123456"
 [[device]]
 code = "654321"
 name = "Mac"
+auto_privacy = "true"
 last_used = 2026-01-02T03:04:05Z
 quality = { fps = 999, bitrate_kbps = 1, max_short = 0, adaptive = true, codec = "H264" }
 view_style = { mode = "native", percent = 125 }
@@ -611,6 +624,7 @@ name = "no code"
         assert_eq!(list.len(), 3);
         assert_eq!(list[0].code, "123456");
         assert_eq!(list[1].name, "Mac");
+        assert!(list.iter().all(|d| !d.auto_privacy));
         assert!(list[1].last_used > 0);
         // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);
