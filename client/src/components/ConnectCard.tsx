@@ -13,8 +13,8 @@ import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
 import { selectedRelay, store, useStore } from "../lib/store";
-import { IconAppWindow, IconArrowRight, IconChevron, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
-import { LiquidChoices } from "./LiquidGlass";
+import { IconAppWindow, IconArrowRight, IconChevron, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconServer, IconTerminal, IconWarn } from "./Icons";
+import { GlassSelect, LiquidChoices } from "./LiquidGlass";
 import crystal from "./crystal.svg";
 
 const MODES = [
@@ -60,36 +60,52 @@ function ResolutionFields() {
         </span>
         <IconChevron size={19} />
       </summary>
-      <LiquidChoices count={2} index={resolution.local ? 0 : 1} disabled={busy} aria-describedby={resolutionError ? "resolution-error" : undefined}>
-        <legend className="visually-hidden">{t("extension.resolution")}</legend>
-        {(["local", "custom"] as const).map((value) => (
-          <label key={value}>
-            <input type="radio" name="resolution" value={value} checked={resolution.local === (value === "local")}
-              onChange={() => change({
-                local: value === "local",
-                ...(value === "custom" && !resolution.width && !resolution.height && custom(size ?? presets[0] ?? screen)),
-              })} />
-            <span>{t(`extension.${value}`)}</span>
-          </label>
-        ))}
-      </LiquidChoices>
-      {!resolution.local && presets.length > 0 && <>
-        <label htmlFor="extension-preset" className="visually-hidden">{t("extension.presets")}</label>
-        <select id="extension-preset" className="resolution-presets" name="extension-preset" disabled={busy}
-          value={presets.findIndex((p) => p.width === size?.width && p.height === size.height)}
-          onChange={(e) => change({ ...custom(presets[Number(e.currentTarget.value)]), followCustom: false })}>
-          <option value={-1} disabled>{t("extension.presets")}</option>
-          {presets.map((p, i) => (
-            <option key={`${p.width}x${p.height}`} value={i}>
-              {p.width} × {p.height}
-              {p.width !== p.height && ` · ${t(p.width > p.height ? "extension.landscape" : "extension.portrait")}`}
-              {Math.max(p.width, p.height) === Math.max(screen.width, screen.height) && ` · ${t("extension.native")}`}
-            </option>
+      <div className="resolution-options">
+        <LiquidChoices count={2} index={resolution.local ? 0 : 1} disabled={busy} aria-describedby={resolutionError ? "resolution-error" : undefined}>
+          <legend className="visually-hidden">{t("extension.resolution")}</legend>
+          {(["local", "custom"] as const).map((value) => (
+            <label key={value}>
+              <input type="radio" name="resolution" value={value} checked={resolution.local === (value === "local")}
+                onChange={() => change({
+                  local: value === "local",
+                  ...(value === "custom" && !resolution.width && !resolution.height && custom(size ?? presets[0] ?? screen)),
+                })} />
+              <span>{t(`extension.${value}`)}</span>
+            </label>
           ))}
-        </select>
-      </>}
+        </LiquidChoices>
+        {size && size.width !== size.height && (
+          <LiquidChoices count={ORIENTATIONS.length} index={ORIENTATIONS.findIndex((o) => o === orientation)} disabled={busy}>
+            <legend className="visually-hidden">{t("extension.orientation")}</legend>
+            {ORIENTATIONS.map((mode) => (
+              <label key={mode}>
+                <input type="radio" name="orientation" value={mode} checked={orientation === mode}
+                  onChange={() => chooseOrientation(mode)} />
+                <span>{t(`extension.${mode}`)}</span>
+              </label>
+            ))}
+          </LiquidChoices>
+        )}
+      </div>
       {!resolution.local && (
         <div className="resolution-size">
+          {presets.length > 0 && (
+            <label htmlFor="extension-preset">
+              {t("extension.presets")}
+              <GlassSelect id="extension-preset" name="extension-preset" disabled={busy}
+                value={presets.findIndex((p) => p.width === size?.width && p.height === size.height)}
+                onChange={(e) => change({ ...custom(presets[Number(e.currentTarget.value)]), followCustom: false })}>
+                <option value={-1} disabled hidden>{t("extension.custom")}</option>
+                {presets.map((p, i) => (
+                  <option key={`${p.width}x${p.height}`} value={i}>
+                    {p.width} × {p.height}
+                    {p.width !== p.height && ` · ${t(p.width > p.height ? "extension.landscape" : "extension.portrait")}`}
+                    {Math.max(p.width, p.height) === Math.max(screen.width, screen.height) && ` · ${t("extension.native")}`}
+                  </option>
+                ))}
+              </GlassSelect>
+            </label>
+          )}
           {(["width", "height"] as const).map((key) => (
             <label key={key} htmlFor={`extension-${key}`}>
               {t(`extension.${key}`)}
@@ -100,18 +116,6 @@ function ResolutionFields() {
             </label>
           ))}
         </div>
-      )}
-      {size && size.width !== size.height && (
-        <LiquidChoices count={ORIENTATIONS.length} index={ORIENTATIONS.findIndex((o) => o === orientation)} disabled={busy}>
-          <legend className="visually-hidden">{t("extension.orientation")}</legend>
-          {ORIENTATIONS.map((mode) => (
-            <label key={mode}>
-              <input type="radio" name="orientation" value={mode} checked={orientation === mode}
-                onChange={() => chooseOrientation(mode)} />
-              <span>{t(`extension.${mode}`)}</span>
-            </label>
-          ))}
-        </LiquidChoices>
       )}
       {resolutionError
         ? <p className="field-error" id="resolution-error" role="alert">{t("extension.invalid")}</p>
@@ -224,7 +228,7 @@ export function ConnectCard() {
               <label htmlFor="connect-relay">{t("server.title")}</label>
               <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("server.manage")}</button>
             </div>
-            <select className="relay-select" id="connect-relay" name="relay" disabled={busy || saving}
+            <GlassSelect icon={IconServer} id="connect-relay" name="relay" disabled={busy || saving}
               value={relay.server} onChange={(e) => {
                 store.selectServer(e.currentTarget.value);
                 setFeedback(null);
@@ -236,7 +240,7 @@ export function ConnectCard() {
                   {[i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
                 </option>
               ))}
-            </select>
+            </GlassSelect>
           </div>
         )}
         <LiquidChoices className="modes" count={MODES.length} index={MODES.findIndex(([id]) => id === mode)} disabled={busy}>
@@ -339,10 +343,10 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large connect-button" aria-busy={busy} disabled={busy || saving || !online}>
+          <button type="submit" className="connect-button" aria-busy={busy} disabled={busy || saving || !online}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
-            {!busy && <IconArrowRight size={25} strokeWidth={2.3} />}
+            {!busy && <IconArrowRight size={20} strokeWidth={2} />}
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}
         </div>

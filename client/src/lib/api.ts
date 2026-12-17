@@ -18,6 +18,7 @@ import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
+import type { Wallpaper } from "./wallpaper";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -785,6 +786,9 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
+  loadWallpaper(): Promise<Wallpaper>;
+  saveWallpaper(value: Wallpaper): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
   savePlayRemoteSound?(on: boolean): Promise<void>;

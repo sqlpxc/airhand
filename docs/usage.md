@@ -8,7 +8,7 @@ Double-click to run (on Windows install it first, see [Windows installation](#wi
 
 On the desktop **Home** page, **This device** shows the details needed to connect to this computer. To connect to another device, see [Controller](#controller).
 
-On desktop and in the web console, **Settings → General → Home wallpaper** lets you pick a preset or a local image (PNG, JPEG or WebP, up to 32 MB). Images stay in the current WebView or browser. Switching back to a preset removes the custom image. This does not change the remote desktop or the host's privacy screen.
+On desktop and in the web console, **Settings → General → Home wallpaper** lets you pick a preset or a local image (PNG, JPEG or WebP, up to 32 MB). The desktop app saves the wallpaper for the signed-in user and restores it when you reopen the window from the tray or restart the app. The web console stores it in the current browser. Switching back to a preset removes the saved copy, not the original image. This does not change the remote desktop or the host's privacy screen.
 
 The pairing code is hidden by default. Click the eye to reveal it for 30 seconds or until the window loses focus. You can also copy it without revealing it. Only share these codes with someone you trust.
 
@@ -154,7 +154,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `usb_keyboard_mouse` | Windows host: `true` by default to prefer USB HID. Set to `false` to skip attaching a virtual keyboard and mouse, including with the privacy screen |
 | `privacy_saver_usb` | Windows privacy screen: only applies when `usb_keyboard_mouse` is on. `true` allows USB HID and local input when ready. Defaults to `false` (block local input). Doesn't affect physical display isolation |
 | `virtual_display_gpu` | Windows: the GPU that renders the [virtual display](#virtual-display), selected in Settings → This device. Omit or leave blank for automatic selection. When editing by hand, put the full DXGI name (case-insensitive) before the first table (such as `[code]`), e.g. `virtual_display_gpu = "NVIDIA GeForce RTX 4080"`. Set it to `"default"` to let the driver choose. If the name doesn't match, Airhand logs a warning and lets the driver choose |
-| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"` (default), written when you switch it in Settings → General. The Home wallpaper is stored separately in the local WebView or browser |
+| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"` (default), written when you switch it in Settings → General. The desktop app stores the Home wallpaper separately as `wallpaper` under `%LOCALAPPDATA%\app.airhand.client\` on Windows or alongside `config.toml` on macOS and Linux. Resetting the wallpaper deletes this file |
 | `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock the screen when remote control ends** in the tray menu or Settings → This device. Without it Airhand doesn't lock the screen (`false`) |
 | `remote_terminal` | Allow the [remote terminal](#remote-terminal): written when you switch **Allow remote terminal** in Settings → This device. Without it, allowed (`true`) |
 | `host_view_only` | Allow viewing only. Defaults to `false`. When on, overrides individual permissions such as `remote_terminal` |

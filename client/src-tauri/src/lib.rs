@@ -9,9 +9,9 @@
 //!   仅为当前用户安装时（见 `winsvc::user`）没有系统服务，和调试构建直接运行时一样，被控端在本进程里运行。
 //!   macOS / Linux 的被控端一直在本进程里运行；
 //! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
-//! * 配置和数据只有一个 `config.toml`（见 [`config`]）：服务器设置、本机的控制码、控制台的"我的设备"
+//! * `config.toml`（见 [`config`]）保存服务器设置、本机的控制码、控制台的"我的设备"
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。其余运行时产生的文件退出时删除（见 [`ephemeral`]）；
+//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主页背景和防窥图片单独存放，临时文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
 //! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
 //! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
@@ -43,6 +43,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+mod wallpaper;
 #[cfg(windows)]
 mod winsvc;
 
@@ -97,7 +98,9 @@ impl AppState {
         let connected = self.hub.borrow().service.is_some_and(|s| s.connected);
         let queued = matches!(
             msg,
-            ToAgent::SetSoftwareCursor { .. } | ToAgent::SetPlayRemoteSound { .. }
+            ToAgent::SetTheme { .. }
+                | ToAgent::SetSoftwareCursor { .. }
+                | ToAgent::SetPlayRemoteSound { .. }
         );
         match &self.services.lock().unwrap().host {
             Some(Hosting::Service(link)) if connected || queued => {
@@ -358,7 +361,7 @@ fn console_title() -> String {
     "Airhand".into()
 }
 
-/// 主窗口里换了外观：窗口本身跟着换（macOS 的标题栏、窗口的底色），记进 config.toml
+/// 主窗口里换了外观：托盘立即记住，窗口本身跟着换（macOS 的标题栏、窗口的底色）。
 fn apply_theme(app: &AppHandle, theme: theme::Theme) {
     let state = app.state::<AppState>();
     *state.theme.lock().unwrap() = theme;
@@ -371,18 +374,6 @@ fn apply_theme(app: &AppHandle, theme: theme::Theme) {
             let _ = w.set_background_color(Some(theme::background(dark)));
         }
     }
-    #[cfg(windows)]
-    if state.service_mode {
-        if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetTheme { theme });
-        }
-        return;
-    }
-    std::thread::spawn(move || {
-        if let Err(e) = config::save_theme(theme) {
-            warn!("can't save the theme: {e:#}");
-        }
-    });
 }
 
 /// 切换界面语言（托盘菜单或控制台），记进配置文件：选过一次之后不再跟随系统语言。
@@ -952,8 +943,18 @@ fn set_language(app: AppHandle, lang: Lang) {
 
 /// 主窗口切换外观（跟随系统 / 浅色 / 深色）
 #[tauri::command]
-fn set_theme(app: AppHandle, theme: theme::Theme) {
+async fn set_theme(app: AppHandle, theme: theme::Theme) -> Result<(), Problem> {
     apply_theme(&app, theme);
+    #[cfg(windows)]
+    if app.state::<AppState>().service_mode {
+        return app
+            .state::<AppState>()
+            .send_to_service(winsvc::ipc::ToAgent::SetTheme { theme });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_theme(theme))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
 #[tauri::command]
@@ -1276,6 +1277,8 @@ pub fn run() {
             console_url,
             set_language,
             set_theme,
+            wallpaper::wallpaper_load,
+            wallpaper::wallpaper_save,
             set_software_cursor,
             set_play_remote_sound,
             host_state,

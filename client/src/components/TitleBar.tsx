@@ -30,7 +30,6 @@ import {
   IconGrid,
   IconPlus,
   IconMonitor,
-  IconScreens,
   IconSettings,
   IconTerminal,
   IconAppWindow,
@@ -42,6 +41,7 @@ import {
   IconWinRestore,
 } from "./Icons";
 import { useGlassNav } from "./LiquidGlass";
+import { Logo } from "./Logo";
 
 export function TitleBar() {
   return (
@@ -66,7 +66,6 @@ function TabStrip() {
   const t = useT();
   const sessions = useStore((s) => s.sessions);
   const view = useStore((s) => s.view);
-  const busy = useStore((s) => s.draft.busy);
   const grid = useStore(showGrid);
   const web = api.kind === "web";
   const newTip = t(web ? "connect.title" : "tabs.newTip");
@@ -145,7 +144,7 @@ function TabStrip() {
   return (
     <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
       <span className="brand" title={web ? `Airhand · ${t("tabs.web")}` : "Airhand"}>
-        {busy ? <span className="spinner" /> : <IconScreens size={28} strokeWidth={1.25} />}
+        <Logo />
       </span>
       <button
         type="button"

@@ -671,7 +671,7 @@ FunctionEnd
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（Tauri 同样只在勾选"删除应用程序数据"时删除；Airhand 不用它们，以防万一）。
+    ; Tauri 的应用数据目录（含当前用户的主页背景；升级时保留）。
     ; 要在上面按 SHCTX 删完之后再切换到当前用户
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"

@@ -1,6 +1,24 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { localImage } from "../src/lib/local-image.ts";
+import { desktopWallpaper, WALLPAPERS, wallpaperBytes } from "../src/lib/wallpaper.ts";
+
+test("重建桌面窗口：预设名、WebP 和不支持 WebP 时的 PNG 都能从保存的字节恢复", async () => {
+  for (const preset of WALLPAPERS) {
+    assert.equal(desktopWallpaper(await wallpaperBytes(preset)), preset);
+  }
+  for (const [path, type] of [
+    ["../src/components/smoke.webp", "image/webp"],
+    ["../src-tauri/icons/32x32.png", "image/png"],
+  ]) {
+    const bytes = readFileSync(new URL(path, import.meta.url));
+    const restored = desktopWallpaper(await wallpaperBytes(new Blob([bytes], { type })));
+    assert.ok(restored instanceof Blob);
+    assert.equal(restored.type, type);
+    assert.deepEqual(Buffer.from(await restored.arrayBuffer()), bytes);
+  }
+});
 
 test("背景和防窥图片：解码前拒绝非位图和超过 32 MB 的文件", async () => {
   let decoded = false;

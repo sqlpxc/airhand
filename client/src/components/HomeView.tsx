@@ -97,10 +97,12 @@ function ThisDevice({ host }: { host: HostState | null }) {
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
-        <h2 id="host-title" className="card-title"><IconMonitor size={26} />{t("host.title")}</h2>
+        <div className="host-identity">
+          <h2 id="host-title" className="card-title"><IconMonitor size={26} />{t("host.title")}</h2>
+          {name && <p className="host-name ellipsis" title={name}>{name}</p>}
+        </div>
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
-      {name && <p className="host-name ellipsis" title={name}>{name}</p>}
       {running && host.controllers.length > 0 && <Controllers host={host} />}
       {running && count > 0 && (
         <>

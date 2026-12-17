@@ -1,27 +1,25 @@
 /* 一套材质贯穿窗口。大面积玻璃只用在导航层；视频、终端和独立显示器不采样壁纸。 */
 :root {
-  --glass-surface: rgb(244 251 255 / .72);
-  --glass-border: rgb(255 255 255 / .88);
-  --tint: rgb(212 234 255 / .36);
-  --well: rgb(245 251 255 / .5);
-  --cap: linear-gradient(145deg, #ffffffc9, #dbf2ff8a 60%, #fcffffa6);
-  --lens: linear-gradient(165deg, #f6ffff, #aadcff);
-  --edge: inset 0 1px 2px #fff, inset 1px 0 3px #ffffffb8, inset 0 -2px 4px #518ac442;
-  --outline: 0 0 0 1px #5687b242;
-  --glow: #81d6ff52;
+  --glass-surface: rgb(246 251 255 / .78);
+  --glass-border: rgb(255 255 255 / .84);
+  --tint: rgb(231 244 255 / .46);
+  --well: rgb(247 251 255 / .52);
+  --cap: linear-gradient(145deg, #ffffffd6, #e2f2ff87 62%, #f4fbffb8);
+  --lens: linear-gradient(160deg, #fff, #e2f3ff);
+  --edge: inset 0 1px 1px #fff, inset 0 -1px 2px #518ac425;
+  --outline: 0 0 0 1px #345c852e;
   --spark: #fff;
   --arc: linear-gradient(138deg, #fff9, #ffffff0d 28%, #96c5ff1f 55%, #defaff66 90%, #fff9);
 }
 :root[data-theme="dark"] {
-  --glass-surface: rgb(14 33 53 / .82);
-  --glass-border: rgb(189 222 255 / .26);
-  --tint: rgb(19 36 53 / .23);
-  --well: rgb(7 20 34 / .4);
-  --cap: linear-gradient(154deg, #c3deff38, #bedaff10 58%, #aff0ff20);
-  --lens: linear-gradient(165deg, #94d4ff7a, #498cce69 56%, #7ed2fb91);
-  --edge: inset 0 1px 1px #ecf7ff47, inset 1px 0 3px #cbe4ff26, inset 0 -2px 5px #b7ddff24;
-  --outline: 0 0 0 1px #badfff38;
-  --glow: #57baff50;
+  --glass-surface: rgb(17 35 55 / .84);
+  --glass-border: rgb(195 223 255 / .21);
+  --tint: rgb(14 30 49 / .56);
+  --well: rgb(8 22 39 / .54);
+  --cap: linear-gradient(150deg, #d7ebff22, #bfdfff0e 62%, #c5e9ff16);
+  --lens: linear-gradient(155deg, #b4deff4f, #88c3ff2e 70%, #9edbff45);
+  --edge: inset 0 1px 1px #ecf7ff2e, inset 0 -1px 2px #b7ddff14;
+  --outline: 0 0 0 1px #badfff30;
   --spark: #e3f5ff;
 }
 .optics { position: absolute; pointer-events: none; }
@@ -49,7 +47,7 @@
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(120deg, #05111b12, #06152426 59%, transparent);
+  background: linear-gradient(120deg, #05111b40, #06152452 59%, #09172940);
 }
 :root[data-theme="light"] .wallpaper::after { background: #deefff59; }
 /* 即使照片为纯白 / 纯黑，也能读出悬浮在照片上的标签。 */
@@ -62,24 +60,19 @@
 /* 内侧的倒角、四角的聚光和一圈有明暗变化的高光分别绘制，避免给文字套滤镜。 */
 .glass-panel {
   position: relative;
-  border-radius: clamp(25px, 3.1vw, 47px);
+  border-radius: clamp(22px, 2.45vw, 36px);
   background:
-    radial-gradient(ellipse 48% 5% at 9% 0%, #d9eaff66, transparent 88%),
-    radial-gradient(ellipse 8% 16% at 0% 3%, #bad7ff5e, transparent 87%),
-    radial-gradient(ellipse 21% 7% at 99% 100%, #d2eaff54, transparent 80%),
-    radial-gradient(ellipse 92% 33% at 0% 0%, #dbeaff30, transparent 72%),
+    radial-gradient(ellipse 92% 36% at 0% 0%, #dbeaff1f, transparent 74%),
     linear-gradient(135deg, #badeff0c, transparent 50%, #a4d9ff0a), var(--tint);
   border: 1px solid var(--glass-border);
-  box-shadow:
-    inset 0 1px 2px #fff6, inset 1px 1px 8px #bad9ff50, inset -1px -2px 5px #cfe6ff38,
-    inset 0 0 22px #84c6ff1c, var(--shadow);
+  box-shadow: var(--edge), inset 0 0 16px #84c6ff12, var(--shadow);
 }
-.glass-panel::before, .choices::before, .choice-lens::before, .connect-button::before {
+.glass-panel::before, .choice-lens::before {
   content: "";
   position: absolute;
   pointer-events: none;
   border-radius: inherit;
-  inset: -1px;
+  inset: 0;
   padding: 1.5px;
   background: var(--arc);
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -87,11 +80,10 @@
   mask-composite: exclude;
 }
 .glass-panel::before {
-  padding: 5px;
+  padding: 2px;
   background:
-    radial-gradient(ellipse 42% 13% at 7% 1%, white 4%, #daebff94 16%, transparent 48%),
-    radial-gradient(ellipse 35% 11% at 95% 98%, var(--spark), #d7e7ff6e 21%, transparent 55%);
-  filter: blur(1.7px);
+    radial-gradient(ellipse 42% 13% at 7% 1%, #fffb, #daebff65 16%, transparent 54%),
+    radial-gradient(ellipse 35% 11% at 95% 98%, var(--spark), #d7e7ff4d 21%, transparent 55%);
 }
 .glass-panel::after, .choices::after, .code-entry::after, .connect-button::after {
   content: "";
@@ -129,14 +121,18 @@
 }
 .tab.active::before, .title-btn.on {
   background: var(--cap), var(--tint);
-  box-shadow: var(--edge), var(--outline), inset 0 -3px 5px #99c6ff42, inset 0 2px 6px #eff6ff36, var(--shadow-sm);
+  box-shadow: var(--edge), var(--outline), var(--shadow-sm);
 }
 .nav-item.active::before, .segmented button.active {
   background: var(--lens);
-  box-shadow: var(--edge), var(--outline), inset 0 -2px 4px #8aceff5c, var(--shadow-sm);
+  box-shadow: var(--edge), var(--outline), var(--shadow-sm);
 }
-.segmented { border-radius: 19px; padding: 4px; }
-.segmented button { height: 30px; border-radius: 15px; }
+.segmented { border-radius: 16px; padding: 4px; background: var(--well); }
+:root[data-theme="light"] :is(.segmented, .choices) { background-color: rgb(137 177 215 / .23); }
+:root[data-theme="light"] :is(.segmented button.active, .choices input:checked + span) { color: var(--primary); }
+.segmented button { height: 30px; border-radius: 12px; }
+.segmented button.active { font-weight: 600; }
+.segmented button:not(.active, :disabled):hover { background: var(--hover); }
 .settings-nav { border-radius: clamp(24px, 2.5vw, 34px); }
 .settings .rows {
   border-color: var(--glass-border);
@@ -198,6 +194,95 @@
 }
 .swatch:focus-visible, .swatch:hover { box-shadow: 0 0 0 3px var(--primary), 0 0 0 6px var(--ring); }
 
+/* 旧 WebView 使用同一个带图标的触发框，列表仍由系统展示。 */
+.glass-select {
+  position: relative;
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  border-radius: var(--r-md);
+  font-size: 14px;
+  color: var(--text-2);
+}
+.glass-select > svg { position: absolute; pointer-events: none; }
+.glass-select > svg:first-child { inset-inline-start: 14px; }
+.glass-select > svg:last-child { inset-inline-end: 12px; }
+.glass-select select {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 40px 8px 14px;
+  border-radius: inherit;
+  border: 1px solid var(--border-2);
+  background: var(--cap), var(--well);
+  box-shadow: var(--edge), var(--shadow-sm);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.4;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: clip;
+  cursor: pointer;
+}
+.glass-select svg + select { padding-inline-start: 40px; }
+.glass-select option, .glass-select optgroup { background: var(--surface); color: var(--text); }
+.glass-select select:enabled:hover { border-color: var(--text-3); }
+.glass-select:has(> select:disabled) { opacity: .6; }
+.glass-select select:disabled { cursor: not-allowed; }
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .glass-select select, .glass-select select::picker(select) { appearance: base-select; }
+  .glass-select select::picker-icon { display: none; }
+  .glass-select select:open { border-color: var(--primary); box-shadow: var(--edge), 0 0 0 3px var(--ring); }
+  .glass-select select:open + svg { transform: rotate(180deg); }
+  .glass-select select::picker(select) {
+    margin-block: 5px;
+    padding: 5px;
+    inline-size: anchor-size(width);
+    max-inline-size: calc(100vw - 24px);
+    max-block-size: min(320px, 50vh - 30px);
+    border: 1px solid var(--glass-border);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--edge), var(--shadow-lg);
+    color: var(--text);
+    scrollbar-width: none;
+    overscroll-behavior: contain;
+  }
+  @supports (backdrop-filter: blur(1px)) {
+    .glass-select select::picker(select) {
+      background: color-mix(in srgb, var(--glass-surface) 55%, var(--surface));
+      backdrop-filter: blur(22px) saturate(130%);
+    }
+  }
+  .glass-select optgroup {
+    margin-top: 4px;
+    padding-block-start: 8px;
+    border-top: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-3);
+  }
+  .glass-select option {
+    gap: 10px;
+    min-block-size: 36px;
+    padding: 8px 12px;
+    border-radius: var(--r);
+    background: transparent;
+    font-weight: 400;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .glass-select option::checkmark { order: 1; margin-inline-start: auto; color: var(--primary); }
+  .glass-select option:checked { background: var(--accent-soft); font-weight: 600; }
+  .glass-select option:enabled:hover { background: var(--press); }
+  .glass-select option:focus-visible { outline-offset: -2px; }
+  .glass-select option:disabled { color: var(--text-3); cursor: not-allowed; }
+}
+
 /* 内容区域保留实色，只有浮动工具、菜单和对话框取样背后的画面。 */
 .toolbar, .popout-bar {
   background: linear-gradient(125deg, var(--surface-2), var(--surface) 54%, var(--chrome));
@@ -233,8 +318,8 @@
     backdrop-filter: blur(22px) saturate(135%);
   }
   .glass-panel {
-    -webkit-backdrop-filter: blur(5px) saturate(125%);
-    backdrop-filter: blur(5px) saturate(125%);
+    -webkit-backdrop-filter: blur(14px) saturate(115%);
+    backdrop-filter: blur(14px) saturate(115%);
   }
   .wallpaper.photo ~ .main .glass-panel {
     -webkit-backdrop-filter: blur(22px) saturate(125%);
@@ -242,7 +327,7 @@
   }
 }
 @supports (backdrop-filter: url("#glass-pane")) {
-  .glass-panel { backdrop-filter: url("#glass-pane") blur(4px) saturate(120%); }
+  .glass-panel { backdrop-filter: url("#glass-pane") blur(12px) saturate(115%); }
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass-panel, .popover, .dialog, .floating-bar { background: var(--surface); }
@@ -254,6 +339,8 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+  .glass-select select { background: var(--surface); }
+  .glass-select select::picker(select) { background: var(--surface); backdrop-filter: none; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -265,6 +352,9 @@
   .title-btn:not(.on):hover svg { transform: rotate(25deg); }
   .nav-item.active::before, .tab.active::before { animation: glide .39s cubic-bezier(.19, 1.08, .28, 1); }
   .segmented button.active { animation: settle .32s var(--spring); }
+  .glass-select select { transition: border-color .18s, box-shadow .18s; }
+  .glass-select > svg:last-child { transition: transform .26s var(--ease); }
+  .glass-select select:open::picker(select) { animation: arrive .14s ease-out; }
   .swatch, .theme-option, .icon-btn, .tb-btn, .dd-item, .tab-add, .settings-back {
     transition: transform .3s var(--spring), background-color .18s, box-shadow .18s;
   }
@@ -318,4 +408,7 @@
   .settings :is(.nav-item, .settings-back, .ghost-btn, .text-btn, .primary-btn, .danger-ghost, .segmented button),
   .titlebar :is(.tab, .title-btn, .pill-btn, .tab-add, .tab-close), .dd-item, .dialog-actions button { min-height: 44px; }
   .titlebar { --titlebar-h: 54px; }
+  .glass-select select { min-height: 48px; font-size: 16px; }
+  .glass-select option, .refresh-gpu { min-height: 44px; }
+  .refresh-gpu { min-width: 44px; }
 }

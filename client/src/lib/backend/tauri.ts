@@ -22,6 +22,7 @@ import type {
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 import type { ThemePref } from "../theme";
+import { desktopWallpaper, wallpaperBytes, type Wallpaper } from "../wallpaper";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -125,23 +126,31 @@ class DesktopConsole extends ConsoleLink implements Backend {
   }
 
   setTheme(theme: ThemePref) {
-    return invoke<void>("set_theme", { theme });
+    return this.savePreference("set_theme", { theme });
+  }
+
+  async loadWallpaper() {
+    return desktopWallpaper(await invoke<ArrayBuffer>("wallpaper_load"));
+  }
+
+  async saveWallpaper(value: Wallpaper) {
+    await invoke<void>("wallpaper_save", await wallpaperBytes(value));
   }
 
   // 快速连续切换时，不能让前一次的异步写入覆盖最后的选择。
   private preferenceSave = Promise.resolve();
-  private saveToggle(command: string, on: boolean) {
-    const save = this.preferenceSave.then(() => invoke<void>(command, { on }));
+  private savePreference(command: string, args: { on: boolean } | { theme: ThemePref }) {
+    const save = this.preferenceSave.then(() => invoke<void>(command, args));
     this.preferenceSave = save.catch(() => {});
     return save;
   }
 
   saveSoftwareCursor(on: boolean) {
-    return this.saveToggle("set_software_cursor", on);
+    return this.savePreference("set_software_cursor", { on });
   }
 
   savePlayRemoteSound(on: boolean) {
-    return this.saveToggle("set_play_remote_sound", on);
+    return this.savePreference("set_play_remote_sound", { on });
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

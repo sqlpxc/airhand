@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, type ComponentProps, type CSSProperties, type PointerEvent } from "react";
+import { createElement, useLayoutEffect, useRef, type ComponentProps, type CSSProperties, type PointerEvent } from "react";
+import { IconChevron } from "./Icons";
 
 /**
  * 只在玻璃边沿折射背景。R/G 是圆角矩形内法线的两个分量，离开倒角后位移归零。
@@ -65,6 +66,27 @@ export function useGlassNav(selected: string) {
   return nav;
 }
 
+const customSelect = typeof CSS !== "undefined" && CSS.supports("(appearance: base-select) and selector(select::picker(select))");
+
+/** 图标只做装饰，打开列表、定位、键盘操作和表单提交都交给原生 select。 */
+export function GlassSelect({ icon: Icon, children, onKeyDown, ...props }: ComponentProps<"select"> & { icon?: typeof IconChevron }) {
+  return (
+    <span className="glass-select">
+      {Icon && <Icon size={18} />}
+      <select {...props} onKeyDown={(event) => {
+        // 第一次 Esc 只收起原生列表，不同时退出设置或关闭工具栏菜单。
+        if (event.key === "Escape" && event.currentTarget.matches(":is(:open)")) event.stopPropagation();
+        onKeyDown?.(event);
+      }}>
+        {/* 只截短收起时的长地址或设备名，展开仍可读到完整文字。 */}
+        {customSelect && <button type="button">{createElement("selectedcontent", { className: "ellipsis" })}</button>}
+        {children}
+      </select>
+      <IconChevron size={18} />
+    </span>
+  );
+}
+
 /** 保留原生 radio 的焦点、表单与方向键行为。拖动只移动透镜，松手时才提交选择。 */
 export function LiquidChoices({ index, count, children, className = "", ...props }:
   ComponentProps<"fieldset"> & { index: number; count: number }) {
@@ -86,7 +108,9 @@ export function LiquidChoices({ index, count, children, className = "", ...props
   const start = (e: PointerEvent<HTMLFieldSetElement>) => {
     if (props.disabled || e.button !== 0 || !e.isPrimary || index < 0) return;
     const input = (e.target as Element).closest("label")?.querySelector("input");
-    if (input?.checked) drag.current = { id: e.pointerId, start: e.clientX, width: lens.current!.offsetWidth, offset: 0 };
+    if (input?.checked && input.getAttribute("aria-disabled") !== "true") {
+      drag.current = { id: e.pointerId, start: e.clientX, width: lens.current!.offsetWidth, offset: 0 };
+    }
   };
   const move = (e: PointerEvent<HTMLFieldSetElement>) => {
     const d = drag.current;

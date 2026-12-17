@@ -62,7 +62,6 @@
   --backdrop: rgb(24 24 27 / 0.32);
   --toast-bg: #18181b;
   --toast-fg: #fafafa;
-  --logo-fg: var(--bg);
   /* 远程画面四周（两套外观都是深色） */
   --stage: #060b13;
 
@@ -195,20 +194,52 @@ p {
   flex: 1;
 }
 
-/* 滚动条：细、跟着外观 */
-:root {
-  scrollbar-color: var(--border-2) transparent;
+/* 窗口控件保留滚轮、触控和键盘滚动，不挤占玻璃边缘。原始大小远程画面另有可选的滚动条模式。 */
+:is(.tabstrip, .home, .home-inner, .connect-scroll, .device-scroll, .settings-nav, .text-input,
+    .popover, .qp-body, .tb-right, .annotation-tools, .stage-overlay, .app-picker, .app-list,
+    .grid, .dialog, .term-choices, .local-term-output) {
+  scrollbar-width: none;
+}
+.xterm .xterm-scrollable-element > .scrollbar { display: none; }
+.settings-body {
+  --scroll-thumb: color-mix(in srgb, var(--text-2) 62%, transparent);
+  --scroll-track: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+  scrollbar-gutter: stable;
+}
+.canvas-host.native { scrollbar-color: var(--border-2) transparent; }
+@supports not (scrollbar-width: none) {
+  :is(.app, .popout) :not(.settings-body, .canvas-host)::-webkit-scrollbar { display: none; }
 }
 @supports not (scrollbar-color: auto) {
-  ::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
-  }
-  ::-webkit-scrollbar-thumb {
-    background: var(--border-2);
-    border-radius: 10px;
-    border: 3px solid transparent;
+  .settings-body { scrollbar-width: auto; }
+  .settings-body::-webkit-scrollbar { width: 8px; }
+  .settings-body::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    border-radius: 8px;
+    border: 2px solid transparent;
     background-clip: content-box;
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .settings-body { --scroll-thumb: var(--text); --scroll-track: var(--surface); scrollbar-width: auto; }
+}
+
+/* 长列表只在还有内容时淡出边缘；旧版 WebView 的渐隐留在上下内边距内。 */
+@property --fade-top { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --fade-bottom { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@keyframes fade-top { to { --fade-top: 18px; } }
+@keyframes fade-bottom { from { --fade-bottom: 18px; } }
+@media (forced-colors: none) {
+  .device-scroll, .app-list {
+    mask-image: linear-gradient(transparent, black var(--fade-top), black calc(100% - var(--fade-bottom)), transparent);
+    animation: fade-top linear both, fade-bottom linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0 18px, calc(100% - 18px) 100%;
+  }
+  @supports not (animation-timeline: scroll(self)) {
+    .device-scroll, .app-list { animation: none; --fade-top: 8px; --fade-bottom: 8px; }
   }
 }
 
@@ -270,10 +301,6 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   padding: 0 6px;
   overflow-x: auto;
   overflow-y: hidden;
-  scrollbar-width: none;
-}
-.tabstrip::-webkit-scrollbar {
-  display: none;
 }
 
 .tab {
@@ -366,14 +393,12 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   font-weight: 600;
 }
 .home-tab .tab-title { -webkit-mask-image: none; mask-image: none; }
-.about-head .logo { color: var(--primary); }
+.logo { flex: none; display: block; pointer-events: none; }
 .brand {
   flex: none;
   display: grid;
   place-items: center;
   margin-right: .8em;
-  width: 2em;
-  color: var(--text);
 }
 .tab.pinned {
   flex: none;
@@ -716,7 +741,7 @@ html.os-web .title-actions {
   background: var(--primary);
   box-shadow: var(--shadow-sm);
 }
-.primary-btn:not(.connect-button):hover:not(:disabled) {
+.primary-btn:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 .primary-btn:disabled {
@@ -1200,9 +1225,7 @@ kbd {
 .shortcut-modes legend {
   padding: 6px 10px 4px;
 }
-.shortcut-modes input {
-  cursor: pointer;
-}
+.shortcut-modes label { position: relative; }
 .dd-sep {
   height: 1px;
   margin: 4px 6px;
@@ -1222,6 +1245,8 @@ kbd {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
+.virtual-size > div { display: grid; gap: 6px; }
+.virtual-panel > button { justify-self: end; }
 .virtual-panel .text-input {
   width: 100%;
   min-width: 0;
@@ -1649,33 +1674,8 @@ label.row-title {
   max-width: 100%;
   flex-wrap: wrap;
 }
-.privacy-options {
-  margin: 0;
-  border: 0;
-  padding: 0;
-  min-inline-size: 0;
-}
-.privacy-options legend {
-  padding: 0;
-}
-.privacy-options .privacy-choices {
-  margin-block-start: 8px;
-}
-.privacy-choices {
-  flex-wrap: wrap;
-  column-gap: 14px;
-}
-.privacy-choices label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  font-size: 13px;
-  cursor: pointer;
-}
-.privacy-choices input[type="radio"] {
-  margin: 0;
-}
+.privacy-options .row-desc { margin: 0; }
+.refresh-gpu { width: 38px; height: 38px; border-radius: 50%; }
 .route-options {
   margin: 0;
   padding: 0 7px 7px;
@@ -1693,51 +1693,25 @@ label.row-title {
   position: relative;
   display: flex;
   gap: 11px;
-  align-items: start;
+  align-items: center;
+  justify-content: space-between;
   min-height: 48px;
   padding: 11px 10px;
   border-radius: var(--r);
   cursor: pointer;
 }
 .route-option:hover { background: var(--hover); }
-.route-option:has(:checked) { background: var(--accent-soft); }
 .route-option .row-desc { display: block; }
-.route-option input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-  overflow: hidden;
+.choice-check { flex: none; color: var(--primary); visibility: hidden; }
+input:checked ~ .choice-check { visibility: visible; }
+:is(.route-option, .shortcut-modes label):has(:checked) { background: var(--accent-soft); }
+:is(.route-option, .shortcut-modes label):has(:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
-.route-mark {
-  flex: none;
-  margin-block-start: 2px;
-  width: 16px;
-  height: 16px;
-  border: 1.5px solid var(--text-3);
-  border-radius: 50%;
-}
-.route-option input:checked + .route-mark { border: 5px solid var(--primary); }
-.route-option input:focus-visible + .route-mark,
 .route-button:focus-visible, .route-settings:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
-}
-@media (forced-colors: active) {
-  .route-option input:checked + .route-mark { border-color: Highlight; }
-}
-.display-gpu {
-  flex: 1;
-  min-width: 0;
-  min-height: 34px;
-  padding-inline: 9px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border-2);
-  border-radius: var(--r);
-  text-overflow: ellipsis;
 }
 .row-value {
   min-width: 0;
@@ -2703,7 +2677,6 @@ label.row-title {
   justify-content: center;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .side-bar .tb-btn.icon {
   width: 40px;
@@ -2803,6 +2776,7 @@ label.row-title {
   list-style: none;
   max-height: min(44vh, 420px);
   overflow: auto;
+  scroll-padding-block: 18px;
   overscroll-behavior: contain;
 }
 .app-list button {
@@ -3079,16 +3053,6 @@ label.row-title {
   align-items: center;
   gap: 12px;
 }
-.local-terminals select {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: 6px;
-}
 .local-term-output {
   flex: 1;
   overflow: auto;
@@ -3185,24 +3149,29 @@ label.row-title {
     width: 100%;
     flex-direction: row;
     align-items: center;
-    gap: 6px;
+    gap: 3px;
     padding: 6px;
     overflow-x: auto;
   }
-  .settings-nav-title {
+  .settings-nav-title, .settings-back span {
     display: none;
   }
   .settings-back {
     flex: none;
-    margin: 0 4px 0 0;
+    margin: 0;
+    width: 38px;
+    justify-content: center;
+    padding: 0;
   }
   .nav-item {
-    flex: none;
-    gap: 7px;
-    padding: 0 10px;
+    flex: 1 0 auto;
+    gap: 6px;
+    padding: 0 6px;
+    justify-content: center;
     min-height: 40px;
-    font-size: 14px;
+    font-size: 13px;
   }
+  .nav-item svg { display: none; }
   .settings-body {
     padding: 12px 3px 36px;
   }

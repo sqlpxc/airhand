@@ -28,10 +28,6 @@ export const IconImage = (p: P) => base(p, <>
   <rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8" cy="9" r="1.5" />
   <path d="m4 17 5-4 2.5 2 4.5-5 5 5" />
 </>);
-export const IconScreens = (p: P) => base(p, <>
-  <path d="M16.5 11V5.5a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2V13a2 2 0 0 0 2 2H12M6 18.5h.2" />
-  <path d="M8 12V11a2 2 0 0 1 2-2h10.5a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V15" />
-</>);
 export const IconLayers = (p: P) => base(p, <path d="m2 7 10-5 10 5-10 5L2 7Zm0 5 10 5 10-5M2 17l10 5 10-5" />);
 export const IconLock = (p: P) => base(p, <>
   <rect x="4" y="10" width="16" height="12" rx="2.5" /><path d="M7 10V7a5 5 0 1 1 10 0v3" />
