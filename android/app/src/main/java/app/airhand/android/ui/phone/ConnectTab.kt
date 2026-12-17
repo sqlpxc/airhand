@@ -8,18 +8,25 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -69,13 +76,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -128,6 +136,7 @@ private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsK
  * "终端"（连接方式、设备的“更多”菜单）：不传画面，只在对方电脑上开一个终端（[TerminalActivity]），
  * 连接的过程和远程画面一样留在这一页。每台电脑的终端互不影响。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: () -> Unit) {
     val app = AirhandApp.instance
@@ -291,16 +300,21 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Row(
+            FlowRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Logo(32.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                ServerPill(server) { serverDetails = true }
+                Row(Modifier.padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Logo(32.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
+                }
+                Box(Modifier.align(Alignment.CenterVertically)) {
+                    ServerPill(server) { serverDetails = true }
+                }
             }
         }
 
@@ -349,27 +363,15 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    val modes = listOf(Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only,
-                        Mode.EXTENSION to R.string.extension_mode, null to R.string.terminal)
-                    for (row in modes.chunked(if (LocalConfiguration.current.screenWidthDp < 480) 2 else 4)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for ((mode, label) in row) {
-                                val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
-                                ModeButton(
-                                    primary = selected == mode,
-                                    enabled = busyCode == null && termBusyCode == null,
-                                    onClick = { choose(mode) },
-                                    modifier = Modifier.weight(1f),
-                                ) {
-                                    if (busy != null && busy == Code.parse(code)) {
-                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                                    } else {
-                                        Text(stringResource(label))
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    ConnectionModes(
+                        selected = selected,
+                        enabled = busyCode == null && termBusyCode == null,
+                        connecting = { mode ->
+                            val busy = if (mode == null) termBusyCode else busyCode?.takeIf { session?.mode == mode }
+                            busy != null && busy == Code.parse(code)
+                        },
+                        onSelect = ::choose,
+                    )
                     Text(
                         stringResource(when (selected) {
                             Mode.VIEW_ONLY -> R.string.view_only_hint
@@ -379,7 +381,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                         }),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
+                        modifier = Modifier.padding(vertical = 10.dp),
                     )
                     if (selected == Mode.EXTENSION) {
                         val enabled = busyCode == null && termBusyCode == null
@@ -668,6 +670,38 @@ private fun ResolutionPresets(
                     },
                     onClick = { open = false; onSelect(size) },
                 )
+            }
+        }
+    }
+}
+
+/** 按卡片内可用宽度排成一行或两行。显式留出行距，大字体下不依赖按钮的默认触控留白。 */
+@Composable
+private fun ConnectionModes(selected: Mode?, enabled: Boolean, connecting: (Mode?) -> Boolean, onSelect: (Mode?) -> Unit) {
+    val modes = listOf(
+        Mode.CONTROL to R.string.control, Mode.VIEW_ONLY to R.string.view_only,
+        Mode.EXTENSION to R.string.extension_mode, null to R.string.terminal,
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 440.dp * LocalDensity.current.fontScale) 4 else 2
+        Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in modes.chunked(columns)) {
+                Row(Modifier.heightIn(min = 48.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((mode, label) in row) {
+                        ModeButton(
+                            primary = selected == mode,
+                            enabled = enabled,
+                            onClick = { onSelect(mode) },
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                        ) {
+                            if (connecting(mode)) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
+                            } else {
+                                Text(stringResource(label), textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

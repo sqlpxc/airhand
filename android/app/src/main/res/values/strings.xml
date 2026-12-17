@@ -31,7 +31,7 @@
     <string name="view_only_locked">Host allows viewing only</string>
     <string name="share_view_only">Allow viewing only</string>
     <string name="share_view_only_hint">Others can watch and listen, but can’t control this phone or sync the clipboard. Applies to current and future connections.</string>
-    <string name="view_only_hint">Watch and listen without controlling the remote device or syncing the clipboard.</string>
+    <string name="view_only_hint">Watch and listen without remote control or clipboard sync.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>
@@ -94,8 +94,9 @@
 
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
-    <string name="share_intro_title">Let someone help you remotely</string>
-    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in Airhand (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
+    <string name="share_intro_title">Get remote help</string>
+    <string name="share_intro_body">Others enter your control code in Airhand to see your screen. They also need a pairing code the first time. Only share these codes with people you trust.</string>
+    <string name="share_control_active">Remote control is on. Others can operate this phone.</string>
     <string name="share_start">Start sharing screen</string>
     <string name="share_cancelled">Cancelled, sharing didn\'t start</string>
     <string name="share_your_code">Your control code</string>
