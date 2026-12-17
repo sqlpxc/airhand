@@ -114,9 +114,11 @@ struct SettingsView: View {
                         Text(L.t("mode_touch")).tag("touch")
                     }
                     if UIDevice.current.userInterfaceIdiom == .phone {
-                        Picker(L.t("session_orientation"), selection: $app.settings.followPhoneOrientation) {
-                            Text(L.t("orientation_remote")).tag(false)
-                            Text(L.t("orientation_phone")).tag(true)
+                        Picker(L.t("session_orientation"), selection: $app.settings.sessionOrientation) {
+                            Text(L.t("orientation_landscape")).tag("landscape")
+                            Text(L.t("orientation_portrait")).tag("portrait")
+                            Text(L.t("orientation_remote")).tag("remote")
+                            Text(L.t("orientation_phone")).tag("phone")
                         }
                     }
                     Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc") }

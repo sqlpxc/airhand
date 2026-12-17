@@ -36,10 +36,12 @@ final class SessionTests: XCTestCase {
 
     func testPhoneOrientationPreference() throws {
         var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
-        XCTAssertFalse(settings.followPhoneOrientation)
-        settings.followPhoneOrientation = true
+        XCTAssertEqual(settings.sessionOrientation, "landscape")
+        settings.sessionOrientation = "portrait"
         let saved = try JSONEncoder().encode(settings)
-        XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: saved).followPhoneOrientation)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: saved).sessionOrientation, "portrait")
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data("{\"followPhoneOrientation\":true}".utf8)).sessionOrientation, "phone")
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data("{\"followPhoneOrientation\":false}".utf8)).sessionOrientation, "remote")
     }
 
     /// 回到首页只撤下显示层；再打开同一会话时，新画面也要能撤掉等待遮罩。

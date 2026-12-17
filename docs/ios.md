@@ -25,7 +25,7 @@ The UI follows the system language (Chinese / English), dark theme.
 - Tap **×** at the top right to close just the menu, even in landscape. **Home** keeps the session connected; tap its card to return. **Disconnect** ends the remote desktop session without another prompt.
 - Tap **Safety code** for an illustrated guide. This is not a password. Compare all six digits with the other device in person or by phone. Disconnect immediately if they differ.
 - The menu shows the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors), privacy mode (when the remote is Windows or a Mac) and game controls
-- In a regular session, iPhone follows the remote screen by default. Choose **Settings → Remote control → Screen orientation → Follow iPhone** to use the phone's orientation and system rotation lock instead. **Rotate** in the menu overrides this temporarily. Disconnecting or going home releases the session's orientation lock. iPad still rotates freely.
+- In a regular session, iPhone uses **Settings → Remote control → Screen orientation**: Landscape (the default), Portrait, Follow remote screen, or Follow iPhone. **Rotate** in the menu overrides this for the current session. Disconnecting or going home releases the session's orientation lock. iPad rotates freely.
 
 ### Gestures
 

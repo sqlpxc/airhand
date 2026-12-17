@@ -608,7 +608,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.orientExtension(wide)
     }
 
-    /// 普通会话跟着对方画面走。扩展屏反过来，由本机决定方向。
+    /// 普通会话按手机设置的方向显示；扩展屏沿用自身的方向设置。
     private func updateOrientation() {
         guard !isBeingDismissed, UIDevice.current.userInterfaceIdiom == .phone else { return }
         let follow = session.virtualDisplay.flatMap { $0.size.follow && $0.state != "shared" ? $0.size : nil }
@@ -623,13 +623,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             return
         }
         guard !manualOrientation else { return }
-        if app.settings.followPhoneOrientation {
-            apply(nil)
-        } else if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
-            // 对方转了屏（手机），这边也跟着转
-            apply(vs.height > vs.width)
-        } else if orientationPortrait == nil, session.os.isPhone {
+        switch app.settings.sessionOrientation {
+        case "portrait":
             apply(true)
+        case "landscape":
+            apply(false)
+        case "phone":
+            apply(nil)
+        default:
+            if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
+                // 对方转了屏（手机），这边也跟着转
+                apply(vs.height > vs.width)
+            } else if orientationPortrait == nil, session.os.isPhone {
+                apply(true)
+            }
         }
     }
 

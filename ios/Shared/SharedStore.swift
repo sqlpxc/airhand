@@ -72,7 +72,8 @@ struct AppSettings: Codable, Equatable {
     var codec: String = ""
     /// auto / trackpad / touch
     var touchMode: String = "auto"
-    var followPhoneOrientation: Bool = false
+    /// landscape / portrait / remote / phone：iPhone 进入远控会话时的方向
+    var sessionOrientation: String = "landscape"
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -89,6 +90,8 @@ struct AppSettings: Codable, Equatable {
     var preferViewOnly: Bool = false
     var preferExtension: Bool = false
 
+    private enum LegacyOrientationKey: String, CodingKey { case followPhoneOrientation }
+
     init() {}
 
     init(from decoder: Decoder) throws {
@@ -104,7 +107,11 @@ struct AppSettings: Codable, Equatable {
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
-        followPhoneOrientation = (try? c.decode(Bool.self, forKey: .followPhoneOrientation)) ?? d.followPhoneOrientation
+        let legacyOrientation = try? decoder.container(keyedBy: LegacyOrientationKey.self)
+            .decode(Bool.self, forKey: .followPhoneOrientation)
+        sessionOrientation = (try? c.decode(String.self, forKey: .sessionOrientation))
+            .flatMap { ["portrait", "landscape", "remote", "phone"].contains($0) ? $0 : nil }
+            ?? (legacyOrientation.map { $0 ? "phone" : "remote" } ?? d.sessionOrientation)
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys
