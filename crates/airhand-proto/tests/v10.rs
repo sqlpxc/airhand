@@ -234,6 +234,40 @@ fn virtual_display_is_independent_of_stream_settings() {
 }
 
 #[test]
+fn screen_annotations() {
+    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    let annotate = |action| ControllerMsg::Annotate {
+        generation: 7,
+        action,
+    };
+    golden(annotate(Annotation::Undo), "82168207820180");
+    golden(annotate(Annotation::Clear), "82168207820280");
+    golden(
+        annotate(Annotation::Stroke {
+            display: 1,
+            color: 0xff3040,
+            width: 4,
+            points: vec![(0, 0), (65535, 32768)],
+        }),
+        "82168207820084011a00ff304004828200008219ffff198000",
+    );
+    let stroke = |width, n| Annotation::Stroke {
+        display: 0,
+        color: 0xffffff,
+        width,
+        points: vec![(65535, 65535); n],
+    };
+    assert!(!stroke(0, 2).valid());
+    assert!(!stroke(33, 2).valid());
+    assert!(!stroke(1, 1).valid());
+    assert!(!stroke(1, 2049).valid());
+    assert!(stroke(32, 2048).valid());
+    assert!(
+        framing::to_vec(&annotate(stroke(32, 2048))).len() < airhand_proto::MAX_CONTROL_MSG - 128
+    );
+}
+
+#[test]
 fn session_messages_layout() {
     golden(HostDatagram::Pong { t: 99 }, "8200811863");
     golden(HostDatagram::Probe { t: 7 }, "82018107");

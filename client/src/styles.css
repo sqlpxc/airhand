@@ -2378,6 +2378,73 @@ label.row-title {
   position: absolute;
   image-rendering: auto;
 }
+.annotation-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  cursor: crosshair;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.annotation-surface svg {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+}
+.annotation-tools {
+  position: absolute;
+  z-index: 3;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-2);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+.annotation-tools.top {
+  top: 16px;
+  bottom: auto;
+}
+.popout:not(.immersive) .annotation-tools.top {
+  top: calc(var(--popout-bar-h) + 16px);
+}
+.annotation-tools [role="group"] {
+  display: flex;
+  gap: 3px;
+}
+.annotation-tools .tb-sep {
+  flex: none;
+  border-inline-start: 1px solid var(--border-2);
+}
+.annotation-tools .tb-btn {
+  min-width: 32px;
+  min-height: 32px;
+}
+.annotation-tools [aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1.5px currentColor;
+}
+.ink-color {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1px solid rgb(0 0 0 / 0.18);
+  forced-color-adjust: none;
+}
+@media (pointer: coarse) {
+  .annotation-tools .tb-btn { min-width: 44px; min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .annotation-tools [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
+}
 /* 与 clientX/Y 一样相对当前窗口；不随 1:1 画面滚动，不撑开滚动区，不挡住点击。 */
 .software-cursor {
   position: fixed;

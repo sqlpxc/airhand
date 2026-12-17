@@ -57,6 +57,7 @@ import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
+import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 
 /** 把会话的 canvas 挂到当前位置（同一时刻只会挂在一个地方） */
 export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: boolean }) {
@@ -75,7 +76,7 @@ export function CanvasHost({ s, interactive }: { s: RemoteSession; interactive: 
   }, [s, interactive]);
   const native = interactive && s.scaleMode === "native";
   // 自动滚动、边缘滚动时不显示滚动条（见 scroll-style.ts）
-  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
+  return <div ref={ref} className={`canvas-host ${native ? "native" : ""} ${native && !s.annotating && s.zoom === 1 && scrollStyle !== "bar" ? "auto-scroll" : ""}`} />;
 }
 
 type Combo = { label: MsgKey; keys: string[] };
@@ -160,6 +161,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
     }
   }, [s.viewOnly]);
   const [toast, setToast] = useState<string | null>(null);
+  const wasAnnotating = useRef(false);
+  useEffect(() => {
+    // 被控端锁屏或无法显示标注：提示接下来的点击会恢复为操作。
+    if (wasAnnotating.current && !s.annotationGeneration && s.state === "live" && !s.viewOnly && !s.privacyWanted) {
+      setToast(t("annotation.unavailable"));
+    }
+    wasAnnotating.current = s.annotating;
+  }, [s, s.annotating, s.annotationGeneration]);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
   const pads = gamepads.pads;
@@ -465,6 +474,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
+          <AnnotationToggle s={s} screen={s.screen} />
 
           {s.mode === "desktop" && <div className="menu-anchor">
             <button className="tb-btn icon" aria-expanded={menu === "keys"} title={t("session.shortcuts")}
@@ -837,6 +847,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </>
           )
         )}
+        {live && s.annotating && <AnnotationPanel s={s} screen={s.screen} />}
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}

@@ -129,6 +129,8 @@ export class RemoteInput {
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
   private buttons = 0;
+  /** 暂停输入前后不能用仍按着的 buttons 补出点击（例如正在画箭头时被控端撤回标注）。 */
+  private waitForPress = false;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -189,6 +191,7 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.waitForPress = true;
       this.cursor.leave();
       this.cancelEscHold();
       this.unlock();
@@ -429,6 +432,8 @@ export class RemoteInput {
 
   private onLockChange() {
     this.lockPending = false;
+    // 请求发出后才进入标注或仅观看，迟到的锁定也要放开。
+    if (!this._interactive && this.locked) this.unlock();
     this.frac = { x: 0, y: 0 };
     if (!this.locked) {
       // 用户按了 Esc（或者浏览器收回了锁定）：自动锁定到下一次点击之前不再来；游戏模式等用户点画面
@@ -500,6 +505,10 @@ export class RemoteInput {
   private pointer(e: PointerEvent, urgent: boolean, move = false, edge?: "down" | "up") {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
+    if (this.waitForPress) {
+      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      this.waitForPress = false;
+    }
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
@@ -577,7 +586,7 @@ export class RemoteInput {
     });
     on("pointercancel", e => {
       if (e.pointerType === "mouse") this.cursor.leave();
-      this.releaseAll();
+      if (this._interactive) this.releaseAll();
     });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
@@ -595,13 +604,18 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      // 本地按下的键可能在恢复控制后才松开（例如 Esc 结束标注）。
+      if (!this._interactive) {
+        this.swallowed.add(physicalCode(e));
+        return;
+      }
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      if (!e.repeat) this.swallowed.delete(code);
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
@@ -624,7 +638,10 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive) {
+        this.swallowed.delete(physicalCode(e));
+        return;
+      }
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
@@ -643,7 +660,7 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => this.releaseAll());
+    on("blur", () => { if (this._interactive) this.releaseAll(); });
   }
 
   private tapCaps() {

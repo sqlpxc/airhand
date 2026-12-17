@@ -11,8 +11,8 @@
 use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
-    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings, StreamView,
-    SystemAction, TouchPhase,
+    Annotation, Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, QualitySettings,
+    StreamView, SystemAction, TouchPhase,
 };
 use airhand_proto::terminal::TermSize;
 use serde_json::{Value, json};
@@ -141,6 +141,21 @@ fn commands() -> Vec<(Value, Command)> {
         (
             json!({ "cmd": "hostMute", "sid": 3, "on": true }),
             Command::HostMute { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "annotate", "sid": 3, "generation": 7, "action": {
+                "type": "stroke", "display": 1, "color": 16711680, "width": 4, "points": [[0, 0], [65535, 32768]]
+            }}),
+            Command::Annotate {
+                sid: 3,
+                generation: 7,
+                action: Annotation::Stroke {
+                    display: 1,
+                    color: 0xff0000,
+                    width: 4,
+                    points: vec![(0, 0), (65535, 32768)],
+                },
+            },
         ),
         (
             json!({ "cmd": "viewOnly", "sid": 3, "on": true }),

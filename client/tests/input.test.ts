@@ -128,6 +128,31 @@ test("Mac 控制端按本地 Command 清理漏报的 keyup，不跟随远端映�
 const LOCK_SHORTCUT = { code: "KeyM", ctrlKey: true, altKey: true, shiftKey: true, metaKey: false, repeat: false };
 const ESC = { code: "Escape", repeat: false };
 
+test("拖动标注时恢复控制：松开画笔和本地 Esc 不会被当作远端输入", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 20, clientY: 30, button: 0 };
+  input.interactive = false;
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("keydown", ESC);
+  input.interactive = true;
+  fire("keyup", ESC);
+  fire("pointermove", { ...at, button: -1, buttons: 1 });
+  fire("pointerup", { ...at, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("keydown", ESC);
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "mouseMove", x: 0.2, y: 0.3 },
+    { type: "mouseButton", button: "left", down: true },
+    { type: "key", code: "Escape", down: true },
+  ]);
+  input.dispose();
+});
+
 test("pending input cannot leak into a replacement session", async () => {
   const batches: unknown[] = [];
   const input = new RemoteInput({ addEventListener() {} } as any, () => true, events => batches.push(events));

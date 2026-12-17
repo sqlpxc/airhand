@@ -35,6 +35,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
+use super::annotation::Annotations;
 use super::audio::{self, AudioSubscription};
 use super::camera;
 use super::capture;
@@ -326,6 +327,7 @@ struct Desktop {
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
     injector: Option<InjectorThread>,
+    annotations: Annotations,
     /// Wayland：握手确认之后才向本机用户请求授权，等待时照常处理 Ping 和断开。
     #[cfg(target_os = "linux")]
     sharing: Option<wayland::Sharing>,
@@ -466,6 +468,7 @@ impl Desktop {
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
             injector: None,
+            annotations: Annotations::default(),
             #[cfg(target_os = "linux")]
             sharing: None,
             sound: None,
@@ -583,7 +586,8 @@ impl Desktop {
         }
         let switching = extension.is_some() != self.extended_view.before.is_some()
             || extension.is_some_and(|i| i != self.current());
-        if now != self.displays || switching {
+        let changed = now != self.displays || switching;
+        if changed {
             let next = self.extended_view.select(
                 &self.displays,
                 &self.view,
@@ -596,6 +600,7 @@ impl Desktop {
             self.apply_view(next).await;
             self.out.send(&self.displays_msg())?;
         }
+        self.sync_annotations(changed)?;
         self.send_display_status(state)
     }
 
@@ -823,6 +828,32 @@ impl Desktop {
         Ok(())
     }
 
+    /// 只有普通桌面允许标注。锁屏、防窥和仅观看期间不能把笔迹盖到本机屏幕上。
+    fn sync_annotations(&mut self, reset: bool) -> Result<()> {
+        let allowed = self.identity.is_none()
+            && !self.view_only
+            && self.injector.is_some()
+            && self.extension.is_none()
+            && self.extended_view.before.is_none()
+            && !self.view.is_empty()
+            && !self.screens.privacy().is_some_and(|p| {
+                matches!(
+                    p.state,
+                    PrivacyState::Starting | PrivacyState::On | PrivacyState::ScreenOnly
+                )
+            });
+        #[cfg(windows)]
+        let allowed = allowed && super::desktop::user_desktop();
+        #[cfg(target_os = "macos")]
+        let allowed = allowed && !self.missing.0 && super::macos::screen_locked() != Some(true);
+        #[cfg(target_os = "linux")]
+        let allowed = allowed && self.sharing.is_none();
+        if let Some(msg) = self.annotations.update(allowed, reset) {
+            self.out.send(&msg)?;
+        }
+        Ok(())
+    }
+
     async fn offer_control(&mut self) -> Result<()> {
         self.offer_host_mute()?;
         self.offer_camera()?;
@@ -853,6 +884,7 @@ impl Desktop {
         if on {
             // 丢掉注入线程会取消未执行的操作，松开已按下的键。
             self.injector = None;
+            self.sync_annotations(false)?;
             self.clip = None;
             self.host_mute = None;
             self.mic.wanted = false;
@@ -1110,6 +1142,11 @@ impl Platform for Desktop {
         }
         match req {
             Request::ViewOnly(on) => self.change_mode(on).await?,
+            Request::Annotate { generation, action } => {
+                self.sync_annotations(false)?;
+                self.annotations
+                    .apply(generation, action, &self.displays, &self.view);
+            }
             Request::View(_) | Request::Privacy(_) | Request::Extend(_)
                 if self.extension.is_some() => {}
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
@@ -1174,6 +1211,7 @@ impl Platform for Desktop {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
+                    self.sync_annotations(true)?;
                 }
             }
             Request::Clipboard(text) => {
@@ -1401,7 +1439,10 @@ impl Platform for Desktop {
                     self.camera = None;
                 }
             }
-            Tick::Privacy => self.send_privacy()?,
+            Tick::Privacy => {
+                self.send_privacy()?;
+                self.sync_annotations(false)?;
+            }
             Tick::Gamepad => {
                 let status = self.gamepad_changes.borrow_and_update().clone();
                 self.send_gamepad(status)?;
@@ -1448,6 +1489,7 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.annotations = Annotations::default();
         self.camera = None;
         if let Some(injector) = &mut self.injector {
             injector.cancel();

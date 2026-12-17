@@ -225,6 +225,11 @@ export const IconHistory = (p: P) =>
   base(p, <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 7.5V12l3 2" />);
 export const IconArrowRight = (p: P) => base(p, <path d="M5 12h14M13 6l6 6-6 6" />);
 export const IconPencil = (p: P) => base(p, <path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" />);
+export const IconLine = (p: P) => base(p, <path d="M4 20 20 4" />);
+export const IconArrow = (p: P) => base(p, <path d="M4 20 20 4M9 4h11v11" />);
+export const IconRectangle = (p: P) => base(p, <rect x="3" y="5" width="18" height="14" rx="1" />);
+export const IconEllipse = (p: P) => base(p, <ellipse cx="12" cy="12" rx="9" ry="7" />);
+export const IconUndo = (p: P) => base(p, <path d="M9 4 3 10l6 6M4 10h10a6 6 0 0 1 6 6v3" />);
 /** 设置（标签栏右侧的主菜单） */
 export const IconSettings = (p: P) =>
   base(

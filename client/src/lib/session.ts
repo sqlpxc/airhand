@@ -25,6 +25,7 @@ import {
   api,
   toProblem,
   type Codec,
+  type Annotation,
   type AppWindow,
   type ApplicationState,
   type Command,
@@ -151,6 +152,9 @@ export class RemoteSession implements GamepadTarget {
   /** null：尚未收到权限或对方是旧版本。 */
   viewOnlyLocked: boolean | null = null;
   viewOnlyPending = false;
+  /** 由被控端确认的本次桌面布局。换屏、失去控制权、重连后旧笔画作废。 */
+  annotationGeneration = 0;
+  annotating = false;
   private resumeClipboard = false;
   get application() { return this.mode === "application"; }
   get viewOnly() { return this.mode === "viewOnly"; }
@@ -362,7 +366,7 @@ export class RemoteSession implements GamepadTarget {
   private readonly input: RemoteInput;
   /** 原始大小显示时画面跟着指针移动（只在主窗口：弹出窗口总是按窗口大小显示） */
   private readonly scroller = new ViewScroll(
-    () => (this.nativeScale && this.zoom === 1 && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
+    () => (this.nativeScale && this.zoom === 1 && !this.annotating && !this.input.relative && !this.input.gamePaused ? store.get().scrollStyle : "bar"),
     (at) => this.input.repoint(at),
     api.warpPointer,
   );
@@ -461,8 +465,8 @@ export class RemoteSession implements GamepadTarget {
       // 入队和发送时都检查，包括失焦时的 releaseAll、菜单快捷键以及所有弹出窗口。
       () => !this.viewOnly && (!this.extension || this.extensionState === "on") && this.sid !== null && !this.disposed,
       (events) => {
-        // 换画布时新首帧可能还没到，但必须让对方松开旧窗口里按着的键。
-        if (this.application && !this.appInteractive) {
+        // 标注或等应用首帧时仍允许松开之前按着的键，不转发晚到的移动或快捷键。
+        if (this.annotating || (this.application && !this.appInteractive)) {
           if (!events.some((e) => e.type === "releaseAll")) return;
           events = [{ type: "releaseAll" }];
         }
@@ -513,7 +517,7 @@ export class RemoteSession implements GamepadTarget {
 
   private emit() {
     // 弹出窗口里的画面：连着的时候就能操作（主窗口的由 CanvasHost 管，见 setInteractive）
-    const live = !this.viewOnly && this.state === "live" && !this.disposed && (!this.application || this.appInteractive);
+    const live = !this.annotating && !this.viewOnly && this.state === "live" && !this.disposed && (!this.application || this.appInteractive);
     for (const d of this.popouts.values()) if (d.input.interactive !== live) d.input.interactive = live;
     this.version++;
     for (const l of this.listeners) l();
@@ -531,6 +535,8 @@ export class RemoteSession implements GamepadTarget {
     this.hostPlatform = null;
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
+    this.annotationGeneration = 0;
+    this.annotating = false;
     this.stats = initialStats();
     if (this.application) this.clearApplication();
     // 光标的槽位是被控端为一个会话分配的：新的会话从头开始
@@ -757,6 +763,8 @@ export class RemoteSession implements GamepadTarget {
 
   dispose() {
     this.disposed = true;
+    this.annotating = false;
+    this.annotationGeneration = 0;
     this.stopUsbVideo();
     this.syncVirtualDisplay(null);
     this.attempt.invalidate();
@@ -843,6 +851,11 @@ export class RemoteSession implements GamepadTarget {
         this.viewOnlyPending = false;
         this.applyViewOnly(ev.on || this.viewOnlyLocked);
         break;
+      case "annotation":
+        if (this.mode !== "desktop") return;
+        this.annotationGeneration = ev.generation;
+        if (!ev.generation) this.setAnnotating(false);
+        break;
       case "hostMute": {
         if (this.viewOnly || this.application) return;
         const first = this.hostMute === null;
@@ -879,6 +892,7 @@ export class RemoteSession implements GamepadTarget {
         this.privacyWarning = ev.state === "screenOnly" || ev.state === "failed" || (ev.state === "unavailable" && !!ev.detail);
         // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
         this.privacyWanted = ev.state === "on" || ev.state === "screenOnly" || ev.state === "starting";
+        if (this.privacyWanted) this.setAnnotating(false);
         break;
       case "virtualDisplay":
         if (this.viewOnly || this.application) return;
@@ -945,6 +959,8 @@ export class RemoteSession implements GamepadTarget {
       }
       case "closed":
         if (this.disposed) return;
+        this.annotationGeneration = 0;
+        this.annotating = false;
         this.syncVirtualDisplay(null);
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
@@ -1521,7 +1537,7 @@ export class RemoteSession implements GamepadTarget {
    * 不再交给它时，GamepadHub 先让对方把按着的手柄放回原位
    */
   private syncGamepads() {
-    const want = !this.viewOnly && this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    const want = !this.viewOnly && !this.annotating && this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1671,6 +1687,7 @@ export class RemoteSession implements GamepadTarget {
    */
   setPrivacy(on: boolean) {
     if (this.viewOnly || this.extension) return;
+    if (on) this.setAnnotating(false);
     this.privacyWanted = on;
     if (this.sid !== null && this.privacyState !== null) {
       this.command({ cmd: "privacy", sid: this.sid, on });
@@ -1768,7 +1785,8 @@ export class RemoteSession implements GamepadTarget {
   setInteractive(v: boolean) {
     // 主画面仍可放大、滚动、增强；仅关闭发往对方的输入。
     this.interactive = v;
-    this.input.interactive = v && !this.viewOnly;
+    if (!v) this.setAnnotating(false);
+    this.input.interactive = v && !this.viewOnly && !this.annotating;
     if (!v) this.releaseAll();
     this.syncGamepads();
     this.layout();
@@ -2061,6 +2079,8 @@ export class RemoteSession implements GamepadTarget {
     if (on === this.viewOnly) return;
     this.mode = on ? "viewOnly" : "desktop";
     if (on) {
+      this.annotationGeneration = 0;
+      this.annotating = false;
       if (this.cameraEnabled) this.setCameraEnabled(false);
       this.cameraState = this.cameraError = null;
       for (const input of this.inputs) input.reset();
@@ -2202,9 +2222,49 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  get canAnnotate() {
+    return this.mode === "desktop" && this.state === "live" && !this.disposed && this.sid !== null
+      && this.annotationGeneration > 0 && !this.privacyWanted;
+  }
+
+  setAnnotating(on: boolean) {
+    if (on === this.annotating || (on && !this.canAnnotate)) return;
+    if (!on) this.annotate(this.annotationGeneration, { type: "clear" });
+    this.annotating = on;
+    if (on) {
+      // 包括单独打开的显示器。退出指针锁定，释放之前按着的键，不改变保存的鼠标模式。
+      for (const input of this.inputs) {
+        input.interactive = false;
+        input.releaseAll();
+      }
+    } else {
+      this.input.interactive = this.interactive && !this.viewOnly;
+    }
+    this.syncGamepads();
+    this.emit();
+  }
+
+  /** 不同于鼠标落在缝里时吸附最近的画面，标注必须在实际画面内起笔。 */
+  annotationTarget(screen: HTMLElement, x: number, y: number) {
+    for (let i = 0; i < this.streamCount; i++) {
+      const canvas = this.canvases[i];
+      const display = this.displays[this.shown[i]];
+      if (!display || !canvas || canvas.parentElement !== screen) continue;
+      const r = canvas.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0 && x >= r.left && x < r.left + r.width && y >= r.top && y < r.top + r.height) {
+        return { canvas, display };
+      }
+    }
+  }
+
+  annotate(generation: number, action: Annotation) {
+    if (!this.annotating || !this.canAnnotate || generation !== this.annotationGeneration || this.sid === null) return;
+    this.command({ cmd: "annotate", sid: this.sid, generation, action });
+  }
+
   /** 等 hello 和连接结果都到了再占用系统快捷键。主画面和独立窗口还要各自判断焦点。 */
   get canCaptureKeyboard() {
-    return this.state === "live" && this.sid !== null && !this.disposed && !this.viewOnly && this.hostPlatform !== "ios"
+    return this.state === "live" && this.sid !== null && !this.disposed && !this.viewOnly && !this.annotating && this.hostPlatform !== "ios"
       && (!this.extension || this.extensionState === "on") && (!this.application || this.appInteractive);
   }
 
@@ -2213,7 +2273,7 @@ export class RemoteSession implements GamepadTarget {
   /** 本机指针锁定在画面上了 */
   get pointerLocked(): boolean { return this.input.locked; }
   /** 游戏模式下指针没锁定：鼠标不发给对方，点一下画面重新锁定（界面上提示一下） */
-  get gamePaused(): boolean { return !this.viewOnly && this.input.gamePaused; }
+  get gamePaused(): boolean { return !this.viewOnly && !this.annotating && this.input.gamePaused; }
 
   /** 换鼠标模式（工具栏的鼠标菜单；快捷键 Ctrl+Alt+Shift+M 由 input.ts 处理）。要在点击里调用：游戏模式马上锁定 */
   setMouseMode(mode: MouseMode) {
