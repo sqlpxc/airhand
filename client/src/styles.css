@@ -1677,19 +1677,20 @@ label.row-title {
 .privacy-options .row-desc { margin: 0; }
 .refresh-gpu { width: 38px; height: 38px; border-radius: 50%; }
 .route-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin: 0;
-  padding: 0 7px 7px;
+  padding: 0 10px 10px;
   min-inline-size: 0;
   border: 0;
 }
 .route-options legend {
-  float: left;
-  padding: 15px 9px 8px;
+  padding: 16px 10px 10px;
   font-size: 14px;
   font-weight: 650;
 }
 .route-option {
-  clear: both;
   position: relative;
   display: flex;
   gap: 11px;
