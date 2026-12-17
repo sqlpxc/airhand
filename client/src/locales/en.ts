@@ -321,6 +321,8 @@ const en: Record<MsgKey, Msg> = {
   "apps.restore": "Restore remote window",
   "apps.inactive": "Window not in focus. Click to try activating it. If a dialog is open, select it from the app list.",
   "apps.detached": "The app is open in a separate window. Closing that local window brings the view back here without quitting the remote app.",
+  "apps.seamless": "Open like a local app",
+  "apps.standaloneHint": "Drag the title bar or Alt-drag anywhere to move the window. The app’s × closes the remote window. To keep it open, choose Move back to the main window.",
   "apps.focus": "Show window",
   "apps.blocked": "Couldn’t open a new window. The app is in this tab instead.",
   "problem.applicationUnavailable": "Remote apps require a Windows 10 or 11 host with window capture and an up-to-date Airhand on both devices.",

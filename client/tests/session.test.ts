@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { ApplicationWindow } from "../src/lib/application-window.ts";
 import { extensionResolution, oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
@@ -57,7 +58,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false, playRemoteSound: true };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
       return () => { screenChanged = undefined; };
@@ -90,7 +91,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
-          : c.cmd === "application" ? [c.cmd, c.sid, c.window]
+          : c.cmd === "application" ? [c.cmd, c.sid, c.window, ...(c.size ? [plain(c.size)] : [])]
           : [c.cmd, c.sid],
         );
       },
@@ -442,6 +443,81 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
     assert.deepEqual(plain(opts.view), []);
   }
   assert.equal(s.appWindow, null);
+});
+
+test("桌面应用按窗口而非编码分辨率显示，双向调整、最小化和还原只作用于当前窗口", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { session: s, calls } = sessionHarness();
+  const local: any[] = [];
+  s.link.popouts = { app: async (_label: string, action: any) => local.push(plain(action)) };
+  Object.assign(s, {
+    mode: "application", state: "live", sid: 7, appState: "choose", applyCursor() {},
+    input: { mode: "desktop", reset() {}, releaseAll() {} },
+  });
+  const frame = { resizable: true, maximized: false, captionHeight: 30, drag: [[50, 700]] };
+  const w = { id: 5, title: "Window", width: 1000, height: 800, frame };
+  const report = (state: string, window = w) =>
+    s.onApplications({ type: "applications", windows: [window], firstSeq: 4, state });
+  s.appWindows = [w];
+  s.selectApplication(5, false);
+  report("active");
+  const p = fakePopout(1000, 800);
+  const classes = new Set<string>();
+  p.root.classList.add = (name: string) => classes.add(name);
+  s.attachPopout(s.displays[0].name, p);
+  s.appReady = true;
+  s.frames[0] = { w: 626, h: 500 };
+  s.layout();
+  assert.ok(classes.has("seamless"));
+  assert.equal(s.canvases[0].style.width, undefined, "铺满窗口，不能留下 fitSize 的黑边");
+  assert.deepEqual(local, []);
+  const resize = (w: number, h: number) => { p.viewport = { w, h }; p.onResize(); };
+  const sizes = () => calls.filter(c => c[0] === "application" && c.length === 4);
+  resize(1010, 760);
+  resize(1440, 960);
+  assert.deepEqual(sizes(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(sizes(), [["application", 7, 5, [1440, 960]]]);
+  report("active", { ...w, width: 1080, height: 720 }); // 对方工作区较小
+  assert.deepEqual(local, []);
+  report("active", { ...w, width: 1920, height: 1080, frame: { ...frame, maximized: true } });
+  assert.deepEqual(local.pop(), { type: "fit", size: [1920, 1080], maximized: true });
+  resize(2560, 1440);
+  report("active");
+  assert.deepEqual(local.pop(), { type: "fit", size: [1000, 800], maximized: false });
+  resize(1000, 800);
+  t.mock.timers.tick(2000);
+  assert.equal(sizes().length, 1, "程序调整本地尺寸不会回传");
+  report("minimized");
+  assert.deepEqual(local.pop(), { type: "minimize" });
+  p.hide(true);
+  p.hide(false);
+  assert.deepEqual(calls.at(-1), ["application", 7, 5]);
+  report("active");
+  resize(900, 660);
+  s.listApplications();
+  t.mock.timers.tick(2000);
+  assert.equal(sizes().length, 1, "返回应用列表撤销未送出的调整");
+  assert.ok(p.closed);
+});
+
+test("旧版和拒绝改大小的窗口按比例贴合，不重试改远端大小", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const resizable of [undefined, false, true]) {
+    const actions: any[] = [];
+    const app = new ApplicationWindow({
+      width: 1000, height: 800, id: 2, title: "",
+      frame: resizable === undefined ? undefined : { resizable, maximized: false, drag: [], captionHeight: 32 },
+    }, { w: 1000, h: 800 }, a => actions.push(a), size => { actions.push(size); return true; });
+    app.resized({ w: 900, h: 800 });
+    t.mock.timers.tick(200);
+    t.mock.timers.tick(2000);
+    if (resizable) assert.deepEqual(actions.shift(), [900, 800]);
+    assert.deepEqual(actions, [{ type: "fit", size: [900, 720], maximized: false }]);
+    app.resized({ w: 900, h: 720 });
+    t.mock.timers.tick(2000);
+    assert.equal(actions.length, 1);
+  }
 });
 
 test("画面增强：只给正在操作的会话，关着时不发显示区域；增强时和 1:1 一样对齐到设备像素", () => {

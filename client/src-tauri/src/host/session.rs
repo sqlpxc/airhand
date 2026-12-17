@@ -1283,7 +1283,7 @@ impl Platform for Desktop {
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
-            Request::Terminal(_) | Request::Application(_) => {}
+            Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {

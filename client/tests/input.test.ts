@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RemoteInput, isLockShortcut, physicalCode } from "../src/lib/input.ts";
+import { ApplicationWindow } from "../src/lib/application-window.ts";
 
 /** 记下注册的事件处理函数，测试里直接调用 */
 function fakeCanvas() {
@@ -44,6 +45,37 @@ function recordMouseButtons() {
   const at = { pointerType: "mouse", pointerId: 1, clientX: 10, clientY: 10 };
   return { input, fire, at, sent };
 }
+
+test("应用标题栏：空白处拖动本地窗口，双击、浏览器标签和窗口按钮仍交给远端", async () => {
+  const { input, fire, at, sent } = recordMouseButtons();
+  let drags = 0;
+  input.windowDrag = new ApplicationWindow({
+    id: 3, title: "Browser", width: 1600, height: 900,
+    frame: { captionHeight: 46, drag: [[500, 1380]], resizable: true, maximized: false },
+  }, null, action => { if (action.type === "drag") drags++; }, () => false);
+  const down = (clientX: number, clientY = 2, altKey = false) =>
+    fire("pointerdown", { ...at, clientX, clientY, altKey, button: 0, buttons: 1 });
+  const move = () => fire("pointermove", { ...at, clientX: 60, clientY: 10, button: -1, buttons: 1 });
+  const up = () => fire("pointerup", { ...at, clientX: 50, clientY: 2, button: 0, buttons: 0 });
+
+  down(50); move(); move(); up();
+  await Promise.resolve();
+  assert.equal(drags, 1);
+  assert.deepEqual(sent, []);
+  down(50); up(); down(50); up();
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["left+", "left-", "left+", "left-"]);
+  for (const [x, y] of [[15, 2], [98, 2], [50, 25]]) {
+    down(x, y); move(); up();
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), ["left+", "left-"]);
+  }
+  down(50, 25, true); move(); up();
+  await Promise.resolve();
+  assert.equal(drags, 2);
+  assert.deepEqual(sent, []);
+  input.dispose();
+});
 
 for (const [gesture, button, remote] of [["单指", 0, "left"], ["双指", 2, "right"]] as const) {
   test(`macOS 触控板${gesture}轻点：WebKit 的 buttons 是 0，照样发出按下和松开`, async () => {

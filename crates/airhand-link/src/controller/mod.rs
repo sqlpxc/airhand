@@ -221,10 +221,11 @@ pub enum Command {
         #[serde(default)]
         stream: u8,
     },
-    /// 应用会话：选择一个窗口，或停止采集并刷新列表。
+    /// 应用会话：选择一个窗口、停止采集并刷新列表，或调整已选窗口的大小。
     Application {
         sid: u32,
         window: Option<u32>,
+        size: Option<[u32; 2]>,
     },
     /// 只看被控端的第 `index` 个显示器（这一路画面的大小只看画质设置）
     Display {
@@ -843,8 +844,8 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::RequestKeyframe { after, stream });
             }
             Command::Display { sid, index } => (sid, ControllerMsg::SelectDisplay { index }),
-            Command::Application { sid, window } => {
-                (sid, ControllerMsg::Application { id: window })
+            Command::Application { sid, window, size } => {
+                (sid, ControllerMsg::Application { id: window, size })
             }
             Command::View { sid, mut streams } => {
                 streams.truncate(airhand_proto::MAX_STREAMS as usize);

@@ -2547,6 +2547,14 @@ label.row-title {
 .popout.application .popout-stage {
   top: 0;
 }
+/* 桌面应用窗口本身跟随远端宽高比。铺到边缘，不给编码器取偶数或 DPI 取整留下黑线。 */
+.popout.seamless :is(.remote-screen, .remote-canvas) {
+  width: 100%;
+  height: 100%;
+}
+.popout.seamless .remote-canvas {
+  inset: 0;
+}
 .popout-ui {
   position: absolute;
   inset: 0;

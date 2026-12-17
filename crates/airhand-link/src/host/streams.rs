@@ -277,7 +277,11 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::Keyframe(Some((stream, after)))
         }
         ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
-        ControllerMsg::Application { id } => Request::Application(id),
+        ControllerMsg::Application { id, size: None } => Request::Application(id),
+        ControllerMsg::Application {
+            id,
+            size: Some(size),
+        } => Request::ResizeApplication { id: id?, size },
         ControllerMsg::View { mut streams } => {
             // 太长的不要（平台再按自己有几个显示器、能发几路去掉不要的，见 resolve_view）
             streams.truncate(MAX_STREAMS as usize);
@@ -848,6 +852,21 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::SelectDisplay { index: 3 }),
             Some(Request::View(vec![StreamView::display(3)]))
+        );
+        let size = [1200, 900];
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: Some(3),
+                size: Some(size)
+            }),
+            Some(Request::ResizeApplication { id: 3, size })
+        );
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: None,
+                size: Some(size)
+            }),
+            None
         );
         let many: Vec<_> = (0..9).map(StreamView::display).collect();
         assert_eq!(

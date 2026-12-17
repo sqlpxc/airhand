@@ -151,6 +151,11 @@ pub enum Request {
     View(Vec<StreamView>),
     /// 应用会话：选择窗口，或返回窗口列表。
     Application(Option<u32>),
+    /// 只允许应用会话调整已选窗口的可见尺寸。
+    ResizeApplication {
+        id: u32,
+        size: [u32; 2],
+    },
     /// 控制端复制了文本（不会超过 [`airhand_proto::session::MAX_CLIPBOARD_TEXT`]）
     Clipboard(String),
     /// 控制端复制了文件（见 [`crate::files`]）：放进本机剪贴板，本机有程序粘贴时才去取内容。
@@ -964,7 +969,14 @@ mod tests {
                 generation: 1,
                 action: airhand_proto::session::Annotation::Clear,
             },
-            ControllerMsg::Application { id: Some(7) },
+            ControllerMsg::Application {
+                id: Some(7),
+                size: None,
+            },
+            ControllerMsg::Application {
+                id: Some(7),
+                size: Some([800, 600]),
+            },
             ControllerMsg::SelectDisplay { index: 1 },
             ControllerMsg::Settings(fast()),
             ControllerMsg::Audio { enabled: false },

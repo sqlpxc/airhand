@@ -1117,6 +1117,11 @@ fn popout_close(app: AppHandle, label: String) -> Result<(), Problem> {
     }
 }
 
+#[tauri::command]
+fn popout_app(app: AppHandle, label: String, action: popout::AppAction) -> Result<(), Problem> {
+    popout::app_action(&app, &label, action).map_err(Problem::failed)
+}
+
 /// 自动更新的状态（控制台的设置里显示；之后的变化是 `update-changed` 事件）
 #[tauri::command]
 fn update_status(state: tauri::State<'_, AppState>) -> update::UpdateStatus {
@@ -1285,6 +1290,7 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
+            popout_app,
             devices_load,
             devices_save,
             server_config,

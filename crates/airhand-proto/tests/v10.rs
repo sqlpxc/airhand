@@ -606,8 +606,27 @@ fn multi_display_formats_keep_their_wire_encoding() {
 
 #[test]
 fn application_session_messages() {
-    golden(ControllerMsg::Application { id: None }, "821080");
-    golden(ControllerMsg::Application { id: Some(7) }, "82108107");
+    golden(
+        ControllerMsg::Application {
+            id: None,
+            size: None,
+        },
+        "821080",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: None,
+        },
+        "82108107",
+    );
+    golden(
+        ControllerMsg::Application {
+            id: Some(7),
+            size: Some([800, 600]),
+        },
+        "8210820782190320190258",
+    );
     golden(
         HostMsg::Applications {
             state: ApplicationState::Active,
@@ -616,10 +635,26 @@ fn application_session_messages() {
                 title: "Test".into(),
                 width: 800,
                 height: 600,
+                frame: None,
             }],
             first_seq: 12,
         },
         "8213830381840764546573741903201902580c",
+    );
+    golden(
+        AppWindow {
+            id: 7,
+            title: "Test".into(),
+            width: 800,
+            height: 600,
+            frame: Some(AppFrame {
+                resizable: true,
+                maximized: false,
+                caption_height: 30,
+                drag: vec![[100, 600]],
+            }),
+        },
+        "8507645465737419032019025884f5f4181e81821864190258",
     );
 }
 

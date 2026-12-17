@@ -328,6 +328,8 @@ export default {
   "apps.restore": "还原远程窗口",
   "apps.inactive": "远程窗口不在前台，点击尝试激活。若有对话框，请在应用列表中选择它。",
   "apps.detached": "应用已在独立窗口打开。关闭本地窗口会把画面放回这里，远端程序继续运行。",
+  "apps.seamless": "像本地应用一样打开",
+  "apps.standaloneHint": "拖动标题栏移动窗口，也可按住 Alt 拖动画面。点应用的 × 会关闭远端窗口；要保留应用，请选「放回主窗口」。",
   "apps.focus": "切到独立窗口",
   "apps.blocked": "无法打开独立窗口，已在当前标签显示。",
   "problem.applicationUnavailable": "对方不支持远程应用。请使用支持窗口采集的 Windows 10 或 11，并更新两端的 Airhand。",

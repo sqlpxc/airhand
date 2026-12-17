@@ -57,6 +57,7 @@ function windowFrame(): WindowFrame {
 
 /** 弹出窗口（见 lib/popout.ts、src-tauri/src/popout.rs） */
 const popoutFrames: PopoutFrames = {
+  app: (label, action) => invoke<void>("popout_app", { label, action }),
   setFullscreen: (label, on) => invoke<void>("popout_set_fullscreen", { label, on }),
   isFullscreen: (label) => invoke<boolean>("popout_fullscreen", { label }),
   focus: (label) => invoke<void>("popout_focus", { label }),
