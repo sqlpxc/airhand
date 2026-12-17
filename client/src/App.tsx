@@ -6,6 +6,7 @@ import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { WallpaperProvider } from "./components/Wallpaper";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "./lib/actions";
 import { api } from "./lib/api";
@@ -146,22 +147,24 @@ function Main() {
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      {!immersive && <TitleBar />}
-      <main className="main">
-        {view === "settings" ? (
-          <SettingsView />
-        ) : view === "grid" && sessions.some(isDesktop) ? (
-          <GridView />
-        ) : active?.kind === "terminal" ? (
-          <Suspense fallback={null}>
-            <TerminalView key={active.id} s={active} />
-          </Suspense>
-        ) : active ? (
-          <SessionView key={active.id} s={active} />
-        ) : (
-          <HomeView />
-        )}
-      </main>
+      <WallpaperProvider visible={!active && !immersive}>
+        {!immersive && <TitleBar />}
+        <main className="main">
+          {view === "settings" ? (
+            <SettingsView />
+          ) : view === "grid" && sessions.some(isDesktop) ? (
+            <GridView />
+          ) : active?.kind === "terminal" ? (
+            <Suspense fallback={null}>
+              <TerminalView key={active.id} s={active} />
+            </Suspense>
+          ) : active ? (
+            <SessionView key={active.id} s={active} />
+          ) : (
+            <HomeView />
+          )}
+        </main>
+      </WallpaperProvider>
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

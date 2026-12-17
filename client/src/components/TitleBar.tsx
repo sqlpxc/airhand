@@ -6,7 +6,7 @@
 // 拖动排序、中键关闭、关掉当前标签后显示右边的。设置不是标签，齿轮按钮打开 / 关上它。
 // macOS 上最左边是系统的红绿灯按钮，右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：可交互的按钮不会触发拖动。
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
@@ -29,6 +29,8 @@ import {
   IconEye,
   IconGrid,
   IconPlus,
+  IconMonitor,
+  IconScreens,
   IconSettings,
   IconTerminal,
   IconAppWindow,
@@ -39,12 +41,11 @@ import {
   IconWinMinimize,
   IconWinRestore,
 } from "./Icons";
-import { Logo } from "./Logo";
+import { useGlassNav } from "./LiquidGlass";
 
 export function TitleBar() {
-  const landing = useStore((s) => !s.sessions.length && s.view === "home");
   return (
-    <header className={`titlebar ${landing ? "landing" : ""} ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
+    <header className={`titlebar ${NATIVE_WINDOW_BUTTONS ? "native-buttons" : ""}`} data-tauri-drag-region="deep">
       <TabStrip />
       <div className="title-actions">
         <ControlledIndicator />
@@ -69,7 +70,7 @@ function TabStrip() {
   const grid = useStore(showGrid);
   const web = api.kind === "web";
   const newTip = t(web ? "connect.title" : "tabs.newTip");
-  const strip = useRef<HTMLElement>(null);
+  const strip = useGlassNav(view);
 
   // 标签放不下时可以用滚轮横向滚动；切换后把当前标签滚到看得见的地方
   useEffect(() => {
@@ -143,7 +144,9 @@ function TabStrip() {
 
   return (
     <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
-      {/* 主页：Logo 就是它的图标，正在连接时转圈 */}
+      <span className="brand" title={web ? `Airhand · ${t("tabs.web")}` : "Airhand"}>
+        {busy ? <span className="spinner" /> : <IconScreens size={28} strokeWidth={1.25} />}
+      </span>
       <button
         type="button"
         aria-current={view === "home" ? "page" : undefined}
@@ -152,9 +155,7 @@ function TabStrip() {
         onMouseDown={keepFocus}
         onClick={store.goHome}
       >
-        <span className="tab-icon">{busy ? <span className="spinner tiny" /> : <Logo size={sessions.length ? 18 : 26} />}</span>
-        <span className="tab-title">{sessions.length ? t("tabs.home") : "Airhand"}</span>
-        {web && !sessions.length && <span className="web-label">{t("tabs.web")}</span>}
+        <span className="tab-title">{t("tabs.home")}</span>
       </button>
       {grid && (
         <button
@@ -176,7 +177,7 @@ function TabStrip() {
       ))}
       {sessions.length > 0 && (
         <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
-          <IconPlus size={16} />
+          <IconPlus size={21} />
         </button>
       )}
     </nav>
@@ -239,7 +240,7 @@ function SessionTab({
           ) : s.viewOnly ? (
             <IconEye size={16} className={`tab-term ${s.state}`} />
           ) : (
-            <span className={`avatar tiny ${s.state}`}>{name.slice(0, 1).toUpperCase()}</span>
+            <IconMonitor size={18} className={`tab-term ${s.state}`} />
           )}
         </span>
         <span className="tab-title">{tabName}</span>
@@ -329,8 +330,7 @@ function SettingsButton() {
       onMouseDown={keepFocus}
       onClick={() => store.openSettings()}
     >
-      <IconSettings size={18} />
-      <span className="settings-label">{t("settings.title")}</span>
+      <IconSettings size={21} />
       {update && <span className="title-dot" />}
     </button>
   );

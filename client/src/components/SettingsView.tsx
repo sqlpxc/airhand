@@ -11,6 +11,7 @@ import { api, toProblem, type HostState, type PrivacyChange, type Problem, type 
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
+import { localImage } from "../lib/local-image";
 import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore, type SettingsSection } from "../lib/store";
@@ -36,6 +37,8 @@ import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
+import { WallpaperPicker } from "./Wallpaper";
+import { useGlassNav } from "./LiquidGlass";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -55,6 +58,13 @@ export function SettingsView() {
   const shown = SECTIONS.filter((s) => (s.id === "host" ? hasHost : s.id === "updates" ? hasUpdates : true));
   // 这一部分没有了（例如网页版没有本机）：显示第一部分
   const section = shown.some((s) => s.id === current) ? current : "general";
+  const nav = useGlassNav(section);
+
+  useEffect(() => {
+    const active = nav.current?.querySelector<HTMLElement>(".active");
+    if (document.activeElement === document.body) active?.focus({ preventScroll: true });
+    active?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [section, nav]);
 
   // Esc 回到原来的页面（正在输入、弹出层或对话框开着时不算）
   useEffect(() => {
@@ -72,7 +82,7 @@ export function SettingsView() {
 
   return (
     <div className="settings">
-      <nav className="settings-nav" aria-label={t("settings.title")}>
+      <nav className="settings-nav glass-panel" ref={nav} aria-label={t("settings.title")}>
         <button className="settings-back" onClick={store.closeSettings}>
           <IconArrowLeft size={16} />
           <span>{t("settings.back")}</span>
@@ -85,7 +95,7 @@ export function SettingsView() {
             aria-current={section === s.id ? "page" : undefined}
             onClick={() => store.setSettingsSection(s.id)}
           >
-            <s.icon size={16} />
+            <s.icon size={19} />
             <span>{t(s.label)}</span>
             {s.id === "updates" && update?.state === "available" && <span className="nav-dot" />}
           </button>
@@ -226,6 +236,7 @@ function GeneralPage() {
         <div className="row stack">
           <ThemePicker />
         </div>
+        <WallpaperPicker />
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
@@ -253,9 +264,15 @@ function ThemePicker() {
   const t = useT();
   const pref = useThemePref();
   const resolved = useResolvedTheme();
-  const choose = (p: ThemePref) => {
-    setThemePref(p);
-    void api.setTheme(p);
+  const choose = (p: ThemePref, origin: HTMLElement) => {
+    const apply = () => {
+      setThemePref(p);
+      void api.setTheme(p);
+    };
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    const box = origin.getBoundingClientRect();
+    document.documentElement.style.setProperty("--theme-origin", `${box.x + box.width / 2}px ${box.y + box.height / 2}px`);
+    document.startViewTransition(apply);
   };
   return (
     <div className="theme-picker">
@@ -264,7 +281,8 @@ function ThemePicker() {
           const Icon = THEME_ICONS[p];
           return (
             <label key={p} className={`theme-option ${pref === p ? "active" : ""}`}>
-              <input type="radio" className="visually-hidden" name="theme" value={p} checked={pref === p} onChange={() => choose(p)} />
+              <input type="radio" className="visually-hidden" name="theme" value={p} checked={pref === p}
+                onChange={(e) => choose(p, e.currentTarget.parentElement!)} />
               <span className={`theme-preview ${p}`} aria-hidden>
                 <span className="tp-bar" />
                 <span className="tp-card" />
@@ -308,6 +326,20 @@ export function LangSwitch() {
 }
 
 // ───────────────────────── 本机 ─────────────────────────
+
+/** 主页权限抽屉和设置页都必须等服务确认后才显示新权限。 */
+export function AccessToggle({ viewOnly }: { viewOnly: boolean }) {
+  const t = useT();
+  return (
+    <ToggleRow
+      title={t("host.viewOnly")}
+      desc={t("host.viewOnlyHint")}
+      checked={viewOnly}
+      waitForHost
+      onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
+    />
+  );
+}
 
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
@@ -357,15 +389,7 @@ function HostPage({ host }: { host: HostState }) {
 
       {(host.viewOnly != null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
-          {host.viewOnly != null && (
-            <ToggleRow
-              title={t("host.viewOnly")}
-              desc={t("host.viewOnlyHint")}
-              checked={host.viewOnly}
-              waitForHost
-              onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
-            />
-          )}
+          {host.viewOnly != null && <AccessToggle viewOnly={host.viewOnly} />}
           {host.lockOnEnd !== null && (
             <ToggleRow
               title={t("lockOnEnd.title")}
@@ -490,23 +514,7 @@ function HostPage({ host }: { host: HostState }) {
 
 /** WebView 在当前用户下解码、缩小并去掉元数据。只把 RGBA8 PNG 交给被控端，不传路径。 */
 async function privacyImage(file: File): Promise<string> {
-  const limit = 32 * 1024 * 1024;
-  if (file.size > limit || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error();
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement("canvas");
-  try {
-    const { width, height } = bitmap;
-    const scale = Math.min(1, 3840 / Math.max(width, height), Math.sqrt((3840 * 2160) / (width * height)));
-    canvas.width = Math.max(1, Math.floor(width * scale));
-    canvas.height = Math.max(1, Math.floor(height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error();
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  } finally {
-    bitmap.close();
-  }
-  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!png || png.size > limit) throw new Error();
+  const png = await localImage(file, "image/png");
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve((reader.result as string).split(",")[1]);

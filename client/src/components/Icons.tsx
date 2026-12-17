@@ -1,4 +1,4 @@
-// 内联线性图标（24×24，currentColor），不依赖任何图标库
+// 内联图标（24×24，currentColor），不依赖任何图标库
 import type { SVGProps } from "react";
 import type { ToolbarEdge } from "../lib/toolbar";
 
@@ -24,6 +24,19 @@ function base({ size = 18, ...rest }: P, children: React.ReactNode) {
 }
 
 export const IconPlus = (p: P) => base(p, <path d="M12 5v14M5 12h14" />);
+export const IconImage = (p: P) => base(p, <>
+  <rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="8" cy="9" r="1.5" />
+  <path d="m4 17 5-4 2.5 2 4.5-5 5 5" />
+</>);
+export const IconScreens = (p: P) => base(p, <>
+  <path d="M16.5 11V5.5a2 2 0 0 0-2-2h-11a2 2 0 0 0-2 2V13a2 2 0 0 0 2 2H12M6 18.5h.2" />
+  <path d="M8 12V11a2 2 0 0 1 2-2h10.5a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V15" />
+</>);
+export const IconLayers = (p: P) => base(p, <path d="m2 7 10-5 10 5-10 5L2 7Zm0 5 10 5 10-5M2 17l10 5 10-5" />);
+export const IconLock = (p: P) => base(p, <>
+  <rect x="4" y="10" width="16" height="12" rx="2.5" /><path d="M7 10V7a5 5 0 1 1 10 0v3" />
+</>);
+export const IconMore = (p: P) => base(p, <path strokeWidth="3" d="M4 12h.01m7.99 0h.01m7.99 0h.01" />);
 
 export const IconEye = (p: P) =>
   base(p, <><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>);
@@ -90,8 +103,30 @@ export const IconMonitor = (p: P) =>
     </>,
   );
 export const IconExtension = (p: P) => base(p, <>
-  <rect x="2" y="4" width="20" height="13" rx="2" />
-  <path d="M8 21h8M12 17v4M9 10.5h6M12 7.5v6" />
+  <path d="M7 6.5V5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3" />
+  <rect x="2" y="6.5" width="15" height="11" rx="2" />
+  <path d="M9.5 17.5V21M6.25 21h6.5" />
+</>);
+
+// 设备系统标识：单色剪影，镂空处透出玻璃底色。
+export const IconApple = (p: P) => base(p,
+  <path fill="currentColor" stroke="none" d="M16.9 1c.2 2.6-2.1 5.2-4.7 5.1C12 3.5 14.5 1.2 16.9 1ZM20.8 8.5c-3.3 2.1-3.1 6.3.6 8-1 2.6-3.4 6.5-5.6 6.5-1.4 0-2.2-.9-3.9-.9s-2.6.9-3.9.9c-2.6 0-5.8-5.8-5.8-10.1 0-4 2.7-6.7 5.9-6.7 1.5 0 2.9 1 3.9 1 1.1 0 2.8-1.2 4.6-1.1 1.7.1 3.2.9 4.2 2.4Z" />,
+);
+export const IconWindows = (p: P) => base(p,
+  <path fill="currentColor" stroke="none" d="M2 2h9v9H2zM13 2h9v9h-9zM2 13h9v9H2zM13 13h9v9h-9z" />,
+);
+export const IconAndroid = (p: P) => base(p, <>
+  <path d="m4.75 4.25 2.5 4.3m12-4.3-2.5 4.3" />
+  <path fill="currentColor" fillRule="evenodd" stroke="none"
+    d="M1 18a11 11 0 0 1 22 0ZM7 12.2a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 1 0 0-2.4Zm10 0a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 1 0 0-2.4Z" />
+</>);
+export const IconLinux = (p: P) => base(p, <>
+  <path fill="currentColor" fillRule="evenodd" stroke="none" d="
+    M12 1c-3 0-4.7 2.2-4.7 5.5 0 3.7-4.9 6.5-4.1 11l2.1-1c.8-.3 1.7 0 2.2.7L10 21h4l2.5-3.8c.5-.7 1.4-1 2.2-.7l2.1 1c.8-4.5-4.1-7.3-4.1-11C16.7 3.2 15 1 12 1Z
+    M9.25 6a1.1 1.5 0 1 0 2.2 0 1.1 1.5 0 1 0-2.2 0Zm3.3 0a1.1 1.5 0 1 0 2.2 0 1.1 1.5 0 1 0-2.2 0Z
+    M9.6 8.6Q12 6.7 14.4 8.6L12 10.2Z
+    M9.2 10l2.8 1.6 2.8-1.6c3.8 6.7 1 9.6-2.8 9.6S5.4 16.7 9.2 10Z" />
+  <path fill="currentColor" stroke="none" d="m2 19 4-1.5 3 4-1.5 1.4L1 21Zm20 0-4-1.5-3 4 1.5 1.4L23 21Z" />
 </>);
 export const IconClose = (p: P) => base(p, <path d="M6 6l12 12M18 6L6 18" />);
 /** 放到单独的窗口里（弹出窗口） */

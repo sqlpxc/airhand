@@ -174,7 +174,7 @@ pub struct Settings {
     pub autostart: bool,
     /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
-    /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
+    /// 主窗口的外观（`theme`）：跟随系统 / 浅色 / 深色（默认）。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
     /// 控制端在远程画面上自行绘制光标，默认用系统指针。
     pub software_cursor: bool,
@@ -234,7 +234,7 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
-            theme: crate::theme::Theme::System,
+            theme: crate::theme::Theme::default(),
             software_cursor: false,
             #[cfg(windows)]
             usb_keyboard_mouse: true,
@@ -429,7 +429,10 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
         match crate::theme::Theme::from_code(v) {
             Some(t) => s.theme = t,
-            None => warn!("config.toml: unknown theme {v:?}, following the system"),
+            None => {
+                warn!("config.toml: unknown theme {v:?}, following the system");
+                s.theme = crate::theme::Theme::System;
+            }
         }
     }
     if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
@@ -1253,7 +1256,7 @@ pub fn save_theme(theme: crate::theme::Theme) -> Result<()> {
     })
 }
 
-/// 写入 `theme`（模板里没有：默认跟随系统。加上时带一段说明）
+/// 写入 `theme`（模板里没有：默认深色。加上时带一段说明）
 fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
     put_setting(doc, "theme", toml_edit::value(theme.code()), theme_note);
 }
@@ -1261,8 +1264,8 @@ fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
 /// `theme` 前面的说明
 fn theme_note() -> String {
     tr!(
-        "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
-        "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
+        "# 主窗口的外观：\"system\"（跟随系统）、\"light\"（浅色）或 \"dark\"（深色，默认），在主窗口的设置里切换时记下\n",
+        "# The main window's appearance: \"system\" (follow the system), \"light\" or \"dark\" (default), saved when you switch it in the main window's settings\n"
     )
 }
 
@@ -2570,11 +2573,12 @@ mod tests {
         assert!(!parse(&again.to_string()).unwrap().software_cursor);
     }
 
-    /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
+    /// 主窗口的外观：默认深色；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
     #[test]
     fn theme_is_saved() {
         use crate::theme::Theme;
-        assert_eq!(parse("").unwrap().theme, Theme::System);
+        assert_eq!(parse("").unwrap().theme, Theme::Dark);
+        assert_eq!(parse("theme = \"system\"").unwrap().theme, Theme::System);
         assert_eq!(parse("theme = \"dark\"").unwrap().theme, Theme::Dark);
         assert_eq!(parse("theme = \"purple\"").unwrap().theme, Theme::System);
 

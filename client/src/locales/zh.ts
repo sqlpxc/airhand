@@ -128,6 +128,16 @@ export default {
   "settings.updates": "更新",
   "settings.about": "关于",
   "settings.appearance": "外观",
+  "wallpaper.title": "主页背景",
+  "wallpaper.smoke": "烟晶",
+  "wallpaper.aurora": "极光",
+  "wallpaper.iris": "鸢尾",
+  "wallpaper.photo": "选择图片",
+  "wallpaper.replace": "更换图片",
+  "wallpaper.reset": "恢复默认",
+  "wallpaper.hint": "PNG、JPEG 或 WebP，最大 32 MB。图片只保存在此设备上。",
+  "wallpaper.invalid": "无法读取这张图片，请检查格式和大小。",
+  "wallpaper.temporary": "本地存储不可用，背景更改仅本次有效。",
   "toolbar.position": "全屏悬浮条位置",
   "toolbar.hint": "全屏时，将鼠标移到所选屏幕边缘即可显示悬浮条。",
   "toolbar.top": "顶部",
@@ -283,6 +293,11 @@ export default {
 
   // 连接
   "connect.title": "连接到另一台设备",
+  "connect.short.desktop": "桌面",
+  "connect.short.viewOnly": "观看",
+  "connect.short.extension": "扩展",
+  "connect.short.application": "应用",
+  "connect.short.terminal": "终端",
   "connect.mode": "连接方式",
   "connect.desktop": "远程桌面",
   "connect.viewOnly": "仅观看",
@@ -333,8 +348,9 @@ export default {
   "connect.terminal": "远程终端",
   "connect.terminalTip": "仅命令行，不传输桌面画面。关标签后程序继续运行，再次打开可接回。",
 
-  // 我的设备（主页下面）
+  // 我的设备
   "devices.title": "我的设备",
+  "devices.actions": "{name} 的更多操作",
   "devices.recent": "最近连接",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
