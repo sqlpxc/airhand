@@ -4,7 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
-import { oriented } from "../src/lib/connection-form.ts";
+import { extensionResolution, oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -52,11 +52,16 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
   let sink: any;
+  let screenChanged: ((size: { width: number; height: number }) => void) | undefined;
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented,
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution,
+    watchLocalScreen(cb: typeof screenChanged) {
+      screenChanged = cb;
+      return () => { screenChanged = undefined; };
+    },
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
@@ -111,15 +116,16 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   });
   session.input.cursor = new LocalCursor(session.screen);
   // 也可以走真正的构造函数和输入队列。
-  const create = (mode: string, target = { server: "a:4433", link: sandbox.api }) => {
+  const create = (mode: string, target = { server: "a:4433", link: sandbox.api }, saved: any = { mouse: "game" }, extension?: any) => {
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
     sandbox.ViewScroll = class { detach() {} };
     sandbox.AudioOutput = class { enable() {} disable() {} };
     sandbox.MicCapture = class {};
     sandbox.api.view = () => session.view;
-    return new sandbox.RemoteSession(target, "123456", {}, { mouse: "game" }, null, mode);
+    return new sandbox.RemoteSession(target, "123456", {}, saved, null, mode, extension);
   };
-  return { session, create, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, create, calls, timers, store: storeState, get screenChanged() { return screenChanged; },
+    event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -1434,6 +1440,147 @@ test("仅新版本独占扩展屏可切换方向，重连使用被控端确认�
   await s.start();
   assert.deepEqual(sizes, [{ width: 1080, height: 2400 }, { width: 2400, height: 1080 }]);
   assert.equal(s.extensionRotatable, false);
+});
+
+test("桌面和仅观看恢复本地显示方式，固定倍率与 Windows 缩放互不覆盖", () => {
+  const h = sessionHarness();
+  const saved = { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false } };
+  const s = h.create("desktop", undefined, saved);
+  s.onDisplaySettingsChange = (patch: object) => Object.assign(saved, plain(patch));
+  for (const [mode, zoom] of [["native", 1.5], ["native", 1], ["localFit", 1], ["fit", 1]] as const) {
+    s.setScaleMode(mode, zoom);
+    const next = h.create("viewOnly", undefined, saved);
+    assert.deepEqual([next.scaleMode, next.zoom], [mode, zoom]);
+  }
+  assert.deepEqual(saved, { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false }, viewStyle: null });
+  assert.equal(h.calls.some(c => c[0] === "virtualDisplay"), false);
+});
+
+const windowsHello = { type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [],
+  current: 0, shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] };
+const primary = { width: 0, height: 0, scale: 0, follow: false };
+const custom = { width: 2560, height: 1440, scale: 150, follow: false };
+const displayReport = (state: string, settings = primary) => ({
+  type: "virtualDisplay", status: { settings, state, width: 1920, height: 1080, scale: 125 },
+});
+
+test("只记住用户应用的虚拟屏请求，重连等能力和独占权限，恢复一次，不用读回值覆盖", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  const changes: object[] = [];
+  s.onDisplaySettingsChange = (patch: object) => changes.push(plain(patch));
+  const sent = () => h.calls.filter(c => c[0] === "virtualDisplay").map(c => plain(c[2]));
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("shared"));
+  s.configureVirtualDisplay(custom);
+  assert.deepEqual(changes, []);
+  h.event(displayReport("prepared"));
+  s.configureVirtualDisplay(custom);
+  h.event(displayReport("ready", custom));
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+  assert.equal(s.virtualDisplay.scale, 125);
+  h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("applying"));
+  h.event(displayReport("shared"));
+  assert.deepEqual(sent(), [custom]);
+  h.event(displayReport("ready"));
+  h.event(displayReport("prepared"));
+  h.event(displayReport("scaleFailed", custom));
+  assert.deepEqual(sent(), [custom, custom]);
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+  s.configureVirtualDisplay(primary);
+  assert.deepEqual(changes.at(-1), { virtualDisplay: null });
+  h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("prepared"));
+  assert.deepEqual(sent(), [custom, custom, primary]);
+});
+
+test("从我的设备打开：虚拟屏能力早于 sid 或 Hello 也能恢复，断线重连已沿用选择则不重发", async () => {
+  for (const early of ["status", "sid"]) {
+    const h = sessionHarness();
+    const s = h.create("desktop", undefined, { virtualDisplay: custom });
+    const sent = () => h.calls.filter(c => c[0] === "virtualDisplay");
+    const opening = s.start();
+    if (early === "status") h.event(windowsHello);
+    else { h.resolve(); await opening; }
+    h.event(displayReport("prepared"));
+    assert.deepEqual(sent(), []);
+    if (early === "status") { h.resolve(); await opening; }
+    else h.event(windowsHello);
+    assert.deepEqual(sent(), [["virtualDisplay", 7, custom]]);
+    h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+    const retry = s.start();
+    h.resolve();
+    await retry;
+    h.event(windowsHello);
+    h.event(displayReport("ready", custom));
+    assert.equal(sent().length, 1);
+  }
+});
+
+test("跟随本机用当前屏幕恢复，旋转不改保存值，权限撤回或用户改选后丢弃在途读数", async () => {
+  const h = sessionHarness(async () => granted);
+  const saved = { virtualDisplay: { ...custom, follow: true } };
+  const s = h.create("desktop", undefined, saved);
+  const changes: object[] = [];
+  s.onDisplaySettingsChange = (patch: object) => changes.push(plain(patch));
+  const sent = () => h.calls.filter(c => c[0] === "virtualDisplay").map(c => plain(c[2]));
+  s.setForeground(true);
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("prepared"));
+  const portrait = { width: 1080, height: 1920, scale: 150, follow: true };
+  h.screenChanged!({ width: 8192, height: 8192 });
+  assert.deepEqual(sent(), []);
+  h.screenChanged!(portrait);
+  h.event(displayReport("ready", portrait));
+  h.screenChanged!(portrait);
+  const landscape = { ...portrait, width: 1920, height: 1080 };
+  h.screenChanged!(landscape);
+  const late = h.screenChanged!;
+  h.event(displayReport("shared", landscape));
+  assert.equal(h.screenChanged, undefined);
+  late(portrait);
+  assert.deepEqual(sent(), [portrait, landscape]);
+  assert.deepEqual(changes, []);
+  h.event(displayReport("ready", landscape));
+  const old = h.screenChanged!;
+  s.configureVirtualDisplay(custom);
+  old(portrait);
+  assert.deepEqual(sent(), [portrait, landscape, custom]);
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+});
+
+test("仅观看、扩展屏和远程应用不下发桌面虚拟屏偏好，扩展屏仍只手动改缩放", async () => {
+  for (const mode of ["viewOnly", "extension", "application"]) {
+    const h = sessionHarness(async () => granted);
+    const ext = mode === "extension" ? { width: 1080, height: 1920 } : undefined;
+    const s = h.create(mode, undefined, { virtualDisplay: custom, viewStyle: { mode: "localFit" } }, ext);
+    s.onDisplaySettingsChange = () => assert.fail("不覆盖普通桌面的选择");
+    await s.start();
+    h.event(windowsHello);
+    h.event(displayReport("ready"));
+    s.configureVirtualDisplay(custom);
+    assert.equal(h.calls.some(c => c[0] === "virtualDisplay"), false);
+    if (mode === "viewOnly") {
+      h.event({ type: "viewOnly", on: false, locked: false });
+      h.event(displayReport("prepared"));
+      assert.deepEqual(h.calls.filter(c => c[0] === "virtualDisplay"), [["virtualDisplay", 7, custom]]);
+    } else {
+      assert.equal(s.scaleMode, "fit");
+      s.setScaleMode("native");
+      if (ext) {
+        const scale = { ...primary, scale: 125 };
+        s.configureVirtualDisplay(scale);
+        assert.deepEqual(h.calls.filter(c => c[0] === "virtualDisplay"), [["virtualDisplay", 7, scale]]);
+      }
+    }
+  }
 });
 
 test("虚拟屏以被控端报告为准，旧端、共享、调整中及重连时不改显示设置", async () => {

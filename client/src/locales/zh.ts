@@ -603,7 +603,7 @@ export default {
   "virtual.scale": "Windows 系统缩放",
   "virtual.recommended": "Windows 推荐",
   "virtual.apply": "应用到虚拟屏",
-  "virtual.prepared": "本次连接中，物理屏幕隔离或无屏补屏时生效。不改变物理屏幕或隐私屏保。",
+  "virtual.prepared": "物理屏幕隔离或无屏补屏时生效。不改变物理屏幕或隐私屏保。",
   "virtual.applying": "正在调整虚拟屏…",
   "virtual.ready": "当前虚拟屏。修改可能让画面短暂停顿。",
   "virtual.deferred": "为保持隔离，不重启驱动。新分辨率将在本次连接中下次开启物理屏幕隔离时生效。",

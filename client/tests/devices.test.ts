@@ -57,6 +57,27 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
 });
 
+test("本地显示方式和虚拟屏分别按服务器与控制码保存，终端连接不覆盖，恢复默认或移除后清空", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  const virtualDisplay = { width: 2560, height: 1440, scale: 150, follow: false };
+  list = patchDevice(list, a, { virtualDisplay });
+  list = patchDevice(list, a, { viewStyle: { mode: "native", percent: 75 } });
+  list = patchDevice(list, b, { virtualDisplay: { ...virtualDisplay, scale: 125 } });
+  list = remember(list, { ...a, quality: null }, 4);
+  assert.deepEqual(list.map(d => [d.virtualDisplay?.scale, d.viewStyle]), [
+    [150, { mode: "native", percent: 75 }], [undefined, null], [125, null],
+  ]);
+  list = remember(patchDevice(list, a, { virtualDisplay: null }), a, 5);
+  assert.equal(list[0].virtualDisplay, null);
+  assert.equal(list[0].viewStyle?.mode, "native");
+  list = remember(forgetDevice(list, a), a, 6);
+  assert.equal(list[0].viewStyle, null);
+  assert.equal(list[2].virtualDisplay?.scale, 125);
+});
+
 test("自己起的名字：重连后保留；改回对方的名字或清空就是不另起名字", () => {
   let list = remember([], seen("482913"), 1);
   list = renameDevice(list, list[0], "  书房  ");

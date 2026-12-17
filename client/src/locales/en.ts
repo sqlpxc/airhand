@@ -591,7 +591,7 @@ const en: Record<MsgKey, Msg> = {
   "virtual.scale": "Windows display scale",
   "virtual.recommended": "Windows recommended",
   "virtual.apply": "Apply to virtual display",
-  "virtual.prepared": "Applies to display isolation or a headless desktop during this session, not physical monitors or the privacy screen.",
+  "virtual.prepared": "Applies to display isolation or a headless desktop, not physical monitors or the privacy screen.",
   "virtual.applying": "Adjusting virtual display…",
   "virtual.ready": "Current virtual display. Changes may briefly pause video.",
   "virtual.deferred": "To keep the display isolated, the driver won’t restart. This resolution takes effect next time you enable isolation in this session.",

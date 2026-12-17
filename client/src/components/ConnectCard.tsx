@@ -1,6 +1,7 @@
 // 一个表单、一个提交入口。切换标签时保留草稿，切换目标时绝不复用上一台设备的配对码。
 import { useEffect, useRef, useState } from "react";
-import { cancelConnect, openSession, openTerminal, resetDraft, watchLocalScreen } from "../lib/actions";
+import { cancelConnect, openSession, openTerminal, resetDraft } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import {

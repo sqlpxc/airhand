@@ -385,6 +385,10 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
+  viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
+  /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
+  virtualDisplay?: VirtualDisplaySettings | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }

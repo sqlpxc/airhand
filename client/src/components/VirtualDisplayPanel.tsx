@@ -1,23 +1,9 @@
 import { useEffect, useId, useState } from "react";
-import { watchLocalScreen } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
 import type { VirtualDisplayStatus } from "../lib/api";
 import { extensionResolution, resolutionPresets, screenResolution } from "../lib/connection-form";
 import { t } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
-
-export function useVirtualDisplayFollow(s: RemoteSession) {
-  const status = s.virtualDisplay;
-  useEffect(() => {
-    if (!status?.settings.follow || s.extension || status.state === "shared" || status.state === "applying") return;
-    return watchLocalScreen((screen) => {
-      const size = extensionResolution({ local: true, width: "", height: "" }, screen);
-      const old = status.settings;
-      if (s.virtualDisplay === status && size && (size.width !== old.width || size.height !== old.height)) {
-        s.configureVirtualDisplay({ ...old, ...size });
-      }
-    });
-  }, [s, status]);
-}
 
 export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: VirtualDisplayStatus }) {
   const id = useId();
