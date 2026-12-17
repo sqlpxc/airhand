@@ -344,7 +344,33 @@ pub enum HostMsg {
         #[n(1)]
         locked: bool,
     },
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    #[n(26)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
 }
+
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
 /// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
@@ -607,6 +633,7 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
@@ -1026,6 +1053,12 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+    },
 }
 
 impl ControllerMsg {
@@ -1045,6 +1078,7 @@ impl ControllerMsg {
             | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }

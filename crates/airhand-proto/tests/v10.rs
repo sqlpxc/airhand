@@ -346,6 +346,14 @@ fn session_messages_layout() {
         );
     }
     golden(ControllerMsg::Mic { enabled: true }, "820a81f5");
+    golden(ControllerMsg::Camera { generation: 7 }, "82158107");
+    golden(
+        HostMsg::Camera {
+            generation: 7,
+            state: CameraState::Streaming,
+        },
+        "82181a820703",
+    );
     golden(
         HostMsg::Privacy {
             state: PrivacyState::On,

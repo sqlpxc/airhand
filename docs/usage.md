@@ -71,7 +71,7 @@ On Windows Airhand is installed with its installer, either for all users or just
 - **First install**: administrator accounts choose in the installer (for all users by default). For other accounts the installer asks first: Yes runs it again as administrator (you'll need an administrator password) to install for all users; No installs just for you
 - **Upgrading, reinstalling**: the installer keeps the way Airhand was installed and doesn't ask again. The copy installed for all users needs administrator rights; other accounts get an explanation and then a prompt for an administrator password. If the tray was open before the upgrade, it opens again afterwards (when you upgrade someone's computer remotely, the connection comes back)
 - **Switching between the two**: uninstall first, then install again
-- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads) and [microphone forwarding](#microphone), but not for ordinary keyboard and mouse control
+- **Virtual USB device driver**: the installer offers [usbip-win2](https://github.com/vadimgrn/usbip-win2) if it's not already installed (both installation modes). It's required for [gamepads](#gamepads), [microphone forwarding](#microphone) and [USB video](#usb-video), but not for ordinary keyboard and mouse control
 - **Keyboard and mouse**: **Settings → This device → Prefer USB HID keyboard and mouse** is on by default on the host. With the driver installed, Airhand attaches a virtual USB keyboard and mouse when remote control starts and unplugs them after the last controller disconnects. It uses software input while the devices aren't ready, if the driver is unavailable or while blocking local input, and for Unicode text and absolute positioning across multiple monitors. To use USB HID with the privacy screen, see [Privacy mode](#privacy-mode)
   - If a game stops responding to a local gamepad after you disconnect, try turning this off. **The change applies on the next connection after all controllers disconnect.** Airhand then uses software input (`SendInput`) without plugging or unplugging a virtual keyboard and mouse. This doesn't affect gamepad or microphone forwarding. Software input can't send `Ctrl+Alt+Del`
 
@@ -414,6 +414,15 @@ See [Known limitations](limitations.md) for the details.
 Choose **Sound → Mute host speakers** in the controller toolbar, or use the session menu on a phone or TV. Leave **Play remote sound** on to listen on your device only. Turning off playback or switching tabs won’t turn the host’s speakers back on.
 
 Off by default. Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in view-only or application sessions or on mobile hosts. It mutes the default output without changing the volume. If several controllers request mute, the original mute state is restored when the last one turns it off or disconnects. Reconnecting requests mute again; sound may play briefly in between. [Device limitations](limitations.md#general)
+
+### USB video
+
+Click the camera on the remote desktop toolbar. Both switches are off by default and reset on switching connections, disconnect or reconnect. Install the driver **where the camera should appear**: usbip-win2 on Windows, or `vhci-hcd`, `uvcvideo` and USB/IP attach privileges on Linux. The unprivileged `uinput` backend cannot attach cameras.
+
+- **Send this computer’s camera** requires support on both ends and control permission. Choose **Airhand Camera** in the remote app. The controller requests camera access and sends encrypted 720p video at up to 30 fps only while an app reads it. Available from the desktop console and secure web contexts with camera access and WebCodecs. Switching to view-only stops forwarding.
+- **Use the remote screen as a local camera** is available on Windows and Linux desktop consoles. Add a Video Capture Device in OBS and choose **Airhand Screen** with device defaults. It includes the first remote display, not the toolbar, local pointer or other windows. The initial resolution is retained (up to 1080p60); later changes are scaled to fit. Minimizing the console does not pause the output. Decoded pixels stay local, with no second network stream.
+
+Other apps with camera access can also read these devices. Allow a few seconds for first-time setup. Each direction can be used by one connection at a time. For voice, enable the microphone separately.
 
 ### Microphone
 

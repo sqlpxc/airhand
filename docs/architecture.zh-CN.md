@@ -293,6 +293,12 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
 
+## USB 视频
+
+- **Airhand Camera（控制端 → 被控端）**：普通桌面会话里 `HostMsg::Camera(0, available)` 公布能力，`ControllerMsg::Camera` 用新的非零代号打开、0 关闭。必须已确认握手、允许控制并且有输入权限。被控端在工作线程插入 720p30 MJPEG 摄像头；没有读者时报告 `ready`，有读者时报告 `streaming`。只有本机开关打开、代号匹配且当前会话在前台时才允许采集。收回控制权或结束连接即拔出。
+- 控制台将 `VideoFrame` 移交给 Worker，每次只编码一张 JPEG。控制台 WebSocket 的二进制消息 `4 | sid u32 LE | generation u32 LE | JPEG` 进入 `crates/airhand-link/src/camera.rs`。反向 `Video(0)` 有独立的密钥和计数，按媒体选路发一帧一条 QUIC 流，密封单元中是代号和 JPEG。每张不超过 512 KiB；最多 4 条发送流和 8 条接收流，超时丢弃，不重放旧帧。不和输入或剪贴板共用有序队列。
+- **Airhand Screen（控制端本地）**：只抽取第 0 路已经解码的画面，不二次解码。Worker 用同一回环地址、令牌和 Origin，另连 `?screen=宽x高`，绝不把原始像素发到中转或网页控制台。摄像头被读取时才回读 NV12 或 I420；源尺寸变化时等比缩放后交给本机工作线程转成 NV12。关闭连接即拔出。两个方向共用 `host/dock.rs`，设备和开关独立。
+
 ## 手柄
 
 控制端的手柄作为有线 Xbox 360 手柄插到被控端上（见 `airhand_proto::session` 的“手柄”）：

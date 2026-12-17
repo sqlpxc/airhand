@@ -164,6 +164,12 @@ pub enum Request {
     HostMute(bool),
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
+    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
+    Camera(u32),
+    CameraFrame {
+        generation: u32,
+        jpeg: bytes::Bytes,
+    },
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
     Privacy(bool),
     /// 打开 / 关闭本会话的无线扩展屏
@@ -949,6 +955,7 @@ mod tests {
             ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Application { id: Some(7) },
             ControllerMsg::SelectDisplay { index: 1 },
             ControllerMsg::Settings(fast()),

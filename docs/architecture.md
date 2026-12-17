@@ -293,6 +293,12 @@ The controller's microphone can go the other way, into a virtual microphone on t
 
 `e2e_mic` sends a 1 kHz tone from a protocol-level controller through a real relay, deliberately drops datagrams and checks the frequency and continuity recorded from the host’s audio device on each platform. `native_mic_cleanup` checks crash recovery, disconnect and uninstall on Mac and Linux.
 
+## USB video
+
+- **Airhand Camera (controller → host)**: the desktop host advertises `HostMsg::Camera(0, available)`. After handshake confirmation and only with control permission, `ControllerMsg::Camera` selects a fresh nonzero generation, or 0 to disconnect. A worker attaches a 720p30 MJPEG camera. `ready` means attached, `streaming` means a reader is present. Capture requires a local opt-in, matching generation and the foreground connection. Losing control or disconnecting unplugs it.
+- The console transfers one `VideoFrame` at a time to its worker to encode. The binary WebSocket message `4 | sid u32 LE | generation u32 LE | JPEG` reaches `crates/airhand-link/src/camera.rs`. Reverse `Video(0)` has its own key and counter. Each image uses an independent QUIC stream on the selected media path; the generation and JPEG are authenticated together. Limits: 512 KiB per image, four outgoing and eight incoming streams. Late frames are dropped without blocking input or clipboard queues.
+- **Airhand Screen (local to the controller)**: tap the decoded first display without decoding twice. The worker opens a separate `?screen=WIDTHxHEIGHT` loopback WebSocket with the same token and Origin checks. Raw pixels never go to the relay or web console. Read back NV12 or I420 only on demand. On source resize, scale to fit and convert to NV12 on a native worker. Closing the connection unplugs the camera. Both directions share `host/dock.rs` but have separate switches and devices.
+
 ## Gamepads
 
 Gamepads on the controller are plugged into the host as wired Xbox 360 controllers (see "Gamepads" in `airhand_proto::session`):

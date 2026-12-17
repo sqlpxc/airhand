@@ -131,21 +131,29 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     // 输入事件、画面确认都是小消息，不能被 Nagle 算法攒着（本机回环也一样）
     let _ = tcp.set_nodelay(true);
     let mut relay = None;
+    #[cfg(any(windows, target_os = "linux"))]
+    let mut screen = None;
     // 拒绝时的回应是 tungstenite 定的类型
     #[allow(clippy::result_large_err)]
     let check = |req: &Request, res: Response| {
-        if gate.allows(req)
-            && let Ok(selected) = target(req)
-        {
-            relay = selected;
-            return Ok(res);
+        if gate.allows(req) {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(size) = screen_size(req) {
+                screen = Some(size);
+                return Ok(res);
+            }
+            if let Ok(selected) = target(req) {
+                relay = selected;
+                return Ok(res);
+            }
         }
         warn!(origin = ?req.headers().get(ORIGIN), "rejected a console connection");
         let mut forbidden = ErrorResponse::new(None);
         *forbidden.status_mut() = StatusCode::FORBIDDEN;
         Err(forbidden)
     };
-    let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE));
+    // tungstenite 在读到请求地址之前就要设置上限。仅屏幕回传允许大于普通控制台消息的 RGBA 帧。
+    let config = WebSocketConfig::default().max_message_size(Some(1 + 1920 * 1080 * 4));
     let accepted = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(config));
     let Ok(Ok(ws)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, accepted).await else {
         return;
@@ -157,6 +165,15 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         return;
     };
     let mut status = state.hub.subscribe();
+    // 原始像素只走这个经过同样 Origin + 令牌校验的独立本机连接，不进入中转或控制队列。
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some((w, h)) = screen {
+        tokio::select! {
+            _ = screen_camera(ws, w, h) => {}
+            _ = status.wait_for(|s| !s.console) => {}
+        }
+        return;
+    }
     let mut links = config::watch_link();
     let mut relays = config::relays::watch();
     let link = if let Some(server) = &relay {
@@ -201,6 +218,51 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn screen_size(req: &Request) -> Option<(u16, u16)> {
+    let (w, h) = req
+        .uri()
+        .query()?
+        .strip_prefix("screen=")?
+        .split_once('x')?;
+    let (w, h) = (w.parse::<u16>().ok()?, h.parse::<u16>().ok()?);
+    let valid = |n| (16..=1920).contains(&n) && n % 2 == 0;
+    (valid(w) && valid(h) && u32::from(w) * u32::from(h) <= 1920 * 1080).then_some((w, h))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+async fn screen_camera(
+    mut ws: tokio_tungstenite::WebSocketStream<TcpStream>,
+    w: u16,
+    h: u16,
+) -> Result<(), tungstenite::Error> {
+    use crate::host::camera::Camera;
+    use airhand_proto::session::CameraState;
+
+    let max = 1 + usize::from(w) * usize::from(h) * 4;
+    let status = |s: CameraState| Message::Text(serde_json::to_string(&s).unwrap().into());
+    let mut camera = match Camera::screen(w, h) {
+        Ok(c) => c,
+        Err(e) => return ws.send(status(e)).await,
+    };
+    loop {
+        tokio::select! {
+            state = camera.changed() => {
+                ws.send(status(state)).await?;
+                if !matches!(state, CameraState::Ready | CameraState::Streaming) {
+                    break;
+                }
+            }
+            m = ws.next() => match m {
+                Some(Ok(Message::Binary(frame))) if frame.len() <= max => camera.push(frame),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                _ => break,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 每个会话拿着的：macOS 在远程控制期间暂停 AWDL（本机控制别人也算，见 `awdl`）
 fn session_guard() -> Option<fn() -> console::SessionGuard> {
     #[cfg(target_os = "macos")]
@@ -215,6 +277,9 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 }
 
 fn from_tungstenite(m: Message) -> WsMessage {
+    if m.len() > MAX_MESSAGE {
+        return WsMessage::Close;
+    }
     match m {
         Message::Text(t) => WsMessage::Text(t.as_str().to_owned()),
         Message::Binary(b) => WsMessage::Binary(b),
@@ -242,6 +307,97 @@ mod tests {
         assert!(!same(b"abc", b"abd"));
         assert!(!same(b"abc", b"abcd"));
         assert!(!same(b"", b"a"));
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn raw_screen_socket_is_bounded_and_separate_from_relays() {
+        let parse = |query: &str| {
+            let req = Request::builder()
+                .uri(format!("/token?{query}"))
+                .body(())
+                .unwrap();
+            (screen_size(&req), target(&req))
+        };
+        assert_eq!(parse("screen=1920x1080"), (Some((1920, 1080)), Err(())));
+        assert_eq!(parse("screen=1920x1920").0, None);
+        assert_eq!(parse("screen=1919x1080").0, None);
+        assert_eq!(parse("screen=640x360&relay=other"), (None, Err(())));
+    }
+
+    /// 只打开 Airhand Screen，验证静态桌面的一帧经过本机 WebSocket、USB 和 DirectShow 后会原样重复。
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "needs usbip-win2 and FFmpeg"]
+    async fn screen_camera_directshow() {
+        use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let tcp = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let server = WebSocketStream::from_raw_socket(server, Role::Server, None).await;
+        let mut worker = WebSocketStream::from_raw_socket(tcp, Role::Client, None).await;
+        let task = tokio::spawn(screen_camera(server, 1920, 1080));
+        let test = async {
+            let ready = worker.next().await.unwrap().unwrap();
+            assert_eq!(ready.to_text().unwrap(), "\"ready\"");
+            let mut pixels = vec![0; 1 + 1920 * 1080 * 3 / 2];
+            for (i, p) in pixels[1..].iter_mut().enumerate() {
+                *p = (i % 251) as u8;
+            }
+            let capture = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let out = tokio::process::Command::new("ffmpeg")
+                        .kill_on_drop(true)
+                        .args([
+                            "-nostdin",
+                            "-v",
+                            "error",
+                            "-f",
+                            "dshow",
+                            "-pixel_format",
+                            "nv12",
+                            "-i",
+                            "video=Airhand Screen",
+                            "-frames:v",
+                            "3",
+                            "-c:v",
+                            "copy",
+                            "-f",
+                            "rawvideo",
+                            "-",
+                        ])
+                        .output()
+                        .await
+                        .unwrap();
+                    if out.status.success() {
+                        return out.stdout;
+                    }
+                }
+            };
+            let feed = async {
+                let state = worker.next().await.unwrap().unwrap();
+                assert_eq!(state.to_text().unwrap(), "\"streaming\"");
+                worker
+                    .send(Message::Binary(pixels.clone().into()))
+                    .await
+                    .unwrap();
+            };
+            let (video, ()) = tokio::join!(capture, feed);
+            assert_eq!(video.len(), 3 * (pixels.len() - 1));
+            assert!(
+                video
+                    .chunks_exact(pixels.len() - 1)
+                    .all(|frame| frame == &pixels[1..])
+            );
+            worker.close(None).await.unwrap();
+            task.await.unwrap().unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(20), test)
+            .await
+            .unwrap();
     }
 
     #[test]

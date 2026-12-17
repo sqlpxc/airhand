@@ -560,6 +560,7 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
 export type SessionEvent =
   | {
       type: "hello";
@@ -605,6 +606,7 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
@@ -689,6 +691,7 @@ export type Command =
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
+  | { cmd: "camera"; sid: number; generation: number }
   /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }

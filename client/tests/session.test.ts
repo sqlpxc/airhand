@@ -76,6 +76,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     },
     toProblem: (e: any) => e,
     api: {
+      kind: "desktop",
       connect: (c: any, o: any, _view: any, onEvent: any, clipboard: boolean) => {
         sink = onEvent;
         return connect ? connect(c, o.resume, o, clipboard) : new Promise(res => { resolve = res; });
@@ -84,6 +85,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
         calls.push(
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "camera" ? [c.cmd, c.sid, c.generation]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
@@ -121,6 +123,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     sandbox.ViewScroll = class { detach() {} };
     sandbox.AudioOutput = class { enable() {} disable() {} };
     sandbox.MicCapture = class {};
+    sandbox.CameraCapture = class {
+      start(generation: number) { calls.push(["cameraStart", generation]); }
+      stop() { calls.push(["cameraStop"]); }
+    };
     sandbox.api.view = () => session.view;
     return new sandbox.RemoteSession(target, "123456", {}, saved, null, mode, extension);
   };
@@ -707,6 +713,9 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   assert.equal(s.hostMute, null);
   h.event({ type: "extension", state: "off" });
   h.event({ type: "mic", state: "ready" });
+  h.event({ type: "camera", state: "available", generation: 0 });
+  s.setCameraEnabled(true);
+  assert.equal(s.cameraEnabled, false);
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
   s.setMicEnabled(true);
   s.setPrivacy(true);
@@ -730,6 +739,41 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   }
   s.dispose();
   assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
+});
+
+test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和切换连接后的请求无效", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  s.view.setScreenOutput = (gen: number) => h.calls.push(["screen", gen]);
+  Object.assign(s, { state: "live", sid: 7, foreground: true });
+  const status = (generation: number, state: string) => s.onEvent({ type: "camera", generation, state });
+  status(1, "streaming");
+  s.setCameraEnabled(true);
+  assert.equal(s.cameraEnabled, false);
+  status(0, "available");
+  s.setCameraEnabled(true);
+  status(1, "ready");
+  assert.ok(!h.calls.some(c => c[0] === "cameraStart"));
+  status(1, "streaming");
+  status(1, "streaming");
+  status(1, "ready");
+  s.setCameraEnabled(false);
+  s.setCameraEnabled(true);
+  status(1, "streaming");
+  status(2, "streaming");
+  s.setScreenEnabled(true);
+  s.onScreenStatus(1, "streaming");
+  s.setVisible(false, true);
+  assert.equal(s.videoMode, "active", "最小化不暂停 OBS");
+  s.setForeground(false);
+  status(2, "streaming");
+  s.onScreenStatus(1, "streaming");
+  assert.equal(s.screenEnabled, false);
+  assert.equal(s.cameraEnabled, false);
+  assert.equal(s.videoMode, "paused");
+  assert.deepEqual(h.calls.filter(c => c[0] === "cameraStart"), [["cameraStart", 1], ["cameraStart", 2]]);
+  assert.deepEqual(h.calls.filter(c => c[0] === "camera").map(c => c[2]), [1, 0, 2, 0]);
+  assert.deepEqual(h.calls.filter(c => c[0] === "screen"), [["screen", 1], ["screen", 0]]);
 });
 
 test("会话内切换仅观看：立即收回输入，等对方确认才恢复，不能绕过本机限制", async () => {

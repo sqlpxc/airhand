@@ -26,8 +26,8 @@ use airhand_link::host::{
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::handshake::{ExtensionResolution, SessionMode};
 use airhand_proto::session::{
-    ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
-    PrivacyState, QualitySettings, StreamView, stricter_short,
+    ByeReason, CameraState, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState,
+    Notice, PrivacyState, QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -36,6 +36,7 @@ use tokio::time::{Interval, MissedTickBehavior};
 use tracing::{info, warn};
 
 use super::audio::{self, AudioSubscription};
+use super::camera;
 use super::capture;
 use super::cursor::SharedCursor;
 use super::ending;
@@ -340,6 +341,7 @@ struct Desktop {
     /// 缺少的系统权限（macOS），见 [`super::missing_permissions`]
     missing: (bool, bool),
     mic: Mic,
+    camera: Option<camera::Camera>,
     /// 虚拟显示器：补屏、防窥（见 [`virtual_display`]）
     screens: Lease,
     /// 防窥模式的状态变了、改过显示设置
@@ -418,6 +420,7 @@ enum Tick {
     Wayland(wayland::Event),
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
     Mic(mic::Status),
+    Camera(CameraState),
     /// 别的会话放开了麦克风，或者该再找一次设备了
     MicCheck,
     /// 防窥模式的状态变了
@@ -473,6 +476,7 @@ impl Desktop {
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),
+            camera: None,
             mic: Mic {
                 input: Arc::default(),
                 wanted: false,
@@ -769,6 +773,7 @@ impl Desktop {
         if audio {
             self.subscribe_audio()?;
         }
+        self.offer_camera()?;
         self.offer_host_mute()?;
         Ok(())
     }
@@ -808,8 +813,19 @@ impl Desktop {
         Ok(())
     }
 
+    fn offer_camera(&self) -> Result<()> {
+        if camera::SUPPORTED && self.extension.is_none() && self.injector.is_some() {
+            self.out.send(&HostMsg::Camera {
+                generation: 0,
+                state: CameraState::Available,
+            })?;
+        }
+        Ok(())
+    }
+
     async fn offer_control(&mut self) -> Result<()> {
         self.offer_host_mute()?;
+        self.offer_camera()?;
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         if self.extension.is_none() {
@@ -840,6 +856,7 @@ impl Desktop {
             self.clip = None;
             self.host_mute = None;
             self.mic.wanted = false;
+            self.camera = None;
             self.mic.lease = None;
             self.mic.sent = None;
             self.gamepads = Gamepads::new(self.controller, self.session_id, self.out.clone());
@@ -1098,6 +1115,24 @@ impl Platform for Desktop {
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
+            Request::Camera(_) | Request::CameraFrame { .. }
+                if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
+            Request::Camera(0) => self.camera = None,
+            Request::Camera(generation) => {
+                if self.camera.is_none() {
+                    match camera::Camera::webcam(generation) {
+                        Ok(device) => self.camera = Some(device),
+                        Err(state) => self.out.send(&HostMsg::Camera { generation, state })?,
+                    }
+                }
+            }
+            Request::CameraFrame { generation, jpeg } => {
+                if let Some(device) = &self.camera
+                    && generation == device.generation
+                {
+                    device.push(jpeg);
+                }
+            }
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
@@ -1243,6 +1278,7 @@ impl Platform for Desktop {
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
+            state = camera::changed(&mut self.camera) => Tick::Camera(state),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
             _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
@@ -1354,6 +1390,17 @@ impl Platform for Desktop {
                 self.refresh_displays().await?;
             }
             Tick::Mic(status) => self.send_mic(status)?,
+            Tick::Camera(state) => {
+                if let Some(camera) = &self.camera {
+                    self.out.send(&HostMsg::Camera {
+                        generation: camera.generation,
+                        state,
+                    })?;
+                }
+                if !matches!(state, CameraState::Ready | CameraState::Streaming) {
+                    self.camera = None;
+                }
+            }
             Tick::Privacy => self.send_privacy()?,
             Tick::Gamepad => {
                 let status = self.gamepad_changes.borrow_and_update().clone();
@@ -1401,6 +1448,7 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.camera = None;
         if let Some(injector) = &mut self.injector {
             injector.cancel();
         }
@@ -1523,6 +1571,7 @@ mod tests {
             Request::View(view(&[1])),
             Request::Audio(true),
             Request::Mic(true),
+            Request::Camera(1),
             Request::Input(vec![InputEvent::ReleaseAll]),
         ] {
             desktop.request(request).await.unwrap();
@@ -1533,6 +1582,7 @@ mod tests {
         assert!(portal.audio);
         assert!(desktop.view.is_empty() && desktop.displays.is_empty());
         assert!(desktop.sound.is_none() && !desktop.mic.wanted);
+        assert!(desktop.camera.is_none());
         assert!(desktop.injector.is_none() && desktop.clip.is_none());
         assert!(control.try_recv().is_none());
         let closed = Tick::Wayland(wayland::Event::Closed);

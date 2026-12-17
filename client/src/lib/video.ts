@@ -28,6 +28,8 @@ interface VideoOptions {
   recovered(): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
+  /** 一帧解码完成（不包括布局变化导致的重画） */
+  presented?(): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
 }
@@ -50,6 +52,7 @@ export class VideoPlayer {
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** 最后画的一帧（重画用） */
   private last: VideoFrame | null = null;
+  private presented = false;
   private frameW = 0;
   private frameH = 0;
   /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
@@ -60,7 +63,12 @@ export class VideoPlayer {
 
   constructor(options: VideoOptions) { this.options = options; }
 
+  /** 借用到下一帧为止，不要 close。 */
+  get latest(): VideoFrame | null { return this.presented ? this.last : null; }
+
   reset() {
+    // 旧帧只允许在原画布上重画；重新绑定后的 USB 输出必须等本次连接自己的首帧。
+    this.presented = false;
     const decoder = this.decoder;
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -236,6 +244,8 @@ export class VideoPlayer {
     this.last?.close();
     this.last = frame;
     this.render(frame);
+    this.presented = true;
+    this.options.presented?.();
   }
 
   private render(frame: VideoFrame) {

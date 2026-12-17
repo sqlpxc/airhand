@@ -15,6 +15,7 @@ import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
+import { OS } from "../lib/platform";
 import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/messages";
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
@@ -23,6 +24,7 @@ import { store, useSession, useSessionTitle, useStore, type Session } from "../l
 import {
   IconAppWindow,
   IconArrowLeft,
+  IconCamera,
   IconChevron,
   IconClipboard,
   IconController,
@@ -131,6 +133,7 @@ type Menu =
   | "clipboard"
   | "audio"
   | "mic"
+  | "camera"
   | "privacy"
   | "gamepad"
   | "sessions";
@@ -212,6 +215,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
   const st = s.stats;
   const live = s.state === "live";
+  const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
+  const canOutputScreen = api.kind === "desktop" && OS !== "mac" && !s.application;
+  const videoOn = s.cameraEnabled || s.screenEnabled;
+  const videoProblem = s.cameraError || [s.cameraState, s.screenState].some(
+    (state) => state && !["available", "ready", "streaming"].includes(state));
+  const videoLabel = t(s.cameraEnabled ? "camera.sharing" : s.screenEnabled ? "camera.outputOn" : "camera.title");
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
   const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
     : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
@@ -623,6 +632,22 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </Dropdown>
             )}
           </div>}
+          {live && (canSendCamera || canOutputScreen) && (
+            <div className="menu-anchor">
+              <button type="button" className={`tb-btn icon ${videoOn ? "on" : ""}`}
+                aria-expanded={menu === "camera"} aria-label={videoLabel} title={videoLabel}
+                onClick={() => toggleMenu("camera")}>
+                <IconCamera size={17} />
+                {videoProblem ? <span className="tb-dot warn" /> : videoOn && <span className="tb-dot" />}
+              </button>
+              {menu === "camera" && (
+                <Dropdown onClose={closeMenu} className="audio-menu">
+                  {canSendCamera && <CameraSwitch s={s} output={false} />}
+                  {canOutputScreen && <CameraSwitch s={s} output />}
+                </Dropdown>
+              )}
+            </div>
+          )}
           {s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
@@ -975,6 +1000,35 @@ function audioHint(s: RemoteSession): string {
 }
 
 /** 麦克风打开了、但声音没发过去（本机采集不了，或者对方现在接不了） */
+function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
+  const id = useId();
+  const state = output ? s.screenState : s.cameraState;
+  const on = output ? s.screenEnabled : s.cameraEnabled;
+  const hint = () => {
+    if (!output && s.cameraError) return t(`camera.local.${s.cameraError}` as const);
+    switch (state) {
+      case "ready": return t(output ? "camera.screenReady" : "camera.ready");
+      case "streaming": return t(output ? "camera.screenLive" : "camera.live");
+      case "noDriver": return t(output ? "camera.driverHere" : "camera.driverThere");
+      case "noPermission": return t(output ? "camera.permissionHere" : "camera.permissionThere");
+      case "busy": return t("camera.busy");
+      case "failed": return t("camera.failed");
+      default: return t(on ? "camera.starting" : output ? "camera.screenHint" : "camera.hint");
+    }
+  };
+  return (
+    <label className="dd-item toggle" htmlFor={id}>
+      <span>
+        <span id={`${id}-label`}>{t(output ? "camera.screen" : "camera.send")}</span>
+        <span id={`${id}-hint`} className="muted small block" aria-live="polite">{hint()}</span>
+      </span>
+      <input id={id} type="checkbox" className="switch" checked={on}
+        aria-labelledby={`${id}-label`} aria-describedby={`${id}-hint`}
+        onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
+    </label>
+  );
+}
+
 function micProblem(s: RemoteSession): boolean {
   return s.micError !== null || (s.micEnabled && s.micState !== "ready");
 }

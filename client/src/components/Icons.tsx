@@ -143,6 +143,11 @@ export const IconVolumeOff = (p: P) =>
     </>,
   );
 /** 麦克风（把本机的麦克风发给对方） */
+export const IconCamera = (p: P) => base(p, <>
+  <rect x="2.5" y="5.5" width="13" height="13" rx="3" />
+  <path d="M15.5 10 21.5 6.5v11L15.5 14" />
+</>);
+
 export const IconMic = (p: P) =>
   base(
     p,

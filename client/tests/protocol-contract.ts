@@ -76,6 +76,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "camera",
+      "generation": 7,
+      "sid": 3
+    },
+    {
       "cmd": "privacy",
       "on": true,
       "sid": 3
