@@ -34,22 +34,42 @@ function fakeLockDocument(canvas: any) {
   return () => { delete (globalThis as any).document; };
 }
 
-test("macOS 触控板轻点：pointerdown 的 buttons 是 0（WebKit 读硬件此刻的状态），照样发出按下和松开", async () => {
+function recordMouseButtons() {
   const { canvas, fire } = fakeCanvas();
   const sent: string[] = [];
   const input = new RemoteInput(canvas, () => true, events => {
     for (const e of events) if (e.type === "mouseButton") sent.push(`${e.button}${e.down ? "+" : "-"}`);
   });
   input.interactive = true;
-  fire("pointerdown", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
-  fire("pointerup", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
-  // 右键轻点（双指轻点）也一样；左键按着时右键的轻点不能把左键松开
-  fire("pointerdown", { button: 0, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
-  fire("pointerdown", { button: 2, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
-  fire("pointerup", { button: 2, buttons: 1, clientX: 10, clientY: 10, pointerId: 1 });
-  fire("pointerup", { button: 0, buttons: 0, clientX: 10, clientY: 10, pointerId: 1 });
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 10, clientY: 10 };
+  return { input, fire, at, sent };
+}
+
+for (const [gesture, button, remote] of [["单指", 0, "left"], ["双指", 2, "right"]] as const) {
+  test(`macOS 触控板${gesture}轻点：WebKit 的 buttons 是 0，照样发出按下和松开`, async () => {
+    const { input, fire, at, sent } = recordMouseButtons();
+    const tap = { ...at, button, buttons: 0 };
+    fire("pointerdown", tap);
+    await Promise.resolve();
+    assert.deepEqual(sent, [`${remote}+`]);
+    fire("pointerup", tap);
+    await Promise.resolve();
+    assert.deepEqual(sent, [`${remote}+`, `${remote}-`]);
+    input.dispose();
+  });
+}
+
+test("按住左键再点击右键：右键的按下和松开都通过 pointermove 上报，不松开左键", async () => {
+  const { input, fire, at, sent } = recordMouseButtons();
+  fire("pointerdown", { ...at, button: 0, buttons: 1 });
+  fire("pointermove", { ...at, button: 2, buttons: 3 });
+  fire("pointermove", { ...at, button: 2, buttons: 1 });
   await Promise.resolve();
-  assert.deepEqual(sent, ["left+", "left-", "left+", "right+", "right-", "left-"]);
+  assert.deepEqual(sent, ["left+", "right+", "right-"]);
+  fire("pointerup", { ...at, button: 0, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent, ["left+", "right+", "right-", "left-"]);
+  input.dispose();
 });
 
 test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单发出的按键", async () => {
