@@ -131,6 +131,9 @@ pub enum ToAgent {
     EndTerminal {
         number: u32,
     },
+    SetUsbKeyboardMouse {
+        on: bool,
+    },
     /// 虚拟显示器渲染显卡。被控端核对名称并保存后，通过 HostStatus 通知托盘。
     SetVirtualDisplayGpu {
         gpu: String,
@@ -382,6 +385,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             });
         }
         ToAgent::EndTerminal { number } => terminal::host().terminate(number),
+        ToAgent::SetUsbKeyboardMouse { on } => {
+            let hub = hub.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::host::set_usb_keyboard_mouse(&hub, on))
+                    .await;
+        }
         ToAgent::SetVirtualDisplayGpu { gpu } => {
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -759,6 +768,13 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(true));
         assert!(crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(false);
+
+        for on in [false, true] {
+            send_line(&mut w, &ToAgent::SetUsbKeyboardMouse { on })
+                .await
+                .unwrap();
+            assert_eq!(next().await.host.usb_keyboard_mouse, Some(on));
+        }
 
         // 托盘和服务只交换策略、方式、有没有图片和保存结果，状态中没有图片内容。
         use crate::config::PrivacyPolicy;

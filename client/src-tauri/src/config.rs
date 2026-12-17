@@ -178,6 +178,9 @@ pub struct Settings {
     pub theme: crate::theme::Theme,
     /// 控制端在远程画面上自行绘制光标，默认用系统指针。
     pub software_cursor: bool,
+    /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
+    #[cfg(windows)]
+    pub usb_keyboard_mouse: bool,
     /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
     pub privacy_policy: PrivacyPolicy,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
@@ -233,6 +236,8 @@ impl Default for Settings {
             language: None,
             theme: crate::theme::Theme::System,
             software_cursor: false,
+            #[cfg(windows)]
+            usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
             privacy_saver: crate::host::virtual_display::saver::supported(),
@@ -366,6 +371,10 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        s.usb_keyboard_mouse = v;
     }
     s.privacy_policy = PrivacyPolicy::from_doc(&doc);
     #[cfg(windows)]
@@ -923,6 +932,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
         put_software_cursor(&mut doc, on);
     }
+    #[cfg(windows)]
+    if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        put_usb_keyboard_mouse(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1265,6 +1278,24 @@ fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
             "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_usb_keyboard_mouse(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_usb_keyboard_mouse(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_usb_keyboard_mouse(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "usb_keyboard_mouse", toml_edit::value(on), || {
+        tr!(
+            "# Windows 被控端优先使用 USB HID 键鼠（默认开启）。关闭后不接入虚拟键鼠，只用 SendInput\n",
+            "# Prefer USB HID keyboard and mouse on Windows hosts (on by default). Turn off to use SendInput without attaching a virtual keyboard and mouse\n"
         )
     });
 }
@@ -2121,6 +2152,26 @@ mod tests {
         // 别的账户 / 别的电脑加密的密钥打不开：当作没有控制码
         let foreign = "[code]\ncode = 123456\nsecret = \"AAAA\"\n";
         assert_eq!(parse(foreign).unwrap().code(), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn usb_keyboard_mouse_defaults_on_and_is_independent_of_privacy() {
+        assert!(parse(&template()).unwrap().usb_keyboard_mouse);
+        let invalid = parse("usb_keyboard_mouse = 'false'").unwrap();
+        assert!(invalid.usb_keyboard_mouse);
+        let mut doc = regenerate(None).unwrap();
+        put_privacy_saver_usb(&mut doc, true);
+        for on in [false, true] {
+            put_usb_keyboard_mouse(&mut doc, on);
+            let text = doc.to_string();
+            assert_eq!(text.matches("usb_keyboard_mouse = ").count(), 1);
+            assert_eq!(parse(&text).unwrap().usb_keyboard_mouse, on);
+            doc = regenerate(Some(&text)).unwrap();
+            let saved = parse(&doc.to_string()).unwrap();
+            assert_eq!(saved.usb_keyboard_mouse, on);
+            assert!(saved.privacy_saver_usb);
+        }
     }
 
     #[cfg(windows)]

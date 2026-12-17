@@ -355,7 +355,7 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.viewOnly != null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
+      {(host.viewOnly != null || host.lockOnEnd !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.viewOnly != null && (
             <ToggleRow
@@ -400,7 +400,22 @@ function HostPage({ host }: { host: HostState }) {
               </div>
             </Row>
           )}
-          {host.privacySettings && <PrivacyRows value={host.privacySettings} vdd={host.virtualDisplayGpu != null} />}
+          {host.usbKeyboardMouse != null && (
+            <ToggleRow
+              title={t("usbKeyboardMouse.title")}
+              desc={t("usbKeyboardMouse.hint")}
+              checked={host.usbKeyboardMouse}
+              waitForHost
+              onChange={(on) => hostAction({ cmd: "setUsbKeyboardMouse", on })}
+            />
+          )}
+          {host.privacySettings && (
+            <PrivacyRows
+              value={host.privacySettings}
+              vdd={host.virtualDisplayGpu != null}
+              usbEnabled={host.usbKeyboardMouse !== false}
+            />
+          )}
           {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}
           {host.preventSleep !== null && (
             <ToggleRow
@@ -500,7 +515,11 @@ async function privacyImage(file: File): Promise<string> {
   });
 }
 
-function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySettings"]>; vdd: boolean }) {
+function PrivacyRows({ value, vdd, usbEnabled }: {
+  value: NonNullable<HostState["privacySettings"]>;
+  vdd: boolean;
+  usbEnabled: boolean;
+}) {
   const t = useT();
   const id = useId();
   const picker = useRef<HTMLInputElement>(null);
@@ -586,12 +605,15 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
           <label htmlFor={`${id}-saver-usb`}>
             <input
               id={`${id}-saver-usb`} type="checkbox" name="privacy_saver_usb"
-              checked={value.saverUsb} aria-describedby={`${id}-usb-hint`} aria-disabled={busy}
+              checked={value.saverUsb} aria-describedby={`${id}-usb-hint`}
+              disabled={!usbEnabled} aria-disabled={busy || !usbEnabled}
               onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
             />
             {t("privacySettings.saverUsb")}
           </label>
-          <div className="row-desc" id={`${id}-usb-hint`}>{t("privacySettings.saverUsbHint")}</div>
+          <div className="row-desc" id={`${id}-usb-hint`}>
+            {t(usbEnabled ? "privacySettings.saverUsbHint" : "privacySettings.saverUsbDisabled")}
+          </div>
         </div>
       )}
       {showMethod && value.saver && (

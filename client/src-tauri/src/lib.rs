@@ -496,6 +496,10 @@ enum Action {
         number: u32,
     },
     #[cfg(windows)]
+    SetUsbKeyboardMouse {
+        on: bool,
+    },
+    #[cfg(windows)]
     SetVirtualDisplayGpu {
         gpu: String,
     },
@@ -604,6 +608,19 @@ fn do_action(app: &AppHandle, action: Action) {
             Some(Hosting::InProcess(_)) => host::terminal::host().terminate(number),
             #[cfg(windows)]
             Some(Hosting::Service(link)) => link.send(winsvc::ipc::ToAgent::EndTerminal { number }),
+            None => {}
+        },
+        #[cfg(windows)]
+        Action::SetUsbKeyboardMouse { on } => match &state.services.lock().unwrap().host {
+            Some(Hosting::Service(link)) => {
+                link.send(winsvc::ipc::ToAgent::SetUsbKeyboardMouse { on });
+            }
+            Some(Hosting::InProcess(_)) => {
+                let hub = state.hub.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    host::set_usb_keyboard_mouse(&hub, on)
+                });
+            }
             None => {}
         },
         #[cfg(windows)]

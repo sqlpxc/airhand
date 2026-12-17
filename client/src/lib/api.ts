@@ -242,6 +242,8 @@ export interface HostState {
   viewOnly: boolean | null;
   waylandMode?: "portal" | "remember" | "wlr" | null;
   terminals: LocalTerminal[];
+  /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
+  usbKeyboardMouse: boolean | null;
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
   /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
@@ -278,6 +280,7 @@ export type HostAction =
   | { cmd: "setViewOnly"; on: boolean }
   | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
   | { cmd: "endTerminal"; number: number }
+  | { cmd: "setUsbKeyboardMouse"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }

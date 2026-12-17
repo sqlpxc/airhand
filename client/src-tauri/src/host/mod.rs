@@ -132,6 +132,28 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
 }
 
+/// 同时控制桌面的会话共用键鼠。只在创建新的一套时读取，不在改设置时插拔设备。
+#[cfg(windows)]
+static USB_KEYBOARD_MOUSE: std::sync::LazyLock<Mutex<bool>> =
+    std::sync::LazyLock::new(|| Mutex::new(config::settings().usb_keyboard_mouse));
+
+#[cfg(windows)]
+fn usb_keyboard_mouse() -> bool {
+    *USB_KEYBOARD_MOUSE.lock().unwrap()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_usb_keyboard_mouse(hub: &StatusHub, on: bool) {
+    // 多个托盘可以同时修改：按保存顺序更新偏好和界面。
+    let mut preference = USB_KEYBOARD_MOUSE.lock().unwrap();
+    if let Err(e) = config::save_usb_keyboard_mouse(on) {
+        warn!("can't save the USB keyboard and mouse setting: {e:#}");
+        return;
+    }
+    *preference = on;
+    hub.send_modify(|s| s.host.usb_keyboard_mouse = Some(on));
+}
+
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
 /// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
@@ -203,6 +225,10 @@ impl HostService {
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
         #[cfg(windows)]
+        let usb_keyboard_mouse = Some(usb_keyboard_mouse());
+        #[cfg(not(windows))]
+        let usb_keyboard_mouse = None;
+        #[cfg(windows)]
         let virtual_display_gpu =
             virtual_display::available().then(virtual_display::gpu::preference);
         #[cfg(not(windows))]
@@ -215,11 +241,13 @@ impl HostService {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
+                || s.host.usb_keyboard_mouse != usb_keyboard_mouse
                 || s.host.virtual_display_gpu != virtual_display_gpu
                 || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.usb_keyboard_mouse = usb_keyboard_mouse;
             s.host.virtual_display_gpu = virtual_display_gpu;
             s.host.privacy_settings = privacy_settings;
             changed
