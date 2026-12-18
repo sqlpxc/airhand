@@ -6,6 +6,8 @@
 
 Double-click to run (on Windows install it first, see [Windows installation](#windows-installation)). Airhand's **main window** opens, and a tray icon appears in the bottom-right corner (on macOS in the menu bar at the top of the screen, on Linux in the top bar / panel status area). Grey means not connected to the server, coloured means connected. Closing the main window keeps Airhand running in the tray, so the computer can still be controlled; when Airhand starts with Windows (or at sign-in) it only goes to the tray, without opening the window. Opening Airhand again while it's running brings the main window back.
 
+When you reopen the main window from the tray or restart Airhand, it returns to the last size you set. Maximizing, minimizing or going full screen doesn't change the saved size.
+
 On the desktop **Home** page, **This device** shows the details needed to connect to this computer. To connect to another device, see [Controller](#controller).
 
 On desktop and in the web console, **Settings → General → Home wallpaper** lets you pick a preset or a local image (PNG, JPEG or WebP, up to 32 MB). The desktop app saves the wallpaper for the signed-in user and restores it when you reopen the window from the tray or restart the app. The web console stores it in the current browser. Switching back to a preset removes the saved copy, not the original image. This does not change the remote desktop or the host's privacy screen.
@@ -140,6 +142,8 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | macOS | `~/Library/Application Support/app.airhand.client/config.toml` |
 | Linux | `$XDG_CONFIG_HOME/airhand/config.toml`, by default `~/.config/airhand/config.toml` |
 
+The main window size (`window-size.json`) and Home wallpaper (`wallpaper`) are saved per user under `%LOCALAPPDATA%\app.airhand.client\` on Windows or alongside `config.toml` on macOS and Linux. Resetting the wallpaper deletes the `wallpaper` file.
+
 | Key | Description |
 |---|---|
 | `server` | Relay server `host:port`; without it, the address built into the program. Can also be changed in Settings → Server (see "Relay server" under [Controller](#controller)), taking effect right away; changing it back to the built-in address removes this line |
@@ -155,7 +159,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `usb_keyboard_mouse` | Windows host: `true` by default to prefer USB HID. Set to `false` to skip attaching a virtual keyboard and mouse, including with the privacy screen |
 | `privacy_saver_usb` | Windows privacy screen: only applies when `usb_keyboard_mouse` is on. `true` allows USB HID and local input when ready. Defaults to `false` (block local input). Doesn't affect physical display isolation |
 | `virtual_display_gpu` | Windows: the GPU that renders the [virtual display](#virtual-display), selected in Settings → This device. Omit or leave blank for automatic selection. When editing by hand, put the full DXGI name (case-insensitive) before the first table (such as `[code]`), e.g. `virtual_display_gpu = "NVIDIA GeForce RTX 4080"`. Set it to `"default"` to let the driver choose. If the name doesn't match, Airhand logs a warning and lets the driver choose |
-| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"` (default), written when you switch it in Settings → General. The desktop app stores the Home wallpaper separately as `wallpaper` under `%LOCALAPPDATA%\app.airhand.client\` on Windows or alongside `config.toml` on macOS and Linux. Resetting the wallpaper deletes this file |
+| `theme` | The main window's appearance: `"system"`, `"light"` or `"dark"` (default), written when you switch it in Settings → General |
 | `lock_on_end` | Lock the screen when the remote control ends (see [Host](#host-default)): written when you switch **Lock the screen when remote control ends** in the tray menu or Settings → This device. Without it Airhand doesn't lock the screen (`false`) |
 | `remote_terminal` | Allow the [remote terminal](#remote-terminal): written when you switch **Allow remote terminal** in Settings → This device. Without it, allowed (`true`) |
 | `host_view_only` | Allow viewing only. Defaults to `false`. When on, overrides individual permissions such as `remote_terminal` |

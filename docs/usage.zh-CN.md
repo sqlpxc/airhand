@@ -6,6 +6,8 @@
 
 双击运行（Windows 要先安装，见 [Windows 安装版](#windows-安装版)），打开的是 Airhand 的**主窗口**，同时右下角（macOS 是屏幕顶部的菜单栏，Linux 是顶栏 / 任务栏的状态区）出现托盘图标：灰色表示没连上服务器，彩色表示已连接。关掉主窗口之后 Airhand 一直在托盘里运行，本机照样能被控制；开机（登录时）自动启动的 Airhand 只在托盘里，不打开窗口。Airhand 已经在运行时再打开一次，就是把主窗口拿出来。
 
+调整主窗口大小后，从托盘重新打开或重启 Airhand 时会恢复上次的大小。最大化、最小化和全屏不会覆盖普通窗口的大小。
+
 桌面版**主页**的“本机”区域显示别人连接这台电脑所需的信息。要连接其他设备，见[控制端](#控制端)。
 
 桌面版和网页控制台都可以在**设置 → 通用 → 主页背景**中切换内置背景，或选择本机图片（PNG、JPEG、WebP，最大 32 MB）。桌面版为当前登录用户保存背景，从托盘重开窗口或重启程序后仍会恢复；网页版保存在当前浏览器中。换回内置背景会移除保存的图片副本，不会删除原图。它不影响远程画面，也不是被控端的防窥图片。
@@ -140,6 +142,8 @@ Airhand 的设置保存在 `config.toml` 里（里面有注释），Windows 自�
 | macOS | `~/Library/Application Support/app.airhand.client/config.toml` |
 | Linux | `$XDG_CONFIG_HOME/airhand/config.toml`，默认 `~/.config/airhand/config.toml` |
 
+主窗口大小（`window-size.json`）和主页背景（`wallpaper`）按用户保存：Windows 在 `%LOCALAPPDATA%\app.airhand.client\`，macOS 和 Linux 与 `config.toml` 同目录。恢复默认背景会删除 `wallpaper` 文件。
+
 | 键 | 说明 |
 |---|---|
 | `server` | 中转服务器 `host:port`；不设置时使用编译进程序的地址。也可以在设置 → 服务器里改（见[控制端](#控制端)的“中转服务器”），马上生效；改回编译进程序的地址时这一项会被去掉 |
@@ -155,7 +159,7 @@ Airhand 的设置保存在 `config.toml` 里（里面有注释），Windows 自�
 | `usb_keyboard_mouse` | Windows 被控端：默认 `true`，优先使用 USB HID 键鼠。`false` 时不接入虚拟键鼠，隐私屏保下也一样 |
 | `privacy_saver_usb` | Windows 隐私屏保：`usb_keyboard_mouse` 开启时才生效。`true` 时允许使用 USB HID，设备就绪后本机键鼠也能操作。默认 `false`，拦截本机键鼠。不影响物理屏幕隔离 |
 | `virtual_display_gpu` | Windows：[虚拟显示器](#虚拟显示器)的渲染显卡，在设置 → 本机里选择。留空或省略时自动选择。手动编辑时在第一个表（如 `[code]`）之前写完整的 DXGI 名称，不分大小写，例如 `virtual_display_gpu = "NVIDIA GeForce RTX 4080"`。填 `"default"` 交给驱动选择；找不到指定的显卡时也交给驱动选择，并在日志里警告 |
-| `theme` | 主窗口的外观：`"system"`（跟随系统）、`"light"`（浅色）或 `"dark"`（深色，默认），在设置 → 通用里切换时写入。桌面版的主页背景另存为 `wallpaper`：Windows 在 `%LOCALAPPDATA%\app.airhand.client\`，macOS 和 Linux 与 `config.toml` 同目录。恢复默认背景会删除该文件 |
+| `theme` | 主窗口的外观：`"system"`（跟随系统）、`"light"`（浅色）或 `"dark"`（深色，默认），在设置 → 通用里切换时写入 |
 | `lock_on_end` | 远程控制结束后锁屏（见[被控端](#被控端默认)）：在托盘菜单或设置 → 本机里切换**结束远程后锁屏**时写入。没有这一项就是 `false`（不锁屏） |
 | `remote_terminal` | 允许[远程终端](#远程终端)：在设置 → 本机里切换**允许远程终端**时写入。没有这一项就是 `true`（允许） |
 | `host_view_only` | 本机仅允许观看，默认 `false`。开启时优先于 `remote_terminal` 等单项设置 |
