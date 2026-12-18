@@ -36,6 +36,26 @@ final class SessionTests: XCTestCase {
         XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: saved).doubleTapKeyboard)
     }
 
+    func testCodeModeDoesNotChangeSavedDeviceAction() throws {
+        let computer = SavedDevice(code: "123456", name: "Desk", hostOs: "Windows 11")
+        let tablet = SavedDevice(code: "345678", name: "Tablet", hostOs: "iPadOS 18")
+        var settings = AppSettings()
+        for mode in ConnectMode.allCases {
+            settings.codeMode = mode
+            settings = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+            XCTAssertEqual(settings.codeMode, mode)
+            XCTAssertEqual(settings.preferViewOnly, mode == .viewOnly)
+            XCTAssertEqual(settings.preferTerminal, mode == .terminal)
+            XCTAssertEqual(settings.preferExtension, mode == .extend)
+            XCTAssertEqual(computer.defaultMode, .control)
+            XCTAssertEqual(tablet.defaultMode, .viewOnly)
+        }
+        for key in ConnectMode.allCases.map(\.rawValue) + ["control_hint", "extension_short", "menu_more"] {
+            XCTAssertNotNil(L.zhTable[key], key)
+            XCTAssertNotNil(L.enTable[key], key)
+        }
+    }
+
     func testAutoPrivacyIsOptInForExistingDevices() throws {
         let original = SavedDevice(code: "482913", name: "Mac", hostOs: "macOS")
         let data = try JSONEncoder().encode(original)

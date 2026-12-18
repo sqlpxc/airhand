@@ -331,7 +331,6 @@
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
     <string name="terminal_open">Open terminal</string>
-    <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal × %1$d · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
@@ -454,6 +453,7 @@
     <string name="virtual_scale_failed">Windows couldn’t apply this scale. Try the recommended value or check custom scaling in Windows.</string>
     <string name="virtual_shared">Changes are unavailable while multiple controllers share the display.</string>
     <string name="extension_mode">Extend display</string>
+    <string name="extension_short">Extend</string>
     <string name="extension_resolution">Second display resolution</string>
     <string name="extension_local">Match this screen</string>
     <string name="extension_custom">Custom</string>

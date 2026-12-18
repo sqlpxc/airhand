@@ -322,7 +322,6 @@
     <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
     <string name="terminal_open">打开终端</string>
-    <string name="terminal_computer_only">只有电脑支持终端</string>
     <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
     <string name="terminal_active">终端 × %1$d · 点按返回</string>
     <string name="terminal_opening">正在打开终端…</string>
@@ -445,6 +444,7 @@
     <string name="virtual_scale_failed">Windows 未能应用此缩放。请尝试推荐值，或检查系统自定义缩放。</string>
     <string name="virtual_shared">多台控制端共用时不能更改虚拟屏。</string>
     <string name="extension_mode">扩展屏幕</string>
+    <string name="extension_short">扩展屏幕</string>
     <string name="extension_resolution">扩展屏分辨率</string>
     <string name="extension_local">使用本机屏幕分辨率</string>
     <string name="extension_custom">自定义</string>
