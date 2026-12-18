@@ -64,7 +64,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     return;
   }
   if (st.draft.busy) return;
-  // 从主页发起新连接，不沿用旧标签里临时打开的声音或关闭的防窥。标签内重连仍保留本次选择。
+  // 从主页发起新连接，不沿用旧标签里临时切换的播放、被控端静音或防窥。标签内重连仍保留本次选择。
   if (dup) store.remove(dup.id);
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
@@ -254,6 +254,8 @@ export const renameDevice = (id: devices.DeviceId, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, id, name));
 export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
+export const setAutoHostMute = (id: devices.DeviceId, autoHostMute: boolean) =>
+  setDevices(devices.patchDevice(store.get().devices, id, { autoHostMute }));
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

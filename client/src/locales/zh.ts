@@ -361,7 +361,7 @@ export default {
   "devices.recent": "最近连接",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
-  "devices.saveFailed": "未能保存设备或偏好。重新打开控制台后，请检查自动防窥设置。",
+  "devices.saveFailed": "未能保存设备或偏好。重新打开控制台后，请检查自动防窥和被控端静音设置。",
   "devices.empty": "连接成功后，设备会自动保存在这里，方便下次连接。",
   "devices.clearSearch": "清除搜索",
   "devices.search": "搜索名称或控制码",
@@ -375,6 +375,8 @@ export default {
   "devices.terminal": "打开终端（不传画面）",
   "devices.autoPrivacy": "连接时自动开启防窥模式",
   "devices.autoPrivacyHint": "下次远程控制时按对方设置尝试开启。请确认防窥已开启后再操作。",
+  "devices.autoHostMute": "连接时自动静音被控端",
+  "devices.autoHostMuteHint": "下次远程控制时尝试静音对方的默认输出，不影响本机播放。",
 
   // 画质预设
   "preset.saver": "省流",

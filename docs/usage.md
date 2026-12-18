@@ -171,7 +171,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
 | `[controller]` | Maintained by Airhand: the main window's (the controller's) end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize this controller by it; delete it and you'll have to pair again |
-| `[[device]]` | **My devices** on Home: names, quality, automatic privacy mode `auto_privacy` (off by default), view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
+| `[[device]]` | **My devices** on Home: names, quality, automatic privacy mode `auto_privacy` and host speaker mute `auto_host_mute` (both off by default), view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
 
 - Restart Airhand after editing settings by hand (Quit, then open it again); settings changed in the main window's Settings take effect right away. Airhand keeps your edits and comments when it saves the code or devices
 - **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. If the running app has a copy of the previous configuration, it restores settings including this computer's control code, the server address and fingerprint, autostart (on macOS, the record of Open at login), the UI language, privacy policy and method, end-to-end identities, paired controllers and My devices
@@ -435,7 +435,11 @@ To start quietly, turn off **Settings → General → Play remote sound when con
 
 Choose **Sound → Mute host speakers** in the controller toolbar, or use the session menu on a phone or TV. Leave **Play remote sound** on to listen on your device only. Turning off playback or switching tabs won’t turn the host’s speakers back on.
 
-Off by default. Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in view-only or application sessions or on mobile hosts. It mutes the default output without changing the volume. If several controllers request mute, the original mute state is restored when the last one turns it off or disconnects. Reconnecting requests mute again; sound may play briefly in between. [Device limitations](limitations.md#general)
+**To mute a specific computer automatically**, choose **My devices → … → Mute host speakers when connecting** on the controller (off by default). On Android phones tap **⋮**; on iPhone or iPad long-press the device. In the web console, use **Recent connections**. Reloading the page clears this preference. It applies to new remote desktop control sessions only, not view-only, remote app, extended display or terminal sessions. Reconnects use the current session’s setting. Toggling mute in a session doesn’t change the saved preference.
+
+Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in view-only or application sessions or on mobile hosts. It mutes the default output without changing the volume. If several controllers request mute, the original mute state is restored when the last one turns it off or disconnects.
+
+**Sound may play briefly when connecting or reconnecting.** The controller waits for the host to report support before requesting mute. Before playing audio, check the Sound menu for confirmation and any errors. [Device limitations](limitations.md#general)
 
 ### USB video
 

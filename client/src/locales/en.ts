@@ -351,7 +351,7 @@ const en: Record<MsgKey, Msg> = {
   "devices.title": "My devices",
   "devices.actions": "More actions for {name}",
   "devices.recent": "Recent connections",
-  "devices.saveFailed": "Couldn't save devices or preferences. Check your privacy settings next time you open the console.",
+  "devices.saveFailed": "Couldn't save devices or preferences. Check your privacy and host mute settings next time you open the console.",
   "devices.none": "No connections yet",
   "devices.hintWeb": "This list clears when you reload the page.",
   "devices.empty": "Devices you connect to are saved here for one-click access.",
@@ -367,6 +367,8 @@ const en: Record<MsgKey, Msg> = {
   "devices.terminal": "Open a terminal (no screen)",
   "devices.autoPrivacy": "Start privacy mode when connecting",
   "devices.autoPrivacyHint": "Requests privacy mode on the next remote desktop connection, subject to the host’s settings. Check that it’s on before you start working.",
+  "devices.autoHostMute": "Mute host speakers when connecting",
+  "devices.autoHostMuteHint": "On your next remote desktop connection, mute the host’s default output if supported. You can still listen here.",
 
   "preset.saver": "Data saver",
   "preset.saver.desc": "720p · 24fps · 1.2 Mbps, for mobile networks",

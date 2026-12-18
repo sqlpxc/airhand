@@ -78,6 +78,7 @@
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
     <string name="device_auto_privacy">Start privacy mode when connecting</string>
+    <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="copy_code">Copy control code</string>
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>

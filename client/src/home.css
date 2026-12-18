@@ -533,9 +533,9 @@
 }
 .device-sub { gap: 5px; color: var(--text-2); white-space: nowrap; font-size: .87em; font-variant-numeric: tabular-nums; }
 .device-sub span:not(.ellipsis) { flex-shrink: 0; }
-.device-auto-privacy { display: inline-flex; color: var(--primary); }
-.device-privacy { flex: 1 0 100%; min-width: 0; }
-.device-privacy .row { padding: 8px; gap: 10px; }
+.device-pref-icon { display: inline-flex; color: var(--primary); }
+.device-preferences { flex: 1 0 100%; min-width: 0; }
+.device-preferences .row { padding: 8px; gap: 10px; }
 .device-actions {
   flex: 1 0 100%;
   flex-wrap: wrap;

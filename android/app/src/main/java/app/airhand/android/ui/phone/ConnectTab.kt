@@ -128,7 +128,7 @@ private val DeviceAction.label get() = when (this) {
 }
 
 private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
-private val OsKind.canOpenTerminal get() = this != OsKind.ANDROID && this != OsKind.IOS
+private val OsKind.isComputer get() = this != OsKind.ANDROID && this != OsKind.IOS
 
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
@@ -513,12 +513,13 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
                 onConnect = { mode ->
-                    if (mode == null && !os.canOpenTerminal) {
+                    if (mode == null && !os.isComputer) {
                         scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
                     } else go(d.code, mode)
                 },
                 onAction = { confirming = d to it },
                 onAutoPrivacy = { app.devices.setAutoPrivacy(d.code, it) },
+                onAutoHostMute = { app.devices.setAutoHostMute(d.code, it) },
                 onCancel = { waitingTerminals[d.code]?.let { app.endTerminal(it) } ?: app.endSession() },
                 onRename = { renaming = d },
                 onCopy = {
@@ -813,6 +814,7 @@ private fun DeviceRow(
     onConnect: (Mode?) -> Unit,
     onAction: (DeviceAction) -> Unit,
     onAutoPrivacy: (Boolean) -> Unit,
+    onAutoHostMute: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -840,7 +842,7 @@ private fun DeviceRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val action = stringResource(when (primary) {
-                null -> if (os.canOpenTerminal) R.string.terminal else R.string.terminal_computer_only
+                null -> if (os.isComputer) R.string.terminal else R.string.terminal_computer_only
                 Mode.VIEW_ONLY -> R.string.view_only
                 Mode.EXTENSION -> R.string.extension_mode
                 else -> R.string.control
@@ -878,18 +880,24 @@ private fun DeviceRow(
                         )
                     }
 
-                    if (os != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onConnect(Mode.CONTROL) }
-                    item(R.string.view_only, Icons.Outlined.Visibility) { onConnect(Mode.VIEW_ONLY) }
-                    if (os.canOpenTerminal) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
-                    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                        item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
+                    @Composable
+                    fun preference(label: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
                         DropdownMenuItem(
-                            modifier = Modifier.semantics { toggleableState = ToggleableState(d.autoPrivacy) },
-                            text = { Text(stringResource(R.string.device_auto_privacy)) },
-                            leadingIcon = { Checkbox(checked = d.autoPrivacy, onCheckedChange = null) },
-                            onClick = { onAutoPrivacy(!d.autoPrivacy) },
+                            modifier = Modifier.semantics { toggleableState = ToggleableState(checked) },
+                            text = { Text(stringResource(label)) },
+                            leadingIcon = { Checkbox(checked = checked, onCheckedChange = null) },
+                            onClick = { onChange(!checked) },
                         )
                     }
+
+                    if (os != OsKind.IOS) item(R.string.control, Icons.Outlined.Computer) { onConnect(Mode.CONTROL) }
+                    item(R.string.view_only, Icons.Outlined.Visibility) { onConnect(Mode.VIEW_ONLY) }
+                    if (os.isComputer) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
+                    if (os == OsKind.WINDOWS || os == OsKind.MAC) {
+                        item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
+                        preference(R.string.device_auto_privacy, d.autoPrivacy, onAutoPrivacy)
+                    }
+                    if (os.isComputer) preference(R.string.device_auto_host_mute, d.autoHostMute, onAutoHostMute)
 
                     val actions = DeviceAction.forHost(os)
                     if (actions.isNotEmpty()) HorizontalDivider()

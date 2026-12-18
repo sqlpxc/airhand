@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoPrivacy } from "../lib/actions";
+import {
+  forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoHostMute, setAutoPrivacy,
+} from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { devicePlatform, deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
@@ -12,7 +14,7 @@ import { ToggleRow } from "./SettingsView";
 import devicesIllustration from "./devices.svg";
 import {
   IconAndroid, IconApple, IconAppWindow, IconHistory, IconLayers, IconLinux, IconMonitor,
-  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconWindows,
+  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconVolumeOff, IconWindows,
 } from "./Icons";
 
 const DEVICE_ICONS = {
@@ -137,6 +139,8 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
   const platform = session?.hostPlatform ?? devicePlatform(device.os);
   const canUsePrivacy = platform === "windows" || platform === "mac";
+  // 有些 Linux 发行版的名称识别不出来。实际请求要等对方报告支持静音。
+  const isComputer = platform !== "android" && platform !== "ios";
   const Icon = DEVICE_ICONS[platform];
   const preset = device.quality && matchPreset(device.quality);
   const status = session
@@ -148,8 +152,13 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
     <span className="device-sub">
       {session && <span className={`dot ${session.state}`} />}
       {mode === "desktop" && !session && canUsePrivacy && device.autoPrivacy && (
-        <span className="device-auto-privacy" title={t("devices.autoPrivacy")}>
+        <span className="device-pref-icon" title={t("devices.autoPrivacy")}>
           <IconShield size={14} /><span className="visually-hidden">{t("devices.autoPrivacy")}</span>
+        </span>
+      )}
+      {mode === "desktop" && !session && isComputer && device.autoHostMute && (
+        <span className="device-pref-icon" title={t("devices.autoHostMute")}>
+          <IconVolumeOff size={14} /><span className="visually-hidden">{t("devices.autoHostMute")}</span>
         </span>
       )}
       <span>{fmtCode(device.code)}</span>
@@ -222,13 +231,21 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
         }}><IconMore size={21} /></button>
       {expanded && (
         <div className="device-actions" ref={actions} onClick={() => setExpanded(false)}>
-          {canUsePrivacy && (
-            <div className="device-privacy" onClick={(e) => e.stopPropagation()}>
+          {isComputer && (
+            <div className="device-preferences" onClick={(e) => e.stopPropagation()}>
+              {canUsePrivacy && (
+                <ToggleRow
+                  title={t("devices.autoPrivacy")}
+                  desc={t("devices.autoPrivacyHint")}
+                  checked={device.autoPrivacy === true}
+                  onChange={(on) => setAutoPrivacy(device, on)}
+                />
+              )}
               <ToggleRow
-                title={t("devices.autoPrivacy")}
-                desc={t("devices.autoPrivacyHint")}
-                checked={device.autoPrivacy === true}
-                onChange={(on) => setAutoPrivacy(device, on)}
+                title={t("devices.autoHostMute")}
+                desc={t("devices.autoHostMuteHint")}
+                checked={device.autoHostMute === true}
+                onChange={(on) => setAutoHostMute(device, on)}
               />
             </div>
           )}

@@ -65,7 +65,7 @@ function Main() {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     let live = true;
-    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥设置。
+    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥和静音设置。
     void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
       console.warn("can't load relay servers", e);
       return undefined;

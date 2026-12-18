@@ -358,6 +358,8 @@ data class SavedDevice(
     val swapCtrlCommand: Boolean = false,
     /** 只在新建远程控制会话时请求防窥。 */
     val autoPrivacy: Boolean = false,
+    /** 新建远程控制会话时请求静音对方的默认输出。 */
+    val autoHostMute: Boolean = false,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -371,6 +373,7 @@ data class SavedDevice(
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
         .put("autoPrivacy", autoPrivacy)
+        .put("autoHostMute", autoHostMute)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -383,6 +386,7 @@ data class SavedDevice(
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
             autoPrivacy = o.opt("autoPrivacy") == true,
+            autoHostMute = o.opt("autoHostMute") == true,
         )
     }
 }
@@ -436,6 +440,11 @@ class DeviceStore(context: Context) {
     @Synchronized
     fun setAutoPrivacy(code: String, on: Boolean) {
         set(_flow.value.map { if (it.code == code) it.copy(autoPrivacy = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoHostMute(code: String, on: Boolean) {
+        set(_flow.value.map { if (it.code == code) it.copy(autoHostMute = on) else it })
     }
 
     @Synchronized

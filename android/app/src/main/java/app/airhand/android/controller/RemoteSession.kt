@@ -147,7 +147,7 @@ class RemoteSession(
     val audioOn = MutableStateFlow(app.settings.value.audio)
     data class HostMute(val on: Boolean, val failed: Boolean)
     val hostMute = MutableStateFlow<HostMute?>(null)
-    @Volatile private var hostMuteWanted = false
+    @Volatile private var hostMuteWanted = initialMode == Mode.CONTROL && saved?.autoHostMute == true
     val avSyncOn = MutableStateFlow(app.settings.value.avSync)
 
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */

@@ -404,6 +404,12 @@ struct ConnectView: View {
                                     set: { app.devices.setAutoPrivacy(d.code, on: $0) }
                                 ))
                             }
+                            if !d.os.isPhone {
+                                Toggle(L.t("device_auto_host_mute"), isOn: Binding(
+                                    get: { d.autoHostMute == true },
+                                    set: { app.devices.setAutoHostMute(d.code, on: $0) }
+                                ))
+                            }
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                             Button {
                                 UIPasteboard.general.string = Code.format(d.code)

@@ -213,7 +213,7 @@ export class RemoteSession implements GamepadTarget {
   /** 对方报告本会话的静音请求，null = 还没收到或不支持。和本机播放、标签页前后台无关。 */
   hostMute: boolean | null = null;
   hostMuteFailed = false;
-  private hostMuteWanted = false;
+  private hostMuteWanted: boolean;
   /** 音画同步开关（用户设置；实际只在播放声音时生效） */
   avSync = false;
   /** 对方能不能接本机的麦克风（hello 之后对方会说）；对方的版本旧、还没说时为 null：不显示麦克风 */
@@ -402,6 +402,7 @@ export class RemoteSession implements GamepadTarget {
     }
     // 只在新建会话时应用默认值。重连时 start() 使用会话内的实际选择。
     this.audioEnabled = !this.application && store.get().playRemoteSound;
+    this.hostMuteWanted = mode === "desktop" && saved?.autoHostMute === true;
     this.privacyWanted = mode === "desktop" && saved?.autoPrivacy === true;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;

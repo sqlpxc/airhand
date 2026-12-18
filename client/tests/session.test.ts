@@ -1946,6 +1946,64 @@ test("被控端静音和声音播放独立；只在对方支持时发送，重�
   assert.equal(s.audioEnabled, true);
 });
 
+test("自动静音只用于普通远程桌面，等被控端确认支持后才请求，不依赖本机播放", async () => {
+  const h = sessionHarness();
+  const saved = { autoHostMute: true, os: "Ubuntu 24.04" };
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  const offer = () => h.event({ type: "hostMute", on: false, failed: false });
+  for (const mode of ["application", "extension", "viewOnly", "desktop"]) {
+    const size = mode === "extension" ? { width: 1280, height: 720 } : undefined;
+    const s = h.create(mode, undefined, mode === "desktop" ? { autoPrivacy: true } : saved, size);
+    const connecting = s.start();
+    h.resolve();
+    await connecting;
+    offer();
+    s.dispose();
+  }
+  assert.deepEqual(sent(), []);
+
+  h.store.playRemoteSound = false;
+  const s = h.create("desktop", undefined, saved);
+  const connecting = s.start();
+  offer(); // 能力先于 sid 到达。
+  assert.deepEqual(sent(), []);
+  h.resolve();
+  await connecting;
+  assert.deepEqual(sent(), [["hostMute", 7, true]]);
+  assert.equal(s.hostMute, false, "发出请求不等于已经静音");
+  h.event({ type: "hostMute", on: true, failed: false });
+  assert.equal(s.hostMute, true);
+  assert.equal(s.audioEnabled, false);
+  assert.equal(s.privacyWanted, false);
+  s.dispose();
+});
+
+test("自动静音：临时取消后重连不重开，下次新建桌面仍会请求", async () => {
+  const h = sessionHarness(async () => granted);
+  const saved = { autoHostMute: true };
+  const sent = () => h.calls.filter((c) => c[0] === "hostMute");
+  const report = (on: boolean) => h.event({ type: "hostMute", on, failed: false });
+  const s = h.create("desktop", undefined, saved);
+  await s.start();
+  assert.deepEqual(sent(), [], "不支持的被控端不会收到静音命令");
+  report(false);
+  report(true);
+  assert.equal(s.audioEnabled, true);
+  s.setHostMute(false);
+  report(false);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  report(false);
+  assert.deepEqual(sent(), [["hostMute", 7, true], ["hostMute", 7, false]]);
+  s.dispose();
+
+  const next = h.create("desktop", undefined, saved);
+  await next.start();
+  report(false);
+  assert.deepEqual(sent().slice(2), [["hostMute", 7, true]]);
+  next.dispose();
+});
+
 test("只有普通远程桌面在首次握手请求自动防窥，临时关闭后重连不重开", async () => {
   const privacy: boolean[] = [];
   const h = sessionHarness(async (_code, _resume, opts) => {

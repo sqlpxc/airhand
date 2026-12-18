@@ -77,6 +77,7 @@
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>
     <string name="device_auto_privacy">连接时自动开启防窥模式</string>
+    <string name="device_auto_host_mute">连接时自动静音被控端</string>
     <string name="copy_code">复制控制码</string>
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
