@@ -351,7 +351,7 @@ fn show_console_window(app: &AppHandle) {
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
         #[cfg(target_os = "macos")]
         let builder = builder
-            .initialization_script(format!("window.__AIRHAND_METAL__ = {};", metal::enabled()))
+            .initialization_script(metal::decoder_script())
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));

@@ -88,6 +88,9 @@ export type ScaleMode = (typeof SCALE_MODES)[number];
 export const ZOOM_LEVELS = [0.5, 0.75, 1.5, 2, 2.5, 3, 3.5, 4] as const;
 const MIN_ZOOM = ZOOM_LEVELS[0];
 const MAX_ZOOM = ZOOM_LEVELS[ZOOM_LEVELS.length - 1];
+// 短时 GPU/解码器故障先回到可用的 Canvas。持续失败时停止重试，不能因刚出首帧就重置预算。
+const NATIVE_RETRY_MS = [500, 2000, 5000];
+const NATIVE_STABLE_MS = 30_000;
 
 export interface Stats {
   fps: number;
@@ -294,9 +297,15 @@ export class RemoteSession implements GamepadTarget {
   private nativeRect: VideoRect | null = null;
   private nativeViewport = "";
   private nativeGeneration = 0;
-  private nativeFailed = false;
+  nativeAvailable = false;
+  private nativePrepared = false;
+  private nativeReadyAt?: number;
+  private nativeFailures = 0;
+  private nativeRetry?: ReturnType<typeof setTimeout>;
   private nativeTimeout?: ReturnType<typeof setTimeout>;
   metalFps: number | null = null;
+  /** 最后向被控端请求的编码。与用户的偏好、被控端实际选中的编码都可能不同。 */
+  private requestedCodec?: Codec;
   /** 每一路画面的 canvas（第 i 项是第 i 路，要看哪一路之前建好、交给 Worker） */
   private readonly canvases: HTMLCanvasElement[] = [];
   /** 每一路画面的 canvas 在哪个窗口里（第 i 项是第 i 路；null = 主窗口，见 placeCanvases） */
@@ -579,6 +588,7 @@ export class RemoteSession implements GamepadTarget {
     // 开始时的画质、要不要声音、看哪几个显示器在端到端握手里就告诉对方：它一开始就按这个建编码器，
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
     const sent = this.effectiveSettings();
+    this.requestedCodec = sent.codec;
     const audio = this.audioEnabled && this.foreground;
     const view = this.extension ? [] : this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
@@ -623,7 +633,7 @@ export class RemoteSession implements GamepadTarget {
     this.pairing = null;
     this.connectedOnce = true;
     this.sid = info.sid;
-    this.nativeFailed = false;
+    this.nativeFailures = 0;
     if (clipboard && this.viewOnly) this.command({ cmd: "clipboardSync", sid: info.sid, enabled: false });
     this.hostName = info.hostName;
     this.hostOs = info.hostOs;
@@ -974,7 +984,7 @@ export class RemoteSession implements GamepadTarget {
       }
       case "closed":
         if (this.disposed) return;
-        this.stopNative();
+        this.stopNative(false);
         this.annotationGeneration = 0;
         this.annotating = false;
         this.syncVirtualDisplay(null);
@@ -1025,20 +1035,23 @@ export class RemoteSession implements GamepadTarget {
    * 关键帧 Worker 已经要了。
    */
   private onUndecodable(codec: Codec) {
+    if (this.nativePrepared) return; // 接管前 WebCodecs 的迟到回调
     if (codec === "h264") {
       this.notice = { kind: "h264Undecodable" };
       this.emit();
       return;
     }
-    const decoders = store.get().decoders.filter((c) => c !== codec);
-    store.setDecoders(decoders);
-    if (this.settings.codec === codec) {
-      const to = bestCodec(decoders, this.hostCodecs);
+    const { webDecoders, nativeDecoders } = store.get();
+    const web = webDecoders.filter((c) => c !== codec);
+    if (webDecoders.includes(codec)) store.setWebDecoders(web);
+    if (this.settings.codec === codec && !nativeDecoders.includes(codec)) {
+      const to = bestCodec(web, this.hostCodecs);
       console.warn(`can't decode ${codec} here, switching to ${to}`);
       this.notice = { kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] };
       this.updateSettings({ ...this.settings, codec: to });
-    } else {
-      console.warn(`can't decode ${codec} here`);
+    } else if (!web.includes(this.settings.codec)) {
+      // 用户偏好在原生上仍然可用。仅本次 Canvas 播放临时改格式，不覆盖设备偏好。
+      this.refreshCodec();
     }
   }
 
@@ -1213,16 +1226,21 @@ export class RemoteSession implements GamepadTarget {
 
   /** 只有 macOS 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
   private updateNative() {
-    if (!(globalThis as { __AIRHAND_METAL__?: boolean }).__AIRHAND_METAL__) return;
-    if (this.disposed || this.nativeFailed || this.state !== "live" || this.sid === null ||
+    const { nativeDecoders, enhance } = store.get();
+    if (!nativeDecoders.length) return;
+    this.nativeAvailable = false;
+    if (this.disposed || this.nativeFailures > NATIVE_RETRY_MS.length || this.state !== "live" || this.sid === null ||
         this.mainVideo !== "active" || !this.interactive || !this.hostEl || this.application ||
         this.syncOn || this.screenEnabled || this.popouts.size || this.streamCount !== 1 ||
-        this.canvasHome[0] || store.get().enhance !== "off") return this.stopNative();
+        this.canvasHome[0] || enhance !== "off") return this.stopNative();
     const r = this.canvases[0].getBoundingClientRect();
     const host = this.hostEl.getBoundingClientRect();
     // 画面大于滚动区时由浏览器裁切。其余情况只在布局变化时把最终的矩形交给 AppKit。
     if (!r.width || !r.height || r.width > host.width + 0.5 || r.height > host.height + 0.5 ||
         !innerWidth || !innerHeight) return this.stopNative();
+    this.nativeAvailable = true;
+    if (!nativeDecoders.includes(this.settings.codec)) return this.stopNative();
+    if (this.nativeRetry !== undefined) return;
     const next = { x: r.left / innerWidth, y: r.top / innerHeight, w: r.width / innerWidth, h: r.height / innerHeight };
     const prev = this.nativeRect;
     // 全屏或等比缩放时相对位置可能完全相同，但 AppKit 仍要重新量一次设备像素。
@@ -1230,37 +1248,73 @@ export class RemoteSession implements GamepadTarget {
     if (prev && viewport === this.nativeViewport &&
         prev.x === next.x && prev.y === next.y && prev.w === next.w && prev.h === next.h) return;
     if (!prev) {
-      const generation = ++this.nativeGeneration;
-      // 窗口正在关闭、没有首帧或驱动卡住时不能一直等在透明画面上。
-      this.nativeTimeout = setTimeout(() => this.nativeStatus(generation, { state: "failed" }), 3000);
+      ++this.nativeGeneration;
+      this.watchNative();
     }
     this.nativeRect = next;
     this.nativeViewport = viewport;
     this.view.setNativeVideo(this.nativeGeneration, next);
   }
 
-  private stopNative() {
+  /** 由主线程独立观察：首帧超时，或显示线程连定期统计也发不出来。静止画面仍有统计。 */
+  private watchNative() {
+    clearTimeout(this.nativeTimeout);
+    const generation = this.nativeGeneration;
+    this.nativeTimeout = setTimeout(() => this.nativeStatus(generation, { state: "failed" }), 3000);
+  }
+
+  private stopNative(restoreCodec = true) {
+    clearTimeout(this.nativeRetry);
+    this.nativeRetry = undefined;
     if (!this.nativeRect) return;
+    const wasPrepared = this.nativePrepared;
+    this.nativePrepared = false;
+    this.nativeReadyAt = undefined;
     this.nativeRect = null;
     this.metalFps = null;
     clearTimeout(this.nativeTimeout);
     this.canvases[0].classList.remove("metal-ready");
-    this.view.setNativeVideo(this.nativeGeneration, null);
+    // 先切换编码，再让 Worker 接手并请求关键帧。旧编码的在途包仍需确认，但不能送进 WebCodecs。
+    if (wasPrepared && restoreCodec && !this.disposed) this.refreshCodec();
+    this.view.setNativeVideo(this.nativeGeneration, null, store.get().webDecoders);
   }
 
   private nativeStatus(generation: number, status: NativeVideoStatus) {
     if (!this.nativeRect || generation !== this.nativeGeneration) return;
+    if (status.state === "prepared") {
+      if (this.nativePrepared) return;
+      this.nativePrepared = true;
+      this.refreshCodec();
+      return;
+    }
     if (status.state === "stats") {
       this.metalFps = status.presentedFps;
       this.decodeMs = status.decodeMs;
+      if (this.nativeReadyAt !== undefined) {
+        this.watchNative();
+        if (status.presentedFps > 0 && performance.now() - this.nativeReadyAt >= NATIVE_STABLE_MS) {
+          this.nativeFailures = 0;
+        }
+      }
       return;
     }
-    clearTimeout(this.nativeTimeout);
     if (status.state === "failed") {
-      this.nativeFailed = true; // 本次连接不再重试，避免来回切换解码器
       this.stopNative();
+      const delay = NATIVE_RETRY_MS[this.nativeFailures++];
+      if (delay === undefined) {
+        this.nativeAvailable = false;
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (this.nativeRetry !== timer || this.nativeGeneration !== generation) return;
+        this.nativeRetry = undefined;
+        this.updateNative(); // 重新检查前台、模式和窗口尺寸；新一代从关键帧开始
+      }, delay);
+      this.nativeRetry = timer;
       return;
     }
+    this.nativeReadyAt ??= performance.now();
+    this.watchNative();
     this.frames[0] = { w: status.width, h: status.height };
     this.canvases[0].classList.add("metal-ready");
     this.videoRecovered();
@@ -1883,8 +1937,15 @@ export class RemoteSession implements GamepadTarget {
   }
 
   updateSettings(s: QualitySettings) {
+    const codecChanged = this.settings.codec !== s.codec;
     this.settings = s;
     this.pushSettings();
+    if (codecChanged) {
+      this.nativeFailures = 0;
+      clearTimeout(this.nativeRetry);
+      this.nativeRetry = undefined;
+      this.updateNative();
+    }
     this.emit();
     this.onSettingsChange?.(this);
   }
@@ -1894,7 +1955,7 @@ export class RemoteSession implements GamepadTarget {
    * 例如 Mac 被控端没有 AV1 编码器：请求 AV1 时对方自己只会回退到 H.264，这里改为请求 HEVC。
    */
   private fitCodec() {
-    const decoders = store.get().decoders;
+    const decoders = this.application ? store.get().webDecoders : store.get().decoders;
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) return;
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
   }
@@ -1906,6 +1967,11 @@ export class RemoteSession implements GamepadTarget {
    */
   private effectiveSettings(): QualitySettings {
     const s = { ...this.settings };
+    // 握手、初始化和回退期间仍由 Worker 负责画面。只有收到 prepared 后才请求原生专属格式。
+    const { nativeDecoders, webDecoders } = store.get();
+    if (!this.nativePrepared && nativeDecoders.includes(s.codec) && !webDecoders.includes(s.codec)) {
+      s.codec = bestCodec(webDecoders, this.hostCodecs);
+    }
     // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
     // 不算画质：保存的画质里就算带着也不用
     delete s.drawCursor;
@@ -1922,7 +1988,13 @@ export class RemoteSession implements GamepadTarget {
 
   private pushSettings() {
     if (this.sid === null) return;
-    this.command({ cmd: "settings", sid: this.sid, settings: this.effectiveSettings() });
+    const settings = this.effectiveSettings();
+    this.requestedCodec = settings.codec;
+    this.command({ cmd: "settings", sid: this.sid, settings });
+  }
+
+  private refreshCodec() {
+    if (this.effectiveSettings().codec !== this.requestedCodec) this.pushSettings();
   }
 
   /** 只看对方的第 index 个显示器（它在单独的窗口里的话先放回来） */

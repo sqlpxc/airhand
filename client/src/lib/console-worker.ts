@@ -37,7 +37,7 @@ export type ToWorker =
   | { t: "drop"; id: number }
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
-  | { t: "nativeVideo"; id: number; generation: number; rect: VideoRect | null }
+  | { t: "nativeVideo"; id: number; generation: number; rect: VideoRect | null; webDecoders?: Codec[] }
   | { t: "nativePrepared"; id: number; ch: number; generation: number }
   /** 通道 ch（connect 时选的）的媒体包交给画面 id：这个画面之前的通道作废，解码器、缓冲从头开始 */
   | { t: "bind"; ch: number; id: number }
@@ -92,6 +92,8 @@ interface Chan {
   ch: number;
   native: boolean;
   surface?: number;
+  /** 刚从原生切回时，等 Canvas 能解的关键帧。只约束第 0 路。 */
+  returning?: Codec[];
   view: View;
   /** connect 回复之后才知道 */
   sid: number | null;
@@ -281,6 +283,13 @@ function onBinary(buf: ArrayBuffer) {
       if (h && screen) {
         // 切换前已经在 WebSocket 上的包仍要确认，但不能再送进旧解码器。
         if (stream === 0 && chan.native) break;
+        if (stream === 0 && chan.returning) {
+          if (!h.key || !chan.returning.includes(h.codec)) {
+            view.requestKeyframe(0);
+            break;
+          }
+          chan.returning = undefined;
+        }
         // 换应用时仍确认上一窗口的在途帧，但绝不交给新窗口的解码器。
         if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
         screen.seen = true;
@@ -374,18 +383,22 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "nativeVideo": {
       const chan = view.chan;
       if (!chan || chan.sid === null) return;
+      const screen = view.screens.get(0)!;
       if (m.t === "nativeVideo") {
         if (!m.rect && chan.surface !== m.generation) return;
         send(JSON.stringify({ cmd: "videoLayout", ch: chan.ch, generation: m.generation, rect: m.rect }));
         chan.surface = m.rect ? m.generation : undefined;
         if (m.rect) return; // 准备好前照常解码；位置变化也不用重建解码器
+        // 即使 prepared 通知和取消交错，Rust 也可能已经接走几帧，必须从新关键帧恢复。
+        if (chan.native) screen.video.dispose();
         chan.native = false;
+        chan.returning = m.webDecoders;
       } else {
         if (chan.ch !== m.ch || chan.surface !== m.generation || chan.native) return;
+        screen.video.dispose();
         chan.native = true;
+        chan.returning = undefined;
       }
-      const screen = view.screens.get(0)!;
-      screen.video.dispose();
       // 必须排在切换命令之后；上一个解码器刚要过的关键帧可能在切换前就已经交给了它。
       screen.keyAt = -Infinity;
       view.requestKeyframe(0);

@@ -34,6 +34,7 @@ import ConsoleWorker from "./console-worker?worker";
 /** 仅桌面版主窗口，坐标相对 WebView 的宽高。 */
 export interface VideoRect { x: number; y: number; w: number; h: number }
 export type NativeVideoStatus =
+  | { state: "prepared" }
   | { state: "ready"; width: number; height: number }
   | { state: "stats"; decodeMs: number; presentedFps: number }
   | { state: "failed" };
@@ -73,7 +74,7 @@ export interface MediaView {
   addCanvas(stream: number, canvas: HTMLCanvasElement, firstSeq?: number): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
-  setNativeVideo(generation: number, rect: VideoRect | null): void;
+  setNativeVideo(generation: number, rect: VideoRect | null, webDecoders?: Codec[]): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -82,7 +83,7 @@ type Incoming =
   | { type: "reply"; id: number; ok?: unknown; err?: Problem }
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
-  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus | { state: "prepared" } }
+  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus }
   | { type: "hostOnline"; code: number }
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
@@ -332,10 +333,10 @@ export class ConsoleLink {
       case "nativeVideo": {
         const view = this.chans.get(msg.ch)?.view;
         if (!view) return;
+        // 如果要启用只有原生能解的格式，先按新格式发 settings，再让 Worker 请求关键帧。
+        this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
         if (msg.status.state === "prepared") {
           this.post({ t: "nativePrepared", id: view.id, ch: msg.ch, generation: msg.generation });
-        } else {
-          this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
         }
         return;
       }
@@ -450,7 +451,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
-      setNativeVideo: (generation, rect) => this.post({ t: "nativeVideo", id, generation, rect }),
+      setNativeVideo: (generation, rect, webDecoders) => this.post({ t: "nativeVideo", id, generation, rect, webDecoders }),
       dispose: () => {
         this.views.delete(id);
         this.post({ t: "drop", id });

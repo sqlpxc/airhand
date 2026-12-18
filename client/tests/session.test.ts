@@ -4,6 +4,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
+import { bestCodec, codecUsable, decoderSupport } from "../src/lib/codec.ts";
 import { ApplicationWindow } from "../src/lib/application-window.ts";
 import { extensionResolution, oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
@@ -57,7 +58,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false, playRemoteSound: true };
+  const storeState: any = { enhance: "off", ...decoderSupport(["h264"], []), softwareCursor: false, playRemoteSound: true };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -66,7 +67,8 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
-    store: { get: () => storeState },
+    store: { get: () => storeState, setWebDecoders: (web: any) =>
+      Object.assign(storeState, decoderSupport(web, storeState.nativeDecoders)) },
     // 手柄：记下交给了哪个会话、震动、要重发
     MAX_PADS: 4,
     gamepads: {
@@ -137,11 +139,18 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
-test("Metal：仅当前桌面、收到原生首帧才露出画面，迟到的就绪不能覆盖回退", () => {
-  const { session: s, sandbox, store } = sessionHarness();
-  Object.assign(sandbox, { innerWidth: 1920, innerHeight: 1200, devicePixelRatio: 2 });
+function metalHarness() {
+  const { session: s, sandbox, store, calls } = sessionHarness();
+  const pending = new Map<number, { fn: () => void; ms: number }>();
+  let id = 0, now = 0;
+  Object.assign(sandbox, { innerWidth: 1920, innerHeight: 1200, devicePixelRatio: 2, bestCodec, codecUsable,
+    performance: { now: () => now },
+    setTimeout(fn: () => void, ms: number) { pending.set(++id, { fn, ms }); return id; },
+    clearTimeout(key: number) { pending.delete(key); },
+  });
   Object.assign(s, {
-    sid: 1, state: "live", interactive: true, nativeGeneration: 0,
+    sid: 1, state: "live", interactive: true, nativeGeneration: 0, nativeFailures: 0,
+    settings: { codec: "h264" }, hostCodecs: ["av1", "h265", "h264"],
     hostEl: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
   });
   const classes = new Set<string>();
@@ -152,7 +161,20 @@ test("Metal：仅当前桌面、收到原生首帧才露出画面，迟到的就
   s.layout = () => s.updateNative();
   s.updateNative();
   assert.deepEqual(layouts, [], "网页和非 macOS 平台不请求原生画面");
-  sandbox.__AIRHAND_METAL__ = true;
+  Object.assign(store, decoderSupport(["h265", "h264"], ["av1", "h264"]));
+  const fire = (ms: number) => {
+    assert.equal(pending.size, 1);
+    const [key, timer] = [...pending][0];
+    assert.equal(timer.ms, ms);
+    pending.delete(key);
+    now += ms;
+    timer.fn();
+  };
+  return { s, store, calls, layouts, classes, pending, fire, advance: (ms: number) => { now += ms; } };
+}
+
+test("Metal：仅当前桌面、收到原生首帧才露出画面，迟到的就绪不能覆盖回退", () => {
+  const { s, store, layouts, classes } = metalHarness();
   s.updateNative();
   s.updateNative();
   assert.deepEqual(layouts, [[1, { x: 0, y: 0.1, w: 1, h: 0.9 }]]);
@@ -175,8 +197,94 @@ test("Metal：仅当前桌面、收到原生首帧才露出画面，迟到的就
   s.updateNative();
   s.nativeStatus(3, { state: "failed" });
   s.updateNative();
-  assert.deepEqual(layouts.at(-1), [3, null], "失败后不反复尝试");
+  assert.deepEqual(layouts.at(-1), [3, null], "失败后不能因布局变化立即重试");
   assert.equal(classes.size, 0);
+});
+
+test("Metal：首帧及显示线程超时回退；连续失败有限退避，短暂就绪不刷新预算", () => {
+  const { s, layouts, fire, pending } = metalHarness();
+  s.updateNative();
+  s.nativeStatus(1, { state: "stats", decodeMs: 0, presentedFps: 0 });
+  fire(3000); // 只有统计，没有首帧
+  assert.deepEqual(layouts.at(-1), [1, null]);
+  fire(500);
+  assert.equal(layouts.at(-1)[0], 2);
+  s.nativeStatus(1, { state: "failed" });
+  s.nativeStatus(2, { state: "ready", width: 1920, height: 1080 });
+  fire(3000); // 显示线程卡住，连统计也没了
+  fire(2000);
+  s.nativeStatus(3, { state: "failed" });
+  fire(5000);
+  s.nativeStatus(4, { state: "failed" });
+  s.updateNative();
+  assert.deepEqual(layouts.map(([generation, r]) => r ? generation : -generation), [1,-1,2,-2,3,-3,4,-4]);
+  assert.equal(pending.size, 0);
+  s.updateSettings({ codec: "av1" });
+  assert.equal(layouts.at(-1)[0], 5, "用户更换格式后可重试");
+});
+
+test("Metal：稳定播放后重置预算；转到后台取消重试，旧定时器和旧几何不再生效", () => {
+  const { s, fire, advance, pending, layouts } = metalHarness();
+  s.updateNative();
+  s.nativeStatus(1, { state: "failed" });
+  fire(500);
+  s.nativeStatus(2, { state: "ready", width: 1920, height: 1080 });
+  for (let i = 0; i < 31; ++i) {
+    advance(1000);
+    s.nativeStatus(2, { state: "stats", decodeMs: 3, presentedFps: 119 });
+  }
+  s.nativeStatus(2, { state: "failed" });
+  const old = [...pending.values()][0];
+  assert.equal(old.ms, 500);
+  s.mainVideo = "paused";
+  s.updateNative();
+  assert.equal(pending.size, 0);
+  s.mainVideo = "active";
+  old.fn();
+  assert.deepEqual(layouts.at(-1), [2, null]);
+  s.updateNative();
+  s.nativeStatus(3, { state: "failed" });
+  s.stopNative();
+  assert.equal(pending.size, 0);
+});
+
+test("Metal：仅原生支持 AV1 时，准备和回退用 HEVC，恢复后重新请求 AV1，不覆盖用户偏好", () => {
+  const { s, calls, fire, store, layouts } = metalHarness();
+  s.settings.codec = "av1";
+  s.fitCodec();
+  assert.equal(s.effectiveSettings().codec, "h265");
+  s.updateNative();
+  s.nativeStatus(1, { state: "prepared" });
+  s.nativeStatus(1, { state: "failed" });
+  fire(500);
+  s.nativeStatus(1, { state: "prepared" });
+  s.nativeStatus(2, { state: "prepared" });
+  s.syncOn = true;
+  s.updateNative();
+  assert.deepEqual(calls.map((c: any) => c[2].codec), ["av1", "h265", "av1", "h265"]);
+  assert.equal(s.settings.codec, "av1");
+  s.onUndecodable("h265");
+  assert.equal(calls.at(-1)[2].codec, "h264");
+  assert.deepEqual(store.decoders, ["av1", "h264"]);
+  assert.equal(s.settings.codec, "av1");
+  s.syncOn = false;
+  s.updateNative();
+  Object.assign(store, decoderSupport(["h264", "h265"], ["av1", "h264"]));
+  s.updateSettings({ codec: "h265" });
+  assert.deepEqual(layouts.at(-1), [3, null], "不为原生不支持的格式建播放器");
+});
+
+test("Metal：WebCodecs 解码失败只移除该路径的能力，原生仍可接管", () => {
+  const { s, calls, store } = metalHarness();
+  Object.assign(store, decoderSupport(["h264", "h265"], ["h264", "h265"]));
+  s.settings.codec = "h265";
+  s.updateNative();
+  s.onUndecodable("h265");
+  assert.deepEqual(store.webDecoders, ["h264"]);
+  assert.deepEqual(store.nativeDecoders, ["h265", "h264"]);
+  s.nativeStatus(1, { state: "prepared" });
+  assert.deepEqual(calls.map((c: any) => c[2].codec), ["h264", "h265"]);
+  assert.equal(s.settings.codec, "h265");
 });
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -777,12 +885,25 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
+    decoderSupport,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, ...extra,
   });
 }
 
+test("解码能力：仅桌面版读取注入的 VideoToolbox 列表，WebCodecs 探测结果不覆盖它", () => {
+  const injected = { __AIRHAND_METAL_CODECS__: ["h264", "av1"] };
+  const desktop = loadStore(new Map(), { ...injected, api: { kind: "desktop" } });
+  assert.deepEqual(desktop.get().decoders, ["av1", "h264"]);
+  desktop.setWebDecoders(["h265", "h264"]);
+  assert.deepEqual(desktop.get().decoders, ["av1", "h265", "h264"]);
+  assert.deepEqual(desktop.get().webDecoders, ["h265", "h264"]);
+  const web = loadStore(new Map(), { ...injected, api: { kind: "web" } });
+  web.setWebDecoders(["h265"]);
+  assert.deepEqual(web.get().decoders, ["h265", "h264"]);
+  assert.deepEqual(web.get().nativeDecoders, []);
+});
 test("选路偏好保存在控制端，未知值回退到自动", () => {
   const prefs = new Map<string, string>();
   const load = () => loadStore(prefs);
@@ -1202,7 +1323,7 @@ function storeHarness(api: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay})", {
-    api, sameDevice,
+    api, sameDevice, decoderSupport,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
   });
 }

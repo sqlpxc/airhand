@@ -320,7 +320,7 @@ test("原生画面：按连接转交就绪和统计，断开后旧连接的回�
   h.text({ ...msg, status: ready });
   await h.link.command({ cmd: "disconnect", sid: 12 });
   h.text({ ...msg, status: { state: "failed" } });
-  assert.deepEqual(events, [[42, ready]]);
+  assert.deepEqual(events, [[42, { state: "prepared" }], [42, ready]]);
   h.link.dispose();
 });
 
@@ -337,9 +337,12 @@ test("Worker：原生管线准备期间保留 Canvas；切换和回退要关键�
   w.toWorker({ t: "sid", ch: 8, sid: 2 });
   const layout = { t: "nativeVideo", id: 1, generation: 7, rect: { x: 0, y: 0, w: 1, h: 1 } };
   const prepared = { t: "nativePrepared", id: 1, generation: 7, ch: 8 };
-  const frame = (seq: number, stream = 0) => {
+  const frame = (seq: number, stream = 0, codec = 0, key = true) => {
     const b = packet(8, media.VIDEO, seq);
-    new Uint8Array(b)[4 + 12] = stream;
+    const bytes = new Uint8Array(b);
+    bytes[4 + 12] = stream;
+    bytes[5] = Number(key);
+    bytes[6] = codec;
     ws.onmessage({ data: b });
   };
   w.toWorker(layout);
@@ -356,10 +359,12 @@ test("Worker：原生管线准备期间保留 Canvas；切换和回退要关键�
   assert.deepEqual(w.players[0].pushed, [10], "不双重解码");
   assert.deepEqual(w.players[1].pushed, [12], "其他路不受影响");
   assert.equal(w.players[0].disposed, 1);
-  w.toWorker({ ...layout, rect: null });
+  w.toWorker({ ...layout, rect: null, webDecoders: ["h264"] });
   w.toWorker(prepared);
-  frame(13);
-  assert.deepEqual(w.players[0].pushed, [10, 13]);
+  frame(13, 0, 2); // 原生专属的 AV1 关键帧还在路上
+  frame(14, 0, 0, false);
+  frame(15);
+  assert.deepEqual(w.players[0].pushed, [10, 15]);
   assert.deepEqual(messages().map((m: any) => m.cmd), ["videoLayout", "keyframe", "videoLayout", "videoLayout", "keyframe"]);
   assert.deepEqual(messages()[3], { cmd: "videoLayout", ch: 8, generation: 7, rect: null });
   w.toWorker({ ...layout, generation: 9 });

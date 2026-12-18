@@ -1,4 +1,5 @@
-// macOS 控制端。NSView 只在主线程操作，VT 和 Metal 命令只在该画面的解码线程提交。
+// NSView 只在主线程操作。解码线程独占 AHDecoder，显示线程独占 Metal 资源；
+// 跨线程的画面只有持有 +1 引用的只读 CVPixelBuffer，不共享可变的解码器状态。
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
@@ -9,6 +10,22 @@
 
 typedef struct { double x, y, w, h; } AHVideoRect;
 typedef struct { const uint8_t *ptr; size_t len; } AHParameter;
+typedef struct {
+    CMVideoFormatDescriptionRef format;
+    VTDecompressionSessionRef session;
+} AHDecoder;
+
+// 位号与 airhand_proto::session::Codec 一致。具体 profile / 分辨率仍须通过建会话验证。
+uint8_t ah_metal_decoders(void) {
+    @autoreleasepool {
+        if (!MTLCreateSystemDefaultDevice()) return 0;
+        uint8_t codecs = 0;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)) codecs |= 1;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) codecs |= 2;
+        if (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) codecs |= 4;
+        return codecs;
+    }
+}
 
 @interface AHMetalPlayer : NSObject {
 @public
@@ -22,17 +39,12 @@ typedef struct { const uint8_t *ptr; size_t len; } AHParameter;
     MPSImageLanczosScale *scale;
     id<MTLTexture> intermediate;
     CVMetalTextureCacheRef cache;
-    CMVideoFormatDescriptionRef format;
-    VTDecompressionSessionRef session;
-    CVPixelBufferRef last;
-    uint16_t width, height;
 
     atomic_int_fast64_t presented;
     atomic_bool failed;
 }
 - (void)place:(AHVideoRect)rect;
-- (void)resetDecoder;
-- (BOOL)draw;
+- (BOOL)draw:(CVPixelBufferRef)last width:(uint16_t)width height:(uint16_t)height;
 @end
 
 @implementation AHMetalPlayer
@@ -55,17 +67,7 @@ typedef struct { const uint8_t *ptr; size_t len; } AHParameter;
     [CATransaction commit];
 }
 
-- (void)resetDecoder {
-    if (session) {
-        VTDecompressionSessionInvalidate(session);
-        CFRelease(session);
-        session = NULL;
-    }
-    if (format) { CFRelease(format); format = NULL; }
-    if (last) { CVPixelBufferRelease(last); last = NULL; }
-}
-
-- (BOOL)draw {
+- (BOOL)draw:(CVPixelBufferRef)last width:(uint16_t)width height:(uint16_t)height {
     if (!last || atomic_load(&failed)) return NO;
     const OSType type = CVPixelBufferGetPixelFormatType(last);
     const BOOL limited = type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
@@ -206,13 +208,30 @@ void ah_metal_layout(void *player, AHVideoRect rect) {
     dispatch_sync(dispatch_get_main_queue(), ^{ [p place:rect]; });
 }
 
-bool ah_metal_configure(void *player, uint8_t codec, uint16_t width, uint16_t height, const AHParameter *params) {
+AHDecoder *ah_vt_open(void) {
+    return calloc(1, sizeof(AHDecoder));
+}
+
+static void resetDecoder(AHDecoder *p) {
+    if (p->session) {
+        VTDecompressionSessionInvalidate(p->session);
+        CFRelease(p->session);
+        p->session = NULL;
+    }
+    if (p->format) { CFRelease(p->format); p->format = NULL; }
+}
+
+void ah_vt_close(AHDecoder *p) {
     @autoreleasepool {
-        AHMetalPlayer *p = (__bridge AHMetalPlayer *)player;
-        [p resetDecoder];
+        resetDecoder(p);
+        free(p);
+    }
+}
+
+bool ah_vt_configure(AHDecoder *p, uint8_t codec, uint16_t width, uint16_t height, const AHParameter *params) {
+    @autoreleasepool {
+        resetDecoder(p);
         if (!width || !height || (uint64_t)width * height > 8192 * 4320) return false;
-        p->width = width;
-        p->height = height;
         const uint8_t *sets[] = {params[0].ptr, params[1].ptr, params[2].ptr};
         const size_t lengths[] = {params[0].len, params[1].len, params[2].len};
         OSStatus result;
@@ -247,19 +266,18 @@ bool ah_metal_configure(void *player, uint8_t codec, uint16_t width, uint16_t he
     }
 }
 
-bool ah_metal_decode(void *player, const uint8_t *data, size_t len, int64_t pts) {
+CVPixelBufferRef ah_vt_decode(AHDecoder *p, const uint8_t *data, size_t len, int64_t pts) CF_RETURNS_RETAINED {
     @autoreleasepool {
-        AHMetalPlayer *p = (__bridge AHMetalPlayer *)player;
         CMBlockBufferRef block = NULL;
         CMSampleBufferRef sample = NULL;
         OSStatus result = CMBlockBufferCreateWithMemoryBlock(NULL, NULL, len, NULL, NULL, 0, len, 0, &block);
-        if (result != noErr) return false;
+        if (result != noErr) return NULL;
         result = CMBlockBufferReplaceDataBytes(data, block, 0, len);
         CMSampleTimingInfo timing = {kCMTimeInvalid, CMTimeMake(pts, 1000000), kCMTimeInvalid};
         if (result == noErr)
             result = CMSampleBufferCreateReady(NULL, block, p->format, 1, 1, &timing, 1, &len, &sample);
         CFRelease(block);
-        if (result != noErr) return false;
+        if (result != noErr) return NULL;
         // 不允许异步或重排序：回调在函数返回之前完成。Airhand 不发 B 帧。
         __block CVPixelBufferRef image = NULL;
         result = VTDecompressionSessionDecodeFrameWithOutputHandler(p->session, sample, 0, NULL,
@@ -272,14 +290,16 @@ bool ah_metal_decode(void *player, const uint8_t *data, size_t len, int64_t pts)
                 }
             });
         CFRelease(sample);
-        if (p->last) CVPixelBufferRelease(p->last);
-        p->last = image;
-        return result == noErr && image != NULL;
+        if (result != noErr) {
+            if (image) CVPixelBufferRelease(image);
+            return NULL;
+        }
+        return image;
     }
 }
 
-bool ah_metal_draw(void *player) {
-    @autoreleasepool { return [(__bridge AHMetalPlayer *)player draw]; }
+bool ah_metal_draw(void *player, CVPixelBufferRef image, uint16_t width, uint16_t height) {
+    @autoreleasepool { return [(__bridge AHMetalPlayer *)player draw:image width:width height:height]; }
 }
 
 int64_t ah_metal_presented(void *player) {
@@ -290,7 +310,6 @@ int64_t ah_metal_presented(void *player) {
 void ah_metal_close(void *player) {
     @autoreleasepool {
         AHMetalPlayer *p = (__bridge_transfer AHMetalPlayer *)player;
-        [p resetDecoder];
         if (p->cache) { CFRelease(p->cache); p->cache = NULL; }
         dispatch_async(dispatch_get_main_queue(), ^{
             [p->back removeFromSuperview];

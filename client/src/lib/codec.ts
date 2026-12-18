@@ -131,10 +131,18 @@ export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
   return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
 }
 
+/** 选择偏好时看两条路径的并集，实际送帧时只看当前播放器。某一条路径失败不影响另一条。 */
+export function decoderSupport(web: Codec[], native: unknown) {
+  const webDecoders = CODEC_PRIORITY.filter((c) => c === "h264" || web.includes(c));
+  const nativeDecoders = CODEC_PRIORITY.filter((c) => Array.isArray(native) && native.includes(c));
+  const decoders = CODEC_PRIORITY.filter((c) => webDecoders.includes(c) || nativeDecoders.includes(c));
+  return { webDecoders, nativeDecoders, decoders };
+}
+
 let probeCache: Promise<Codec[]> | null = null;
 
-/** 探测本机可以（最好是硬件）解码的格式，H.264 必定可用 */
-export function supportedDecoders(): Promise<Codec[]> {
+/** 只探测 Worker 的 WebCodecs 路径，VideoToolbox 能力由桌面版在建窗时注入。 */
+export function supportedWebDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
     for (const c of ["h264", "h265", "av1"] as Codec[]) {
