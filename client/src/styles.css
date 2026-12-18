@@ -19,7 +19,7 @@
   --type-body: .875rem;
   --type-section: 1.0625rem;
   --type-title: 1.5rem;
-  --titlebar-h: 32px;
+  --titlebar-h: 40px;
   --toolbar-h: 48px;
   --r-sm: 8px;
   --r: 11px;
@@ -313,7 +313,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 
 .tab {
   position: relative;
-  flex: 0 1 176px;
+  flex: 0 1 192px;
   min-width: 112px;
   min-height: calc(var(--titlebar-h) - 8px);
   display: flex;
@@ -322,7 +322,7 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   padding: 0 4px;
   border-radius: 10px;
   color: var(--text-2);
-  font-size: var(--type-caption);
+  font-size: var(--type-ui);
   cursor: pointer;
   transition:
     background 0.12s,
@@ -352,8 +352,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   box-shadow: var(--shadow);
 }
 .tab-icon {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -425,13 +425,13 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tab-divider {
   flex: none;
   width: 1px;
-  height: 16px;
+  height: 20px;
   margin: 0 4px;
   background: var(--border-2);
 }
 .tab-add, .title-btn {
-  min-width: 26px;
-  min-height: 26px;
+  min-width: 32px;
+  min-height: 32px;
   padding: 0;
   display: grid;
   place-items: center;
@@ -471,7 +471,7 @@ html.os-web .title-actions {
   padding-right: 12px;
 }
 .pill-btn {
-  min-height: 24px;
+  min-height: 30px;
   min-width: 26px;
   display: inline-flex;
   align-items: center;
@@ -479,7 +479,7 @@ html.os-web .title-actions {
   gap: 6px;
   padding: 0 8px;
   border-radius: 24px;
-  font-size: var(--type-caption);
+  font-size: var(--type-ui);
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
@@ -1946,12 +1946,13 @@ input:checked ~ .choice-check { visibility: visible; }
 }
 /* 工具栏：标签下面一条（不在远程画面上面） */
 .toolbar {
-  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px;
+  gap: 5px 10px;
+  padding: 2px 8px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: relative;
@@ -1959,7 +1960,8 @@ input:checked ~ .choice-check { visibility: visible; }
 }
 /* 像地址栏：连的是哪台、现在怎么样 */
 .addr {
-  flex: 1 1 auto;
+  /* 给控制码和中转按钮留位；同时出现多屏、虚拟屏等控件时，放不下再换行。 */
+  flex: 1 1 144px;
   min-width: 0;
   height: 32px;
   display: flex;
@@ -1982,6 +1984,13 @@ input:checked ~ .choice-check { visibility: visible; }
   .addr .stat-res {
     display: none;
   }
+}
+@container (max-width: 260px) {
+  /* 不显示半截帧率；等待、重连时的单条状态仍保留。 */
+  .addr-stats > span:not(:only-child) { display: none; }
+}
+@container (max-width: 160px) {
+  .addr-title:not(.switcher) .host { display: none; }
 }
 .addr-title {
   min-width: 0;
@@ -2161,9 +2170,10 @@ input:checked ~ .choice-check { visibility: visible; }
   align-items: center;
   gap: 2px;
 }
+.tb-right { flex-wrap: wrap; max-width: 100%; }
 .tb-btn {
   position: relative;
-  height: 32px;
+  min-height: 34px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3112,8 +3122,24 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 
 /* ───────── 表面与窗口适配 ───────── */
 
-.tb-btn {
-  min-height: 34px;
+/* 窗口内的控制栏让出更多画面；触屏、全屏悬浮条和独立窗口保留原来的操作尺寸。 */
+@media (pointer: fine) {
+  .toolbar:not(.floating-bar) {
+    --toolbar-h: 36px;
+    gap: 6px;
+  }
+  .toolbar:not(.floating-bar) .addr {
+    height: 28px;
+    gap: 8px;
+    padding-inline: 10px 4px;
+  }
+  .toolbar:not(.floating-bar) .tb-btn { min-height: 30px; }
+  .toolbar:not(.floating-bar) .tb-btn.icon { width: 30px; }
+  .toolbar:not(.floating-bar) .tb-btn:not(.icon) {
+    padding-inline: 6px;
+    gap: 5px;
+    font-size: var(--type-caption);
+  }
 }
 .tile-open {
   position: absolute;
@@ -3142,16 +3168,15 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 }
 .tile .tile-close:hover { color: var(--bad); background: var(--bad-soft); }
 
+@media (pointer: fine) and (max-width: 960px) {
+  .toolbar:not(.side-bar) .tb-label { display: none; }
+}
 @media (max-width: 760px) {
   .toolbar {
-    height: auto;
-    min-height: var(--toolbar-h);
     padding-block: 6px;
-    flex-wrap: wrap;
     gap: 5px;
   }
   .toolbar:not(.side-bar) .addr { flex: 1 1 210px; }
-  .tb-right { flex-wrap: wrap; max-width: 100%; }
   .tb-right .tb-btn:not(.icon) { padding-inline: 6px; }
   .overlay-card { padding: 20px 14px; }
   .settings-nav {

@@ -51,7 +51,8 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     if (store.get().draft !== st.draft || store.get().view !== st.view) return;
     const size = extensionResolution(draft, screen);
     if (!size) {
-      store.patchDraft({ mode, resolutionError: true });
+      // 从设备列表进入时，修正分辨率后要连刚选的设备，不能沿用表单里另一台的控制码或配对码。
+      store.patchDraft({ code, pairing: opts.pairing ?? "", mode, error: null, resolutionError: true });
       return;
     }
     extension = { ...size, follow };

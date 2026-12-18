@@ -345,9 +345,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {s.virtualDisplay && (
             <div className="menu-anchor">
-              <button className="tb-btn" title={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
+              <button className="tb-btn" title={t("virtual.title")} aria-label={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
                 disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>
-                <IconMonitor size={17} /><span>{t("virtual.title")}</span><IconChevron size={14} />
+                <IconMonitor size={17} /><span className="tb-label">{t("virtual.title")}</span><IconChevron size={14} />
               </button>
               {menu === "virtualDisplay" && (
                 <Dropdown onClose={closeMenu}>
@@ -468,9 +468,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className="tb-btn" aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
+            <button className="tb-btn" title={t("quality.title")} aria-label={t("session.quality")}
+              aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
               <IconSliders size={17} />
-              <span>{t("session.quality")}</span>
+              <span className="tb-label">{t("session.quality")}</span>
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>
