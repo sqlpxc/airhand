@@ -1372,11 +1372,12 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             {
-                // 只当控制端时用不到被控端的权限
+                // 辅助功能即使只是查询也可能先在系统设置里登记。等录屏请求发出后再启动监视，
+                // 托盘和主页都用它发出的状态。只当控制端时不查询、不请求被控端权限。
                 if !dev_controller {
-                    host::macos::request_permissions();
+                    let h = hub.clone();
+                    host::macos::request_screen_then(move || watch_permissions(h));
                 }
-                watch_permissions(hub.clone());
                 login_item_startup(hub.clone());
             }
 
@@ -1569,19 +1570,20 @@ fn start_service_link(_app: &AppHandle, _hub: &StatusHub) -> Hosting {
 #[cfg(target_os = "macos")]
 fn watch_permissions(hub: StatusHub) {
     tauri::async_runtime::spawn(async move {
-        let mut last = host::macos::permissions();
-        loop {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut last = None;
+        let mut startup = host::macos::StartupPrompt::default();
+        while !EXITING.load(Ordering::Acquire) {
             let now = host::macos::permissions();
-            if now != last {
-                info!(
-                    screen = now.screen,
-                    input = now.input,
-                    "macOS permissions changed"
-                );
-                last = now;
-                hub.send_modify(|_| {});
+            if last != Some(now) {
+                info!(screen = now.screen, input = now.input, "macOS permissions");
+                last = Some(now);
+                hub.send_modify(|st| st.missing_permissions = status::Permissions::missing(now));
+                if startup.should_request_input(now) {
+                    dispatch2::DispatchQueue::main()
+                        .exec_async(host::macos::request_input_if_needed);
+                }
             }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
 }
