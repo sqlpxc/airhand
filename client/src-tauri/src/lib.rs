@@ -366,13 +366,13 @@ fn show_console_window(app: &AppHandle) {
             None => builder,
         };
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
-        // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（垂直居中于 40px 高的标签栏）
+        // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（与 styles.css 的 32px 标题栏对齐）
         #[cfg(target_os = "macos")]
         let builder = builder
             .initialization_script(metal::decoder_script())
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
+            .traffic_light_position(tauri::LogicalPosition::new(16.0, 14.0));
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
         let built = builder.build();

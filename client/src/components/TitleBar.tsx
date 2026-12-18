@@ -144,7 +144,7 @@ function TabStrip() {
   return (
     <nav className="tabstrip" ref={strip} aria-label={t("tabs.label")}>
       <span className="brand" title={web ? `Airhand · ${t("tabs.web")}` : "Airhand"}>
-        <Logo />
+        <Logo size={20} />
       </span>
       <button
         type="button"
@@ -176,7 +176,7 @@ function TabStrip() {
       ))}
       {sessions.length > 0 && (
         <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
-          <IconPlus size={21} />
+          <IconPlus size={16} />
         </button>
       )}
     </nav>
@@ -239,7 +239,7 @@ function SessionTab({
           ) : s.viewOnly ? (
             <IconEye size={16} className={`tab-term ${s.state}`} />
           ) : (
-            <IconMonitor size={18} className={`tab-term ${s.state}`} />
+            <IconMonitor size={16} className={`tab-term ${s.state}`} />
           )}
         </span>
         <span className="tab-title">{tabName}</span>
@@ -329,7 +329,7 @@ function SettingsButton() {
       onMouseDown={keepFocus}
       onClick={() => store.openSettings()}
     >
-      <IconSettings size={21} />
+      <IconSettings size={16} />
       {update && <span className="title-dot" />}
     </button>
   );

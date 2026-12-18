@@ -13,7 +13,13 @@
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI",
     system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-  --titlebar-h: clamp(48px, 5.5vh, 56px);
+  /* 控制台字号跟随用户的文字大小，不随窗口最大化而放大。 */
+  --type-caption: .75rem;
+  --type-ui: .8125rem;
+  --type-body: .875rem;
+  --type-section: 1.0625rem;
+  --type-title: 1.5rem;
+  --titlebar-h: 32px;
   --toolbar-h: 48px;
   --r-sm: 8px;
   --r: 11px;
@@ -66,7 +72,6 @@
   --stage: #060b13;
 
   font-family: var(--font);
-  font-size: 14px;
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -129,6 +134,9 @@ body,
   height: 100%;
   overflow: hidden;
   user-select: none;
+}
+body {
+  font-size: var(--type-body);
 }
 button {
   font: inherit;
@@ -276,11 +284,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 
 /* ───────── 标签栏（窗口标题栏） ───────── */
 .titlebar {
-  height: var(--titlebar-h);
+  min-height: var(--titlebar-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  padding-left: var(--gutter);
+  padding-left: 6px;
   background: var(--chrome);
   border-bottom: 1px solid var(--border);
   position: relative;
@@ -294,10 +302,10 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tabstrip {
   flex: 1 1 auto;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 0 6px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -305,16 +313,16 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 
 .tab {
   position: relative;
-  flex: 0 1 clamp(212px, 18vw, 270px);
+  flex: 0 1 176px;
   min-width: 112px;
-  height: calc(var(--titlebar-h) - 14px);
+  min-height: calc(var(--titlebar-h) - 8px);
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 0 4px;
-  border-radius: 16px;
+  border-radius: 10px;
   color: var(--text-2);
-  font-size: clamp(14px, 1.2vw, 17px);
+  font-size: var(--type-caption);
   cursor: pointer;
   transition:
     background 0.12s,
@@ -327,11 +335,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tab-select {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 0 0 6px;
+  gap: 6px;
+  padding: 0 0 0 4px;
   border-radius: inherit;
   text-align: left;
 }
@@ -344,8 +352,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   box-shadow: var(--shadow);
 }
 .tab-icon {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -363,8 +371,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent);
 }
 .tab-close {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -387,9 +395,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 /* 标签过多时允许横向滚动，仍能辨认目标设备和关闭标签。 */
 .home-tab {
   flex: none;
-  min-width: 0;
-  padding: 0 1.1em;
-  gap: 8px;
+  min-width: 44px;
+  padding: 0 10px;
   font-weight: 600;
 }
 .home-tab .tab-title { -webkit-mask-image: none; mask-image: none; }
@@ -398,11 +405,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   flex: none;
   display: grid;
   place-items: center;
-  margin-right: .8em;
+  margin-right: 4px;
 }
 .tab.pinned {
   flex: none;
-  width: 48px;
+  width: 44px;
   min-width: 0;
   justify-content: center;
   gap: 4px;
@@ -418,24 +425,27 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tab-divider {
   flex: none;
   width: 1px;
-  height: 20px;
-  margin: 0 8px;
+  height: 16px;
+  margin: 0 4px;
   background: var(--border-2);
 }
-.tab-add {
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  margin-left: 2px;
+.tab-add, .title-btn {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
   display: grid;
   place-items: center;
-  border-radius: var(--r);
   color: var(--text-2);
   transition:
     background 0.12s,
     color 0.12s;
 }
-.tab-add:hover {
+.tab-add {
+  flex-shrink: 0;
+  margin-left: 2px;
+  border-radius: var(--r-sm);
+}
+.tab-add:hover, .title-btn:hover {
   background: var(--hover);
   color: var(--text);
 }
@@ -452,8 +462,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: clamp(6px, 1vw, 20px);
-  padding: 0 14px 0 6px;
+  gap: 6px;
+  padding: 0 6px;
 }
 /* 右边没有窗口按钮（macOS、网页版）：离窗口边缘远一点 */
 .titlebar.native-buttons .title-actions,
@@ -461,15 +471,15 @@ html.os-web .title-actions {
   padding-right: 12px;
 }
 .pill-btn {
-  height: clamp(29px, 3.4vh, 34px);
+  min-height: 24px;
   min-width: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 8px;
   border-radius: 24px;
-  font-size: clamp(13px, 1vw, 16px);
+  font-size: var(--type-caption);
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
@@ -484,9 +494,9 @@ html.os-web .title-actions {
 .relay-name {
   max-width: min(14vw, 140px);
 }
-.pill-btn.server.connected {
-  background: var(--good-soft);
-  color: var(--good);
+.pill-btn .dot {
+  width: 6px;
+  height: 6px;
 }
 .pill-btn.server.connected .dot {
   background: var(--good-dot);
@@ -532,25 +542,13 @@ html.os-web .title-actions {
 
 .title-btn {
   position: relative;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
   border-radius: 50%;
-  color: var(--text-2);
-  transition:
-    background 0.12s,
-    color 0.12s;
-}
-.title-btn:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 /* 找到了新版本：齿轮上的小点 */
 .title-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 3px;
+  right: 3px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -565,8 +563,7 @@ html.os-web .title-actions {
   flex-shrink: 0;
 }
 .win-btn {
-  width: clamp(44px, 3.7vw, 56px);
-  height: 100%;
+  width: 40px;
   display: grid;
   place-items: center;
   color: var(--text-2);
@@ -1515,7 +1512,7 @@ dialog::backdrop {
   margin-inline: auto;
 }
 .settings-nav {
-  width: clamp(205px, 23vw, 295px);
+  width: clamp(200px, 22vw, 260px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -1532,7 +1529,7 @@ dialog::backdrop {
   padding: 0 10px 0 8px;
   margin-bottom: 10px;
   border-radius: var(--r-md);
-  font-size: 14px;
+  font-size: var(--type-ui);
   color: var(--text-2);
 }
 .settings-back:hover {
@@ -1540,21 +1537,20 @@ dialog::backdrop {
   color: var(--text);
 }
 .settings-nav-title {
-  padding: 0 10px 16px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: 0;
+  padding: 0 10px 12px;
+  font-size: var(--type-section);
+  font-weight: 600;
 }
 .nav-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 13px;
-  min-height: 46px;
-  padding: 0 14px;
-  border-radius: 17px;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
   text-align: left;
-  font-size: 15px;
+  font-size: var(--type-body);
   color: var(--text-2);
   transition:
     background 0.12s,
@@ -1586,9 +1582,9 @@ dialog::backdrop {
   gap: 24px;
 }
 .page-title {
-  font-size: clamp(24px, 2.5vw, 36px);
-  font-weight: 700;
-  letter-spacing: 0;
+  font-size: var(--type-title);
+  font-weight: 650;
+  line-height: 1.3;
 }
 .group {
   display: flex;
@@ -1597,7 +1593,7 @@ dialog::backdrop {
 }
 .group-title {
   padding: 0 4px;
-  font-size: 15px;
+  font-size: var(--type-body);
   font-weight: 600;
   color: var(--text-2);
 }
@@ -1640,7 +1636,7 @@ dialog::backdrop {
 }
 .row-title {
   display: block;
-  font-size: 14.5px;
+  font-size: var(--type-body);
   font-weight: 550;
   line-height: 1.45;
 }
@@ -1654,7 +1650,7 @@ label.row-title {
 }
 .row-desc {
   margin-top: 3px;
-  font-size: 13px;
+  font-size: var(--type-caption);
   line-height: 1.55;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -2773,7 +2769,7 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   gap: 10px;
 }
 .app-chooser header { justify-content: space-between; flex-wrap: wrap; }
-.app-chooser h2 { font-size: 1.25rem; }
+.app-chooser h2 { font-size: var(--type-section); }
 .app-chooser h2 svg, .app-list svg { color: var(--primary); }
 .app-chooser p { margin: 8px 0 18px; line-height: 1.6; }
 .app-filter {
@@ -3238,6 +3234,9 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   .tab-close,
   .tab-add,
   .title-btn,
+  .win-btn {
+    min-width: 44px;
+  }
   .tile-close {
     min-width: 40px;
     min-height: 40px;
