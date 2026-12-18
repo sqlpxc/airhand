@@ -2277,6 +2277,28 @@ input:checked ~ .choice-check { visibility: visible; }
   position: absolute;
   image-rendering: auto;
 }
+/* 在最后点击处锚定本机候选窗，只在组字时显示预编辑文字，不拦截画面点击。 */
+.remote-ime {
+  position: absolute;
+  z-index: 1;
+  left: clamp(0px, var(--ime-x, 50%), 100% - 12em);
+  top: clamp(0px, var(--ime-y, 50%) - 0.875em, 100% - 1.75em);
+  width: min(12em, 100%);
+  height: 1.75em;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  padding: 0.125em 0.375em;
+  border: none;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: 16px/1.5 var(--font);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.remote-ime.composing { opacity: 1; }
 /* macOS：首帧显示后才露出 WKWebView 下面的 Metal 层。DOM 仍然接收输入、绘制光标和浮层。
    样式跟着实际挂载的画面走，切到主页或总览时不依赖异步的原生窗口消息来遮住旧画面。 */
 html.os-mac:has(.stage .metal-ready),
