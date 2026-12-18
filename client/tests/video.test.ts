@@ -206,14 +206,26 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     assert.deepEqual([canvas.width, canvas.height], [2560, 1440]);
     assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 2560, 1440, "high"]);
 
-    // 要缩小：交给浏览器
+    // 缩小也在显卡上完成，开关锐化时直接重画同一帧。
     enhanceWorks = true;
-    const calls = enhanced.length;
     player.setLayout({ w: 1000, h: 600 }, "high");
-    assert.equal(enhanced.length, calls);
-    assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 562, "high"]);
+    assert.deepEqual([canvas.width, canvas.height], [1000, 562]);
+    assert.deepEqual(draws.at(-1)!.slice(0, 3), [enhancedCanvas, 0, 0]);
+    player.setLayout({ w: 1000, h: 600 }, "off");
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 562, "off"]);
+    player.setLayout({ w: 1000, h: 600, fixed: true }, "off");
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 600, "off"]);
+    assert.deepEqual(sizes, [[1280, 720]], "重采样不改变解码尺寸");
 
-    // 关掉：回到画面的大小
+    // 缺少 WebGL2 时仍要画到目标大小，不能再用 CSS 缩小。
+    enhanceWorks = false;
+    player.setLayout({ w: 640, h: 360 }, "low");
+    assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 640, 360, "high"]);
+    assert.equal(ctx.imageSmoothingEnabled, true);
+    enhanceWorks = true;
+
+    // 回到原尺寸
     player.setLayout(null, "off");
     assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
     assert.deepEqual(draws.at(-1)!.length, 4);

@@ -372,6 +372,9 @@ test("弹出窗口：一个显示器放到单独的窗口里，主窗口拼剩�
   assert.equal(s.canvases[1].home, q);
   s.setScaleMode("localFit");
   assert.deepEqual(views().at(-1), [{ display: 0, maxShort: 0 }, { display: 1, maxShort: 720 }], "不影响弹出窗口");
+  s.frames[1] = { w: 1920, h: 1080 };
+  s.setInteractive(false);
+  assert.equal(s.canvases[1].style.imageRendering, "pixelated", "主窗口不活动时弹窗仍按自己的显示尺寸重采样");
   // 对方把 B 拔掉了：关掉它的窗口
   s.onEvent({ type: "displays", displays: [displays[0]], current: 0, shown: [0] });
   assert.equal(q.closed, true);
@@ -520,7 +523,7 @@ test("旧版和拒绝改大小的窗口按比例贴合，不重试改远端大�
   }
 });
 
-test("画面增强：只给正在操作的会话，关着时不发显示区域；增强时和 1:1 一样对齐到设备像素", () => {
+test("画面增强：只给正在操作的会话，关着时放大不发显示区域；增强时和 1:1 一样对齐到设备像素", () => {
   const h = sessionHarness();
   const s = h.session;
   const layouts: any[] = [];
@@ -542,6 +545,13 @@ test("画面增强：只给正在操作的会话，关着时不发显示区域�
   s.hostEl = area(1600, 900);
   s.layout();
   assert.equal(layouts.length, 1);
+  s.hostEl = area(1280, 720);
+  s.layout();
+  assert.equal(s.canvases[0].style.imageRendering, "pixelated");
+  s.hostEl = area(1600, 900);
+  s.layout();
+  assert.equal(s.canvases[0].style.imageRendering, "", "切回放大时即使 Worker 布局没变也要恢复插值");
+  assert.equal(layouts.length, 1);
 
   h.store.enhance = "medium";
   s.refreshLayout();
@@ -559,6 +569,42 @@ test("画面增强：只给正在操作的会话，关着时不发显示区域�
   Object.assign(s, { interactive: true, scaleMode: "native" });
   s.layout();
   assert.deepEqual(plain(layouts.at(-1)), [null, "medium"]);
+});
+
+test("1440p 本地缩小：按显示像素重采样，固定倍率不重复取整，总览不用显卡重采样", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  const layouts: any[] = [];
+  Object.assign(s, {
+    sid: 7, interactive: true, scaleMode: "localFit", frames: [{ w: 2560, h: 1440 }],
+    displays: [{ index: 0, name: "A", width: 2560, height: 1440 }],
+    hostEl: { getBoundingClientRect: () => ({ width: 2560, height: 1420 }), classList: { toggle() {} } },
+    view: { setLayout: (_i: number, a: any, level: string) => layouts.push([a, level]) },
+  });
+  s.layout();
+  assert.deepEqual(plain(layouts.at(-1)), [{ w: 2560, h: 1420 }, "off"]);
+  assert.equal(s.canvases[0].style.width, "2524px");
+  assert.equal(s.canvases[0].style.imageRendering, "pixelated", "合成器不再二次插值");
+  assert.notEqual(s.screen.style.left, "");
+  h.store.enhance = "medium";
+  s.refreshLayout();
+  assert.deepEqual(plain(layouts.at(-1)), [{ w: 2560, h: 1420 }, "medium"]);
+  s.setScaleMode("native", 0.5);
+  assert.deepEqual(plain(layouts.at(-1)), [{ w: 1280, h: 720, fixed: true }, "medium"]);
+  s.frames[0] = { w: 1682, h: 946 };
+  s.setScaleMode("native", 0.75);
+  assert.deepEqual(plain(layouts.at(-1)), [{ w: 1262, h: 710, fixed: true }, "medium"]);
+  assert.equal(s.canvases[0].style.height, "710px");
+  assert.deepEqual(plain(s.wantedView()), [{ display: 0, maxShort: 0 }]);
+  assert.ok(!h.calls.some(c => c[0] === "settings"));
+  s.setScaleMode("native", 2);
+  assert.deepEqual(plain(layouts.at(-1)), [null, "medium"]);
+  assert.equal(s.canvases[0].style.imageRendering, "", "固定放大仍用浏览器平滑缩放");
+  s.frames[0] = { w: 2560, h: 1440 };
+  s.setScaleMode("localFit");
+  s.setInteractive(false);
+  assert.deepEqual(plain(layouts.at(-1)), [null, "off"]);
+  assert.equal(s.canvases[0].style.imageRendering, "");
 });
 
 test("720p 本地放大保留可见区域中心，不要求被控端改传 4K", () => {
@@ -630,6 +676,7 @@ test("多屏本地缩放：按缩放后的位置摆放和定位指针，不按�
 
   s.setScaleMode("native", 0.5);
   assert.equal(s.screen.style.width, "1600px");
+  assert.ok(s.canvases.every((c: any) => c.style.imageRendering === "pixelated"));
   assert.deepEqual(plain(s.locate(1120, 284)), { stream: 1, x: 0.25, y: 0.5 });
   s.setScaleMode("localFit");
   assert.equal(s.screen.style.width, "2880px");

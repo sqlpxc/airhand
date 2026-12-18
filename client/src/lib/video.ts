@@ -1,8 +1,8 @@
 // 一个会话的画面（在 Worker 里，见 console-worker.ts）：WebCodecs 解码器、音画同步的推迟队列、绘制到 OffscreenCanvas。
 // 连接、重连和编码格式的协商在主线程的 RemoteSession 里。
 //
-// 平时 canvas 和画面一样大，由浏览器缩放到显示的大小；打开画面增强时 canvas 就是显示的大小，
-// 在显卡上放大、锐化之后画上去（见 enhance.ts）。最后一帧留着：显示区域变了、开关增强时画面静止也能马上重画。
+// 本地缩小或开启画面增强时，按显示大小在显卡上重采样、按需锐化（见 enhance.ts）。
+// 最后一帧留着：显示区域变了、开关增强时画面静止也能马上重画。
 import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
 import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
@@ -96,12 +96,12 @@ export class VideoPlayer {
   }
 
   /**
-   * 画面怎么显示：显示区域 `area`（设备像素；null = 1:1 显示）、增强的强度（off = 不增强，由浏览器缩放）。
+   * 画面怎么显示：显示区域 `area`（设备像素；null = 按原尺寸绘制）、增强的强度（off = 不锐化）。
    * 变了就用最后一帧马上重画（画面静止时被控端不再发新的帧）
    */
   setLayout(area: Area | null, level: EnhanceLevel) {
-    if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h) return;
-    this.area = area ? { w: area.w, h: area.h } : null;
+    if (this.level === level && this.area?.w === area?.w && this.area?.h === area?.h && this.area?.fixed === area?.fixed) return;
+    this.area = area ? { ...area } : null;
     this.level = level;
     if (this.last) this.render(this.last);
   }

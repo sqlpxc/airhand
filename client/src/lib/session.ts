@@ -14,7 +14,7 @@
 //   按它们在对方桌面上的位置拼在一起（见 screens.ts），鼠标在哪一块上就操作哪个显示器；
 // * 弹出窗口（可选）：多屏时可以把其中一个显示器放到单独的窗口里（本机也有好几个显示器时一个窗口放一个，各自全屏，
 //   见 popout.ts）。那一路画面的 canvas 换到那个窗口里，还是同一个 Worker 画；主窗口里拼的是剩下的几路，至少留一路；
-// * 画面增强（可选）：要放大时在 Worker 里用显卡放大、锐化，canvas 就是显示的大小（见 enhance.ts）；
+// * 本地缩小时在 Worker 里用显卡重采样；画面增强（可选）还会处理放大和锐化（见 enhance.ts）；
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
 // * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
 // * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
@@ -71,7 +71,7 @@ import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
-import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
+import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ApplicationWindow } from "./application-window";
@@ -1182,11 +1182,6 @@ export class RemoteSession implements GamepadTarget {
     this.applyCursor();
   }
 
-  /** 画面增强的强度：全局设置，只用在正在操作的会话上（多屏总览的缩略图不增强） */
-  private get enhanceLevel(): EnhanceLevel {
-    return this.interactive ? store.get().enhance : "off";
-  }
-
   /**
    * 摆好每一路画面。主窗口：只有一路时和以前一样，画面在显示区域里 1:1 或等比缩放；好几路时按对方的显示器在桌面上的位置
    * 拼在一起、整体缩放到显示区域里（screens.ts），每一路在自己那一块里再 1:1 或等比缩放。
@@ -1210,7 +1205,6 @@ export class RemoteSession implements GamepadTarget {
     // 两种适应窗口的布局相同；固定倍率不受窗口大小限制。
     const area = this.nativeScale ? null : this.viewport;
     const zoom = this.nativeScale ? this.zoom : 1;
-    const enhance = this.enhanceLevel;
     // 在主窗口里的是第几路；每一路占的那一块（设备像素，相对整个画面的左上角）、整个画面的大小，以及要不要对齐到设备像素
     const main = this.mainStreams;
     let tiles: Rect[] = [];
@@ -1220,12 +1214,12 @@ export class RemoteSession implements GamepadTarget {
     if (main.length === 1) {
       const m = main[0];
       const { w: fw, h: fh } = this.frameSize(m);
-      const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom), exact: zoom === 1 };
+      const size = area ? fitSize(fw, fh, area.w, area.h) : { w: Math.round(fw * zoom), h: Math.round(fh * zoom) };
       tiles = [{ x: 0, y: 0, w: size.w, h: size.h }];
       box = size;
-      // 1:1 显示，或者画面增强时 canvas 就是显示的大小（Worker 按同样的算法放大好了）：不能再让浏览器插值
-      snap = size.exact || renderPlan(fw, fh, area, enhance).enhance;
-      this.sendLayout(m, area, enhance);
+      // 固定缩小按解码尺寸乘倍率，不能再按窗口拟合。放大倍率仍由浏览器处理，避免生成超大纹理。
+      const target: Area | null = zoom < 1 ? { w: size.w, h: size.h, fixed: true } : area;
+      snap = this.sendLayout(m, target, size);
     } else if (main.length > 1) {
       const placed = layoutTiles(placeDisplays(main.map((i) => this.displays[this.shown[i]])), area, zoom);
       tiles = placed.tiles;
@@ -1250,7 +1244,7 @@ export class RemoteSession implements GamepadTarget {
         // 这一路的画面还没到：先按它的显示器的宽高比
         const { w: fw, h: fh } = this.frameSize(i);
         size = fitSize(fw, fh, tile.w, tile.h);
-        this.sendLayout(i, area ? { w: tile.w, h: tile.h } : null, enhance);
+        this.sendLayout(i, area || zoom < 1 ? { w: tile.w, h: tile.h } : null, size);
       }
       st.left = `${(tile.x + Math.floor((tile.w - size.w) / 2)) / dpr}px`;
       st.top = `${(tile.y + Math.floor((tile.h - size.h) / 2)) / dpr}px`;
@@ -1258,8 +1252,8 @@ export class RemoteSession implements GamepadTarget {
       st.height = `${size.h / dpr}px`;
     });
     ss.left = ss.top = "";
-    if (snap && !this.nativeScale) {
-      // 1:1 显示时左上角要落在整数设备像素上：差半个像素浏览器也会插值，文字又糊了
+    if (snap && (!this.nativeScale || zoom < 1)) {
+      // 画布已经是显示大小时左上角要落在整数设备像素上，否则浏览器还会再插值。
       const c = this.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(c.left)}px`;
@@ -1279,16 +1273,15 @@ export class RemoteSession implements GamepadTarget {
     const area = p.viewport;
     if (!c || !area) return;
     const dpr = p.dpr;
-    const enhance = store.get().enhance;
     // 应用的外框本身跟随画面尺寸。让 CSS 铺满，不做桌面 fitSize 的二次缩放和留边。
     if (d.app) {
-      this.sendLayout(i, area, enhance);
+      this.sendLayout(i, { ...area, fixed: true }, area);
       return;
     }
     const display = this.displays.find((x) => x.name === d.name);
     const { w: fw, h: fh } = this.frames[i] ?? (display ? { w: display.width, h: display.height } : this.frameSize(i));
     const size = fitSize(fw, fh, area.w, area.h);
-    this.sendLayout(i, area, enhance);
+    const snap = this.sendLayout(i, area, size);
     const ss = p.screen.style;
     ss.width = `${size.w / dpr}px`;
     ss.height = `${size.h / dpr}px`;
@@ -1298,7 +1291,7 @@ export class RemoteSession implements GamepadTarget {
     st.width = ss.width;
     st.height = ss.height;
     ss.left = ss.top = "";
-    if (size.exact || renderPlan(fw, fh, area, enhance).enhance) {
+    if (snap) {
       const r = p.screen.getBoundingClientRect();
       const align = (v: number) => (Math.round(v * dpr) - v * dpr) / dpr;
       ss.left = `${align(r.left)}px`;
@@ -1314,13 +1307,24 @@ export class RemoteSession implements GamepadTarget {
     return d ? { w: d.width, h: d.height } : { w: 16, h: 9 };
   }
 
-  /** 告诉 Worker 第 stream 路画面怎么显示（变了才发）。不增强时显示区域用不上，不发：拖动窗口边框时不用每一下都重画 */
-  private sendLayout(stream: number, area: Area | null, enhance: EnhanceLevel) {
-    const shown = enhance === "off" ? null : area;
-    const key = `${shown ? `${shown.w}x${shown.h}` : "-"}/${enhance}`;
-    if (key === this.sentLayouts[stream]) return;
-    this.sentLayouts[stream] = key;
-    this.view.setLayout(stream, shown, enhance);
+  /** area 是传给 Worker 的可用区域，size 是实际显示大小。返回画布是否与显示像素一一对应。 */
+  private sendLayout(stream: number, area: Area | null, size: Area) {
+    const { w, h } = this.frameSize(stream);
+    // 总览缩略图不处理；独立窗口即使主窗口在后台也按自己的尺寸绘制。
+    const active = this.interactive || !!this.canvasHome[stream];
+    const enhance = active ? store.get().enhance : "off";
+    const plan = renderPlan(w, h, active ? area : null, enhance);
+    const shown = plan.enhance ? area : null;
+    const key = shown ? `${shown.w}x${shown.h}/${shown.fixed ? "fixed" : "fit"}/${enhance}` : `-/${enhance}`;
+    if (key !== this.sentLayouts[stream]) {
+      this.sentLayouts[stream] = key;
+      this.view.setLayout(stream, shown, enhance);
+    }
+    // 125% 等分数 DPI 下 CSS 布局取整仍可能让合成器再插值一次。只有绘制和显示尺寸
+    // 一致才关闭插值；固定放大等路径要恢复平滑缩放，即使没有新布局要发给 Worker。
+    const exact = active && plan.w === size.w && plan.h === size.h;
+    this.canvases[stream].style.imageRendering = exact ? "pixelated" : "";
+    return exact;
   }
 
   /** 固定倍率显示（包括 1:1，超出窗口时可滚动） */

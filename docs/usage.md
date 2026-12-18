@@ -338,7 +338,9 @@ When the remote screen is larger than the requested resolution, the host scales 
 
 QUIC retransmits lost video packets. If a frame takes too long, the host resumes from a reference frame already at the controller or sends a keyframe.
 
-**Enhance (this device)**: Off / Low / Medium / High, off by default. When the picture is smaller than the window and has to be enlarged (a 1080p preset in full screen on a 2K / 4K screen, say), it's upscaled on this computer's GPU with a sharper filter (Catmull-Rom) and text edges are sharpened a little, on brightness only. When shrinking to fit the window, the browser scales the picture without enhancement. At 1:1 and fixed zoom levels, Enhance only sharpens and the browser handles any zoom. No extra bandwidth and practically no extra latency. Strong settings also make compression artifacts (blocks, ragged text edges) more visible, so pick Low at low bitrates. It only applies to the connection you're working in (thumbnails in the overview aren't processed), applies to all connections, and is remembered on this computer. Without WebGL2 the browser's own high-quality scaling is used instead (no sharpening). To actually get more detail, raise the resolution cap and bitrate: enhancement can only display what's received better.
+**Enhance (this device)**: Off / Low / Medium / High, off by default. When shrinking to fit the window or displaying at 50% or 75%, the controller automatically uses Lanczos3 resampling to reduce jagged edges on text and thin lines. Turn on Enhance to sharpen text after downscaling. When enlarging to fit the window, Enhance uses Catmull-Rom upscaling before sharpening. At 1:1 and fixed zoom levels above 100%, it sharpens the original picture only. Stronger settings can make compression artifacts more visible, so try Low at low bitrates.
+
+This processing runs locally without changing stream resolution or using more bandwidth. The setting applies to all connections, but overview thumbnails are skipped. If WebGL2 is unavailable, the controller uses the browser's high-quality scaling without sharpening.
 
 ### Screen annotations
 
