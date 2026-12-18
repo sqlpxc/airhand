@@ -141,12 +141,14 @@ Debug builds run the host inside the tray process, so `npm run tauri dev` needs 
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # register and start the service for this airhand.exe (creates config.toml next to it)
+target\release\airhand.exe --install       # register the service and start it if autostart is on (creates config.toml next to the exe)
 target\release\airhand.exe --stop          # stop the service and the tray before rebuilding: the exe is in use
 target\release\airhand.exe --uninstall     # remove the service and the startup entry
 ```
 
 The service and the host log with `OutputDebugString`: run Sysinternals DebugView as administrator and enable Capture → Capture Global Win32. For a different log level, add `AIRHAND_LOG=debug` to the multi-string value `Environment` under `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` and restart the service. While the service is installed, a debug build started from elsewhere still runs its own in-process host (with its own `config.toml` and control code).
+
+To test Windows Fast Startup (#105), enable it on an all-users installation and turn off **Start with Windows** in Airhand. Shut down from the Start menu (not Restart) and power back on, once with Airhand still in the tray and once after choosing **Quit Airhand**. A paired device should be unable to connect both before and after sign-in, and `Get-Service Airhand` should show `Stopped` after sign-in. Open Airhand manually and check that the device can connect even when the screen is locked. Turn **Start with Windows** back on and repeat the shutdown and power-on; connecting before sign-in should work again.
 
 ## Web console
 

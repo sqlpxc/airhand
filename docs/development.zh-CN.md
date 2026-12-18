@@ -138,12 +138,14 @@ cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --tes
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # 为这个 airhand.exe 注册并启动服务（在它旁边生成 config.toml）
+target\release\airhand.exe --install       # 注册服务，开启自动启动时启动服务（在程序旁生成 config.toml）
 target\release\airhand.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
 target\release\airhand.exe --uninstall     # 删除服务和开机启动项
 ```
 
 服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+
+验证 Windows 快速启动（#105）：在为所有用户安装的电脑上启用 Windows 快速启动，关闭 Airhand 的**开机自动启动**。分别在托盘仍运行和已选**退出 Airhand** 两种情况下，从开始菜单关机再开机（不是重启）。登录前、登录后都用已配对的设备尝试连接，应始终连不上；登录后 `Get-Service Airhand` 应显示 `Stopped`。手动打开 Airhand 后应能连接，锁屏不影响连接。再打开开机自动启动，关机再开机，登录前应可连接。
 
 ## 网页控制台
 

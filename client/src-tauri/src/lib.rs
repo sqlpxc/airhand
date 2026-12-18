@@ -781,10 +781,10 @@ fn set_autostart(app: &AppHandle, on: bool) {
 fn quit(app: &AppHandle) {
     let state = app.state::<AppState>();
     #[cfg(windows)]
-    if state.service_mode
-        && let Err(e) = winsvc::stop()
-    {
-        warn!("can't stop the Airhand service: {e:#}");
+    if state.service_mode {
+        let app = app.clone();
+        winsvc::quit(move || app.exit(0));
+        return;
     }
     let mut sv = state.services.lock().unwrap();
     sv.host = None;
@@ -1254,6 +1254,11 @@ pub fn run() {
     let update_target = update::Target::detect(service_mode, false);
     // 登录时自动启动的（Windows 的 Run 项带着它）：只在托盘里，不打开主窗口
     let background = std::env::args().skip(1).any(|a| a == BACKGROUND_ARG);
+    // 旧的登录启动项不能代替用户主动打开托盘，否则被控端会把它当成允许上线的依据。
+    #[cfg(windows)]
+    if service_mode && background && !config::settings().autostart {
+        return;
+    }
     let Some(instance) = single_instance::acquire(!background) else {
         // 已经有一个实例在运行（托盘里）：请它打开主窗口（用户打开的话），这一个退出
         return;
