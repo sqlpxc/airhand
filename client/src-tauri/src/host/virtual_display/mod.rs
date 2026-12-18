@@ -168,6 +168,9 @@ struct Wanted {
     /// 被控端在运行、开着"不自动睡眠"（macOS）：没有会话也预备着虚拟显示器（见 `set_ready`）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ready: bool,
+    /// 开盖时已确认只有内建屏和预备镜像：记录熄屏状态，供合盖通知取走一次（#102）。
+    #[cfg(any(target_os = "macos", test))]
+    standby_asleep: Option<bool>,
     /// 上次没能打开防窥的原因（再打开、关掉时清掉）
     failed: Option<String>,
     /// 防窥开着（已经隔离或盖住了，由管理线程设置）
@@ -413,6 +416,16 @@ impl Wanted {
     #[cfg(any(windows, target_os = "macos"))]
     fn sessions(&self, now: Instant) -> bool {
         !self.sessions.is_empty() || self.idle_since.is_some_and(|t| now < t + SESSION_LINGER)
+    }
+
+    /// 合盖、外接电源变化等都可能上报“盖子已合上”。不论亮灭都消费这一次开盖的记录；
+    /// 等重连的 30 秒没有会话保持亮屏，不能用 `sessions(now)` 判断。
+    #[cfg(any(target_os = "macos", test))]
+    fn take_standby_wake(&mut self) -> bool {
+        self.standby_asleep.take() == Some(true)
+            && self.ready
+            && !self.stopping
+            && self.sessions.is_empty()
     }
 
     #[cfg(windows)]
@@ -779,6 +792,9 @@ pub fn set_ready(on: bool) {
         return;
     }
     w.ready = on;
+    if !on {
+        w.standby_asleep = None;
+    }
     if on && !w.running && crate::host::macos::lid_state().is_some() && mac::usable() {
         w.running = true;
         w.stopping = false;
@@ -895,6 +911,36 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wakes_only_a_sleeping_standby_mirror_once_per_close() {
+        let mut w = Wanted {
+            ready: true,
+            ..Default::default()
+        };
+        assert!(!w.take_standby_wake(), "没有预备镜像");
+        w.standby_asleep = Some(false);
+        assert!(!w.take_standby_wake(), "亮着合盖");
+        assert_eq!(w.standby_asleep, None);
+        w.standby_asleep = Some(true);
+        assert!(w.take_standby_wake());
+        assert!(!w.take_standby_wake(), "重复通知、管理线程兜底不能再叫一次");
+
+        w.sessions.insert(1);
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake(), "会话自己负责唤醒");
+        w.leave(1, Instant::now());
+        assert!(!w.take_standby_wake(), "断开后不能重用上次合盖的状态");
+        w.standby_asleep = Some(true);
+        assert!(w.take_standby_wake(), "重新开盖又熄屏，正在等重连");
+        w.ready = false;
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake());
+        w.ready = true;
+        w.stopping = true;
+        w.standby_asleep = Some(true);
+        assert!(!w.take_standby_wake());
+    }
 
     /// 只模拟管理线程的状态，测试不能真的关屏、挡住键盘鼠标。
     #[cfg(any(windows, target_os = "macos"))]

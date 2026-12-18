@@ -286,16 +286,20 @@ pub fn display_infos() -> Vec<DisplayInfo> {
 
 // ───────────────────────────── 盖子 ─────────────────────────────
 
+/// 读盖子状态、订阅合盖通知共用。电源管理的根节点一直都在，取一次就够了（不释放）。
+pub(super) fn power_root() -> IoObject {
+    static ROOT: OnceLock<IoObject> = OnceLock::new();
+    *ROOT.get_or_init(|| unsafe {
+        IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
+    })
+}
+
 /// 笔记本的盖子合着没有：`IOPMrootDomain` 的 `AppleClamshellState`。没有盖子（台式机）、读不出来时是 `None`。
 ///
 /// 合着盖子时内建的显示器用不了：系统把它关掉，叫醒它也只是在盖子后面亮 10 秒又关掉（采集跟着断一次，
 /// 见 `power::wake_display`）；补屏的虚拟显示器顶上（见 `virtual_display`）
 pub fn lid_state() -> Option<bool> {
-    // 电源管理的根节点一直都在，取一次就够了（不释放）
-    static ROOT: OnceLock<IoObject> = OnceLock::new();
-    let root = *ROOT.get_or_init(|| unsafe {
-        IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
-    });
+    let root = power_root();
     if root == 0 {
         return None;
     }
