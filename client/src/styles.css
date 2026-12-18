@@ -2277,6 +2277,14 @@ input:checked ~ .choice-check { visibility: visible; }
   position: absolute;
   image-rendering: auto;
 }
+/* macOS：首帧显示后才露出 WKWebView 下面的 Metal 层。DOM 仍然接收输入、绘制光标和浮层。
+   样式跟着实际挂载的画面走，切到主页或总览时不依赖异步的原生窗口消息来遮住旧画面。 */
+html.os-mac:has(.stage .metal-ready),
+html.os-mac .app:has(.stage .metal-ready),
+html.os-mac .stage:has(.metal-ready) {
+  background: transparent;
+}
+html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 .annotation-surface {
   position: absolute;
   inset: 0;

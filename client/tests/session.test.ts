@@ -133,9 +133,51 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     sandbox.api.view = () => session.view;
     return new sandbox.RemoteSession(target, "123456", {}, saved, null, mode, extension);
   };
-  return { session, create, calls, timers, store: storeState, get screenChanged() { return screenChanged; },
+  return { session, create, calls, timers, store: storeState, sandbox, get screenChanged() { return screenChanged; },
     event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
+
+test("Metal：仅当前桌面、收到原生首帧才露出画面，迟到的就绪不能覆盖回退", () => {
+  const { session: s, sandbox, store } = sessionHarness();
+  Object.assign(sandbox, { innerWidth: 1920, innerHeight: 1200, devicePixelRatio: 2 });
+  Object.assign(s, {
+    sid: 1, state: "live", interactive: true, nativeGeneration: 0,
+    hostEl: { getBoundingClientRect: () => ({ width: 1920, height: 1080 }) },
+  });
+  const classes = new Set<string>();
+  s.canvases[0].classList = { add: (v: string) => classes.add(v), remove: (v: string) => classes.delete(v) };
+  s.canvases[0].getBoundingClientRect = () => ({ left: 0, top: 120, width: 1920, height: 1080 });
+  const layouts: any[] = [];
+  s.view.setNativeVideo = (generation: number, rect: any) => layouts.push([generation, plain(rect)]);
+  s.layout = () => s.updateNative();
+  s.updateNative();
+  assert.deepEqual(layouts, [], "网页和非 macOS 平台不请求原生画面");
+  sandbox.__AIRHAND_METAL__ = true;
+  s.updateNative();
+  s.updateNative();
+  assert.deepEqual(layouts, [[1, { x: 0, y: 0.1, w: 1, h: 0.9 }]]);
+  assert.equal(classes.size, 0);
+  const first = { state: "ready", width: 3840, height: 2160 };
+  s.nativeStatus(1, first);
+  assert.ok(classes.has("metal-ready"));
+  assert.deepEqual(plain(s.frames[0]), { w: 3840, h: 2160 });
+  s.syncOn = true;
+  s.updateNative();
+  assert.deepEqual(layouts.at(-1), [1, null]);
+  s.syncOn = false;
+  s.updateNative();
+  s.nativeStatus(1, first);
+  assert.equal(classes.size, 0);
+  store.enhance = "medium";
+  s.updateNative();
+  assert.deepEqual(layouts.at(-1), [2, null]);
+  store.enhance = "off";
+  s.updateNative();
+  s.nativeStatus(3, { state: "failed" });
+  s.updateNative();
+  assert.deepEqual(layouts.at(-1), [3, null], "失败后不反复尝试");
+  assert.equal(classes.size, 0);
+});
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
   const { session } = sessionHarness();

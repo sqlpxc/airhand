@@ -93,6 +93,8 @@ export class VideoPlayer {
     this.reset();
     this.last?.close();
     this.last = null;
+    // 原生播放器退出后复用原 canvas，期间码流的尺寸可能已经变过。
+    this.frameW = this.frameH = this.decodeAvg = 0;
   }
 
   /**

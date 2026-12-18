@@ -123,6 +123,8 @@ Turn off Airhand under Open at Login in macOS System Settings. Switch back to Se
 
 Use release builds when judging smoothness or A/V sync: if the host falls back to CPU scaling, a debug build can take about 0.5 s per frame to shrink 4K to 1080p.
 
+**Checking Metal on the macOS controller (#188):** use a 120 Hz screen, one display in the main window, enhancement and A/V sync off, and a continuously moving 4K / 120 fps HEVC source. The toolbar shows **received** fps. Hover over it for `Metal: … fps`, the rate of **presented drawables**, not decoded or submitted frames (it can reach zero on a static desktop). Check cursor and annotation alignment after resizing, entering fullscreen, moving between screens, switching tabs and reconnecting. Toggle enhancement or A/V sync to switch to Canvas and back, including on a static desktop. For a comparison, quit the app completely and launch the same build with `AIRHAND_DISABLE_METAL=1 /Applications/Airhand.app/Contents/MacOS/airhand` and identical settings.
+
 ## Debugging the Windows service
 
 Test both window capture paths and the terminal helper from an unlocked desktop (PowerShell, `client/src-tauri/`). These tests launch the actual helpers with the current user's token without registering or stopping a service. The capture tests use only their own windows and cover occlusion, same-size updates, resizing, mismatched window identity and exit:

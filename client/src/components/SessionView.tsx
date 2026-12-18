@@ -279,7 +279,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="addr-stats">
             {live && s.application && !s.appWindow ? null : live ? (
               <>
-                <span>{Math.round(st.fps)} fps</span>
+                <span title={s.metalFps == null ? undefined : `Metal: ${Math.round(s.metalFps)} fps`}>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
                 {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
