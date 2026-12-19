@@ -16,6 +16,8 @@
 //! * **CPU 回退**：软件编码、Linux（X11 采集在内存里，转换 NV12 后交给 GStreamer 硬件编码器）或显卡不支持零拷贝时，
 //!   读出 BGRA，按需缩放并转换成 YUV 4:2:0。
 
+#[cfg(any(windows, target_os = "linux"))]
+mod av1;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
