@@ -58,6 +58,8 @@ use std::time::Duration;
 use airhand_link::Problem;
 use airhand_link::secure::Identity;
 use serde::Serialize;
+#[cfg(windows)]
+use tauri::Listener;
 use tauri::webview::{PermissionKind, PermissionResponse};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tracing::{info, warn};
@@ -288,18 +290,16 @@ fn show_in_dock(app: &AppHandle, visible: bool) {
 fn show_console_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     show_in_dock(app, true);
+    // 托盘双击可能请求打开两次。正在建窗或等首帧时，既不能再建一个，也不能提前显示空窗口。
+    let opening = &app.state::<AppState>().console_opening;
+    if opening.swap(true, Ordering::AcqRel) {
+        return;
+    }
     if let Some(w) = app.get_webview_window(CONSOLE) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
-        return;
-    }
-    // 双击后的松键也会请求打开控制台；前一次还在异步建窗时不再创建。
-    if app
-        .state::<AppState>()
-        .console_opening
-        .swap(true, Ordering::AcqRel)
-    {
+        opening.store(false, Ordering::Release);
         return;
     }
     let app = app.clone();
@@ -375,7 +375,24 @@ fn show_console_window(app: &AppHandle) {
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
         #[cfg(not(target_os = "macos"))]
         let builder = builder.decorations(false);
+        // WebView2 的导航完成、React 挂载都可能早于实际绘制。先监听再建窗，避免漏掉首帧（#326）。
+        #[cfg(windows)]
+        let (builder, painted, listener) = {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let id = app.once("console-painted", move |_| {
+                let _ = tx.send(());
+            });
+            (builder.visible(false), rx, id)
+        };
         let built = builder.build();
+        #[cfg(windows)]
+        {
+            // 页面出错或隐藏时不绘制也不能让窗口一直藏着。
+            if built.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), painted).await;
+            }
+            app.unlisten(listener);
+        }
         match built {
             Ok(w) => {
                 if theme.dark().is_none()
@@ -385,6 +402,8 @@ fn show_console_window(app: &AppHandle) {
                 }
                 #[cfg(target_os = "macos")]
                 metal::clear_webview_background(&w);
+                #[cfg(windows)]
+                let _ = w.show();
                 let _ = w.set_focus();
             }
             Err(e) => warn!("can't open the console: {e}"),

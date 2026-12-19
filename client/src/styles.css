@@ -138,6 +138,16 @@ body,
 body {
   font-size: var(--type-body);
 }
+/* WebView2 冷启动时先画出不依赖图片和玻璃滤镜的首帧。React 挂载后自动让位。 */
+.os-win #root:empty::before {
+  content: "Airhand";
+  display: grid;
+  place-content: center;
+  height: 100%;
+  color: var(--primary);
+  font-size: var(--type-title);
+  font-weight: 600;
+}
 button {
   font: inherit;
   color: inherit;
