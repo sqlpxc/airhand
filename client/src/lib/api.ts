@@ -666,7 +666,8 @@ export type InputEvent =
   | { type: "mouseDelta"; dx: number; dy: number }
   | { type: "mouseButton"; button: MouseButton; down: boolean }
   | { type: "wheel"; dx: number; dy: number }
-  | { type: "key"; code: string; down: boolean }
+  /** capsLock：控制端在按键时读到的锁定状态，省略时只转发物理键 */
+  | { type: "key"; code: string; down: boolean; capsLock?: boolean }
   | { type: "text"; text: string }
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }

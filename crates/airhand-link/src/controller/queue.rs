@@ -527,6 +527,7 @@ mod tests {
                 InputEvent::Key {
                     code: "ShiftLeft".into(),
                     down: true,
+                    caps_lock: Some(false),
                 },
                 InputEvent::Text { text: text.clone() },
                 InputEvent::ReleaseAll,
@@ -560,7 +561,8 @@ mod tests {
             [
                 InputEvent::Key {
                     code: "ShiftLeft".into(),
-                    down: true
+                    down: true,
+                    caps_lock: Some(false),
                 },
                 InputEvent::ReleaseAll
             ]
@@ -774,6 +776,7 @@ mod tests {
         tx.send(input(vec![InputEvent::Key {
             code: "KeyA".into(),
             down: true,
+            caps_lock: None,
         }]))
         .unwrap();
         drop_input(&mut tx.0.mail.lock(), &tx.0.pads);
@@ -871,6 +874,7 @@ mod tests {
             input(vec![InputEvent::Key {
                 code: "KeyA".into(),
                 down,
+                caps_lock: None,
             }])
         };
         tx.send(key(true)).unwrap();
@@ -923,6 +927,7 @@ mod tests {
             tx.send(input(vec![InputEvent::Key {
                 code: "KeyA".into(),
                 down: i % 2 == 0,
+                caps_lock: None,
             }]))
             .unwrap();
         }

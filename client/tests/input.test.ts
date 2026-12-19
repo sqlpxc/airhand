@@ -282,6 +282,88 @@ test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单�
   input.dispose();
 });
 
+test("Caps Lock：状态跟着物理键走，首键、重连、失焦回来都不依赖上一次发送", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.shouldSyncCapsLock = () => true;
+  const key = (code: string, caps: boolean) => ({
+    code, getModifierState: (name: string) => name === "CapsLock" && caps,
+  });
+  // 即使按着 Shift 输出的是小写，也要带 Caps Lock 开着，而不是根据字符反推。
+  fire("keydown", { ...key("KeyA", true), shiftKey: true, key: "a" });
+  fire("keyup", key("KeyA", true));
+  fire("keydown", key("KeyB", true));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyA", down: true, capsLock: true },
+    { type: "key", code: "KeyA", down: false },
+    { type: "key", code: "KeyB", down: true, capsLock: true },
+  ]);
+  fire("keydown", key("CapsLock", true)); // 按下仍报告旧值
+  fire("keyup", key("CapsLock", false));
+  fire("keydown", key("KeyC", false));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "CapsLock", down: true, capsLock: true },
+    { type: "key", code: "CapsLock", down: false, capsLock: false },
+    { type: "key", code: "KeyC", down: true, capsLock: false },
+  ]);
+  fire("keydown", key("CapsLock", true));
+  input.reset();
+  fire("keyup", key("CapsLock", true)); // 前一个会话迟到的松开
+  fire("keydown", key("KeyA", false));
+  fire("blur", {});
+  fire("keydown", key("KeyA", true));
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "key", code: "KeyA", down: true, capsLock: false },
+    { type: "releaseAll" },
+    { type: "key", code: "KeyA", down: true, capsLock: true },
+  ]);
+  input.dispose();
+});
+
+test("Caps Lock：不参与同步或取不到状态时保留原按键，不猜测为关", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  for (const sync of [false, true]) {
+    input.shouldSyncCapsLock = () => sync;
+    const key = sync ? { code: "CapsLock" } : { code: "CapsLock", getModifierState: () => true };
+    fire("keydown", key);
+    fire("keyup", key);
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), [
+      { type: "key", code: "CapsLock", down: true },
+      { type: "key", code: "CapsLock", down: false },
+    ]);
+  }
+  input.dispose();
+});
+
+test("Mac 控制端：Caps Lock 开和关各只有一个事件，补全的按键对也带状态", async (t) => {
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "MacIntel" } as Navigator));
+  const url = new URL("../src/lib/input.ts?mac-caps", import.meta.url);
+  const { RemoteInput: MacInput } = await import(url.href) as typeof import("../src/lib/input.ts");
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new MacInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.shouldSyncCapsLock = () => true;
+  for (const capsLock of [true, false]) {
+    fire(capsLock ? "keydown" : "keyup", { code: "CapsLock", getModifierState: () => capsLock });
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), [
+      { type: "key", code: "CapsLock", down: true, capsLock },
+      { type: "key", code: "CapsLock", down: false, capsLock },
+    ]);
+  }
+  input.dispose();
+});
+
 test("Mac 控制端按本地 Command 清理漏报的 keyup，不跟随远端映射", async (t) => {
   t.mock.getter(globalThis, "navigator", () => ({ platform: "MacIntel" } as Navigator));
   // IS_MAC 在模块加载时判断；用独立的模块实例模拟 Mac 控制端。

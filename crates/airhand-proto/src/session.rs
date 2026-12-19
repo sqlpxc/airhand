@@ -1409,6 +1409,12 @@ pub enum InputEvent {
         code: String,
         #[n(1)]
         down: bool,
+        /// 控制端在这个事件上读到的 Caps Lock 状态。普通键在按下前对齐；CapsLock 自身
+        /// 两个边沿都带，支持同步的被控端只按松开时的状态对齐，不再另外翻转一次。
+        /// 跟着按键走，丢弃过时输入后下一键也能校正。旧版本忽略这个字段，仍收到完整的按键。
+        #[n(2)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps_lock: Option<bool>,
     },
     /// 直接输入一段 Unicode 文本
     #[n(5)]
@@ -1535,6 +1541,45 @@ impl InputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_caps_lock_is_optional_in_both_directions() {
+        // v10 原来的按键：旧被控端仍须收到 CapsLock 的按下和松开。
+        #[derive(Encode, Decode, Debug, PartialEq)]
+        enum OldInput {
+            #[n(4)]
+            Key {
+                #[n(0)]
+                code: String,
+                #[n(1)]
+                down: bool,
+            },
+        }
+        for down in [true, false] {
+            let old = OldInput::Key {
+                code: "CapsLock".into(),
+                down,
+            };
+            let key = |caps_lock| InputEvent::Key {
+                code: "CapsLock".into(),
+                down,
+                caps_lock,
+            };
+            let bytes = minicbor::to_vec(&old).unwrap();
+            assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), key(None));
+            assert_eq!(minicbor::to_vec(key(None)).unwrap(), bytes);
+            let mut json = serde_json::json!({"type":"key", "code":"CapsLock", "down":down});
+            assert_eq!(serde_json::to_value(key(None)).unwrap(), json);
+            for on in [true, false] {
+                json["capsLock"] = on.into();
+                let event: InputEvent = serde_json::from_value(json.clone()).unwrap();
+                assert_eq!(event, key(Some(on)));
+                let bytes = minicbor::to_vec(&event).unwrap();
+                assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), event);
+                assert_eq!(minicbor::decode::<OldInput>(&bytes).unwrap(), old);
+            }
+        }
+    }
 
     #[test]
     fn coalesce_keeps_order_and_sums_deltas() {

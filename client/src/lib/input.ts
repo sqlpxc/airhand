@@ -124,6 +124,7 @@ export class RemoteInput {
   private lastPointer: Point | null = null;
   private pressed = new Set<string>();
   shouldSwapCtrlCommand: (() => boolean) | null = null;
+  shouldSyncCapsLock: (() => boolean) | null = null;
   /** 一组按键全部松开前沿用按下时的映射，避免切换开关后松开了另一个键 */
   private swapForChord = false;
   private outgoingCode(code: string) {
@@ -698,7 +699,9 @@ export class RemoteInput {
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
-        setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
+        const gen = this.generation;
+        const key = this.keyEvent(e, code, true);
+        setTimeout(() => { if (gen === this.generation) this.enqueue([key], true); }, 0);
         return;
       }
       if (this.allowGame && isLockShortcut(e)) {
@@ -711,10 +714,10 @@ export class RemoteInput {
         if (e.repeat) return;
         this.holdEsc();
       }
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
+      if (IS_MAC && code === "CapsLock") return this.tapCaps(e);
       if (e.repeat && !this.pressed.has(code)) return;
       this.pressed.add(code);
-      this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
+      this.enqueue([this.keyEvent(e, this.outgoingCode(code), true)], true);
     });
     on("keyup", e => {
       if (!this._interactive) {
@@ -729,8 +732,10 @@ export class RemoteInput {
       if (!code) return;
       if (this.swallowed.delete(code)) return;
       if (code === "Escape") this.cancelEscHold();
-      if (IS_MAC && code === "CapsLock") return this.tapCaps();
-      this.pressed.delete(code);
+      if (IS_MAC && code === "CapsLock") return this.tapCaps(e);
+      // 失焦或换了会话之后才收到的松开不能改变新会话的锁定状态。
+      const wasPressed = this.pressed.delete(code);
+      if (code === "CapsLock" && !wasPressed) return;
       const events: InputEvent[] = [];
       if (IS_MAC && META_KEYS.has(code)) {
         for (const held of this.pressed) {
@@ -739,7 +744,7 @@ export class RemoteInput {
           events.push({ type: "key", code: held, down: false });
         }
       }
-      events.push({ type: "key", code: this.outgoingCode(code), down: false });
+      events.push(this.keyEvent(e, this.outgoingCode(code), false));
       this.enqueue(events, true);
     });
     on("blur", e => {
@@ -748,7 +753,18 @@ export class RemoteInput {
     }, { capture: true });
   }
 
-  private tapCaps() {
-    this.enqueue([{ type: "key", code: "CapsLock", down: true }, { type: "key", code: "CapsLock", down: false }], true);
+  // 每个按下都带本机状态（不从字母大小写猜，Shift 和输入法不会影响它）。
+  // CapsLock 自身的 keydown 可能还是切换前的值，两个边沿都标记，让被控端以 keyup 为准。
+  private keyEvent(e: KeyboardEvent, code: string, down: boolean): InputEvent {
+    const key: InputEvent = { type: "key", code, down };
+    if ((down || code === "CapsLock") && this.shouldSyncCapsLock?.() && typeof e.getModifierState === "function") {
+      key.capsLock = e.getModifierState("CapsLock");
+    }
+    return key;
+  }
+
+  private tapCaps(e: KeyboardEvent) {
+    // macOS 开启和关闭时各只来一个事件，给旧被控端补全另一半。
+    this.enqueue([this.keyEvent(e, "CapsLock", true), this.keyEvent(e, "CapsLock", false)], true);
   }
 }
