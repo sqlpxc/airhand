@@ -34,7 +34,7 @@ fn subtype(c: Codec) -> GUID {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
         Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
-        Codec::AV1 => MFVideoFormat_AV1,
+        Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
 }
 
@@ -77,6 +77,7 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
+    ensure!(codec != Codec::AV1High, "MFT input is NV12, not 4:4:4");
     ensure_init()?;
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
@@ -273,7 +274,7 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
     }
 }
 
@@ -748,7 +749,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?
                 }
-                Codec::AV1 | Codec::Unknown(_) => {}
+                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => {}
             }
             transform
                 .SetOutputType(0, &out, 0)
@@ -1104,7 +1105,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
-                Codec::AV1 | Codec::Unknown(_) => clean,
+                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => clean,
             };
             // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
@@ -1112,7 +1113,7 @@ impl MfEncoder {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
                     Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
                     // AV1 编码器会在关键帧中自带 Sequence Header OBU
-                    Codec::AV1 | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());

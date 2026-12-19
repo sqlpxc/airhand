@@ -265,7 +265,8 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
     // 和界面的 JSON 一样的名字（"h264"）；之前的版本写的是 "H264"，也认
-    let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
+    let name = t.get("codec")?.as_str()?;
+    let codec = Codec::from_name(name).or_else(|| Codec::from_name(&name.to_ascii_lowercase()))?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
             .ok()
@@ -528,6 +529,7 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.quality.as_mut().unwrap().codec = Codec::AV1High;
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行

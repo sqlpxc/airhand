@@ -394,6 +394,7 @@ export default {
   "codec.hint.h264": "兼容性最好",
   "codec.hint.h265": "同画质省 30~40% 带宽",
   "codec.hint.av1": "同画质省 40~50% 带宽",
+  "codec.hint.av1High": "AV1 High 软件编码，每个像素保留独立色度，适合彩色小字和细线。需要更多 CPU 和带宽",
 
   // 多屏总览
   "grid.summary": "共 {n} 台设备 · 点击画面进入控制",
@@ -417,8 +418,9 @@ export default {
   "quality.bitrate": "码率上限",
   "quality.idleHint": "画面静止时几乎不占带宽",
   "quality.codec": "编码格式",
-  "quality.noDecoder": "本机不支持硬件解码该格式",
-  "quality.noEncoder": "对方电脑没有该格式的硬件编码器",
+  "quality.trueColor": "真彩 4:4:4",
+  "quality.noDecoder": "本机不支持解码该格式",
+  "quality.noEncoder": "对方设备不支持编码该格式",
   "quality.adaptive": "自适应码率",
   "quality.adaptiveHint": "网络拥塞时自动降低码率，恢复后逐步回升",
   "quality.encoder": "当前编码器：{name}（{kind}） · {size}",

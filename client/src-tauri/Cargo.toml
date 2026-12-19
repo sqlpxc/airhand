@@ -127,6 +127,8 @@ dirs = "7"
 # USB 摄像头以及 Windows 的 USB 键鼠、麦克风共用这个 dock（见 src/host/dock.rs）。
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.5.0" }
+# 真彩模式：只有直接采集 BGRA 的被控端才提供 AV1 High（4:4:4）。
+libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_encoder"] }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。

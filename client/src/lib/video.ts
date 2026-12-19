@@ -228,6 +228,12 @@ export class VideoPlayer {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
+          // 某些实现能接收 High 码流，却只输出降采样后的画面。不要把它显示成真彩。
+          if (kind === "av1High" && (frame.format === "NV12" || frame.format?.startsWith("I42"))) {
+            frame.close();
+            this.unsupported(kind);
+            return;
+          }
           if (this.decoded++ === 0) this.options.recovered();
           this.draw(frame);
         },
@@ -239,7 +245,8 @@ export class VideoPlayer {
       });
       this.decoder = decoder;
       decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
-        hardwareAcceleration: "no-preference", ...(description ? { description } : {}) });
+        hardwareAcceleration: kind === "av1High" ? "prefer-software" : "no-preference",
+        ...(description ? { description } : {}) });
       this.configKey = key;
       this.waitKey = false;
       return true;

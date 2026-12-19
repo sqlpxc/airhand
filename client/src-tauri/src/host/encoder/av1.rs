@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Media Foundation 和 GStreamer 输出的 AV1 OBU 码流。
+//! Media Foundation、GStreamer 和 libaom 输出的 AV1 OBU 码流。
 
 /// 读取单个 AV1 OBU 头与长度，返回 `(obu_type, payload_len, next_offset)`。
 pub(super) fn parse_obu(data: &[u8], offset: usize) -> Option<(u8, usize, usize)> {

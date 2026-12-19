@@ -249,6 +249,22 @@ test("Metal：稳定播放后重置预算；转到后台取消重试，旧定时
   assert.equal(pending.size, 0);
 });
 
+test("已保存的真彩偏好等被控端确认支持；High 解码失败仍能用 Main", () => {
+  const { session: s, store, sandbox, calls } = sessionHarness();
+  Object.assign(sandbox, { bestCodec, codecUsable, CODEC_LABEL: { av1High: "AV1 4:4:4", av1: "AV1" } });
+  Object.assign(store, decoderSupport(["av1", "av1High"], []));
+  Object.assign(s, { sid: 7, settings: { codec: "av1High" }, hostCodecs: ["h264"] });
+  s.requestedCodec = s.effectiveSettings().codec;
+  assert.equal(s.requestedCodec, "h264");
+  s.hostCodecs = ["h264", "av1", "av1High"];
+  s.fitCodec();
+  assert.equal(calls.at(-1)[2].codec, "av1High");
+  s.onUndecodable("av1High");
+  assert.equal(calls.at(-1)[2].codec, "av1");
+  assert.deepEqual(store.webDecoders, ["av1", "h264"]);
+  assert.equal(s.notice.kind, "codecFallback");
+});
+
 test("Metal：仅原生支持 AV1 时，准备和回退用 HEVC，恢复后重新请求 AV1，不覆盖用户偏好", () => {
   const { s, calls, fire, store, layouts } = metalHarness();
   s.settings.codec = "av1";

@@ -3,7 +3,7 @@
 //! * **硬件编码**（优先）：Windows Media Foundation 硬件 MFT（NVENC / Quick Sync / AMF），
 //!   支持 H.264 / H.265 / AV1；macOS VideoToolbox，支持 H.264 / H.265；
 //!   Linux GStreamer VA-API（Intel / AMD）与 NVENC（NVIDIA），支持 H.264 / H.265 / AV1。几乎不占用 CPU；
-//! * **软件编码**（兜底）：OpenH264 屏幕内容模式。
+//! * **软件编码**：OpenH264 屏幕内容模式兜底。Windows / Linux 也可手动选择 libaom 真彩模式。
 //!
 //! 被控端只在画面变化时才编码，静止画面完全不占带宽。
 //!
@@ -14,10 +14,12 @@
 //!   `CVPixelBuffer` 原样交给 VideoToolbox（见 vt.rs、`capture/sck.rs`）。省掉了读回、大块拷贝、CPU 缩放和色彩转换
 //!   （4K、Retina 屏上这些加起来每帧十几毫秒）；
 //! * **CPU 回退**：软件编码、Linux（X11 采集在内存里，转换 NV12 后交给 GStreamer 硬件编码器）或显卡不支持零拷贝时，
-//!   读出 BGRA，按需缩放并转换成 YUV 4:2:0。
+//!   读出 BGRA，按需缩放并转换成 YUV 4:2:0（真彩模式直接转 4:4:4）。
 
 #[cfg(any(windows, target_os = "linux"))]
 mod av1;
+#[cfg(any(windows, target_os = "linux"))]
+mod av1_high;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
@@ -135,7 +137,7 @@ pub use airhand_link::refs::LtrReport;
 
 pub trait VideoEncoder {
     fn info(&self) -> &EncoderInfo;
-    /// 更新目标码率。支持动态码率的后端（OpenH264、Media Foundation、VideoToolbox、Linux NVENC）
+    /// 更新目标码率。支持动态码率的后端（OpenH264、libaom、Media Foundation、VideoToolbox、Linux NVENC）
     /// 会不重建编码器、不产生关键帧地直接生效；无法无关键帧调码率的后端（如 Linux VA-API）
     /// 可能延迟到持续变化或下次关键帧时再下发，并开启新 GOP（由 [`EncodedFrame::key`] 反映实际输出）。
     /// Linux NVENC 的码率持续变化一倍以上时还会按新码率重设 VBV，同样出一个关键帧。
@@ -198,7 +200,7 @@ fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
     (aligned_w.clamp(MIN_SIDE, w), aligned_h)
 }
 
-/// 被控端支持的编码格式（H.264 永远可用，其余取决于是否有硬件编码器）。
+/// 普通 AV1 只在有硬件编码器时提供。真彩是独立的软件选项；macOS 采集出来已经是 NV12，不提供。
 pub fn available_codecs() -> Vec<Codec> {
     static CACHE: OnceLock<Vec<Codec>> = OnceLock::new();
     CACHE
@@ -211,6 +213,8 @@ pub fn available_codecs() -> Vec<Codec> {
                     list.push(c);
                 }
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            list.push(Codec::AV1High);
             info!(?list, "available codecs");
             list
         })
@@ -317,7 +321,7 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// 为 `frame` 这样的画面创建编码器：按"请求的格式硬件 → H.264 硬件 → OpenH264"顺序尝试。
+    /// 为 `frame` 这样的画面创建编码器：按"请求的格式 → H.264 硬件 → OpenH264"顺序尝试。
     /// 画面在 GPU 上且 `allow_gpu` 时，硬件编码器先试 GPU 零拷贝（见模块说明）。
     ///
     /// 格式的优先级（AV1 > HEVC > H.264）由控制端按双方都支持的格式来选（见 [`available_codecs`]），
@@ -337,22 +341,29 @@ impl Encoder {
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
 
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if allow_hw {
-            let mut order = vec![s.codec];
-            if s.codec != Codec::H264 {
-                order.push(Codec::H264);
-            }
-            for codec in order {
-                if codec != Codec::H264 && !available_codecs().contains(&codec) {
-                    continue;
-                }
-                match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
+        for codec in std::iter::once(s.codec).chain((s.codec != Codec::H264).then_some(Codec::H264))
+        {
+            // 现有硬件入口都只接收 4:2:0，不能用它们来满足真彩请求。
+            if codec == Codec::AV1High {
+                #[cfg(any(windows, target_os = "linux"))]
+                match av1_high::Av1HighEncoder::new(size(codec), s.fps, kbps) {
                     Ok(e) => {
-                        inner = Some(e);
+                        inner = Some(Box::new(e));
                         break;
                     }
-                    Err(e) => warn!(?codec, "hardware encoder unavailable: {e:#}"),
+                    Err(e) => warn!("AV1 4:4:4 encoder unavailable: {e:#}"),
                 }
+                continue;
+            }
+            if !allow_hw || (codec != Codec::H264 && !available_codecs().contains(&codec)) {
+                continue;
+            }
+            match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
+                Ok(e) => {
+                    inner = Some(e);
+                    break;
+                }
+                Err(e) => warn!(?codec, "hardware encoder unavailable: {e:#}"),
             }
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -586,6 +597,32 @@ mod tests {
         assert_eq!(check(Codec::H264, false).as_deref(), Some("OpenH264"));
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn true_color_does_not_require_hardware_or_reuse_a_420_encoder() {
+        let frame = synthetic(640, 360);
+        let mut s = QualitySettings {
+            codec: Codec::AV1High,
+            max_short: 270,
+            ..Default::default()
+        };
+        for allow_hw in [false, true] {
+            let mut enc = Encoder::new(&frame, &s, 4000, allow_hw, true).unwrap();
+            let info = enc.info();
+            assert_eq!(info.codec, Codec::AV1High);
+            assert!(!info.hardware && !enc.uses_gpu());
+            assert_eq!((info.width, info.height), (480, 270));
+            assert!(enc.encode(&frame, true).unwrap().unwrap().key);
+            assert!(enc.compatible(&frame, &s));
+            for codec in [Codec::H264, Codec::AV1] {
+                assert!(!enc.compatible(&frame, &QualitySettings { codec, ..s }));
+            }
+        }
+        s.codec = Codec::AV1;
+        let main = Encoder::new(&frame, &s, 4000, false, false).unwrap();
+        assert_eq!(main.info().codec, Codec::H264, "never auto-select 4:4:4");
+    }
+
     #[test]
     fn scaled_av1_uses_the_size_of_the_selected_encoder() {
         let frame = synthetic(1280, 720);
@@ -610,7 +647,10 @@ mod tests {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn hardware_all() {
-        for c in available_codecs() {
+        for c in available_codecs()
+            .into_iter()
+            .filter(|&c| c != Codec::AV1High)
+        {
             match check(c, true) {
                 Some(name) => println!("{c:?}: {name}"),
                 None => println!("{c:?}: 回退到其他编码器"),

@@ -1,7 +1,7 @@
 // H.264 Annex-B → AVC 转换（WebKitGTK 只能解码 AVC 格式）：`npm test`
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { annexBToAvc, avcC, bestCodec, codecUsable, decoderSupport, splitAnnexB } from "../src/lib/codec.ts";
+import { annexBToAvc, avcC, bestCodec, codecString, codecUsable, decoderSupport, splitAnnexB, supportedWebDecoders } from "../src/lib/codec.ts";
 
 const SPS = [0x67, 0x42, 0xc0, 0x28, 0xda, 0x01];
 const PPS = [0x68, 0xce, 0x3c, 0x80];
@@ -61,4 +61,24 @@ test("原生和 WebCodecs 的能力分开保存，选择偏好时合并、过滤
   assert.equal(bestCodec(support.webDecoders), "h265");
   assert.deepEqual(decoderSupport([], undefined).decoders, ["h264"]);
   assert.deepEqual(decoderSupport([], true).nativeDecoders, []);
+});
+
+test("真彩：单独探测 AV1 High，不要求硬件 AV1，也不自动启用", async (t) => {
+  const previous = globalThis.VideoDecoder;
+  t.after(() => { globalThis.VideoDecoder = previous; });
+  const high = "av01.1.13M.08.0.000.01.01.01.0";
+  globalThis.VideoDecoder = class {
+    static async isConfigSupported(config: VideoDecoderConfig) {
+      return { supported: config.codec === high && config.hardwareAcceleration === "prefer-software" };
+    }
+  } as any;
+  assert.equal(codecString("av1High", new Uint8Array()), high);
+  const support = decoderSupport(await supportedWebDecoders(), ["av1High"]);
+  assert.deepEqual(support.webDecoders, ["h264", "av1High"]);
+  assert.deepEqual(support.nativeDecoders, []);
+  assert.ok(!codecUsable("av1High", support.decoders));
+  assert.ok(codecUsable("av1High", support.decoders, ["av1High"]));
+  assert.ok(!codecUsable("av1High", support.decoders, ["av1"]));
+  assert.ok(!codecUsable("av1High", ["av1"], ["av1High"]));
+  assert.equal(bestCodec(support.decoders, ["av1High", "h264"]), "h264");
 });

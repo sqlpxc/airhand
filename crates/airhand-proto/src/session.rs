@@ -953,7 +953,7 @@ pub struct DisplayInfo {
 }
 
 open_enum! {
-    /// 视频编码格式。控制端统一使用 WebCodecs（GPU 硬件解码）。编号和媒体包头里的一样（见 [`crate::media`]）
+    /// 视频编码格式。编号和媒体包头里的一样（见 [`crate::media`]）
     #[derive(Default)]
     pub enum Codec {
         /// H.264 Annex-B：兼容性最好，支持软件编码兜底
@@ -961,8 +961,10 @@ open_enum! {
         H264 = 0 => "h264",
         /// H.265/HEVC Annex-B：同画质约节省 30~40% 带宽（需要硬件编码器）
         H265 = 1 => "h265",
-        /// AV1 OBU：同画质约节省 40~50% 带宽（需要较新的 GPU）
+        /// AV1 Main，8 位 4:2:0，OBU（需要较新的 GPU）
         AV1 = 2 => "av1",
+        /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
+        AV1High = 3 => "av1High",
     }
 }
 
@@ -1730,14 +1732,17 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        for (c, id) in [(Codec::H264, 0), (Codec::H265, 1), (Codec::AV1, 2)] {
+        let codecs = [Codec::H264, Codec::H265, Codec::AV1, Codec::AV1High];
+        assert_eq!(Codec::KNOWN, codecs);
+        for (id, c) in codecs.into_iter().enumerate() {
+            let id = id as u32;
             assert_eq!(c.code(), id);
             assert_eq!(Codec::from_code(id), c);
             // CBOR 里的编号和媒体包头里的一样
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(3), Codec::Unknown(3));
-        assert_eq!(Codec::KNOWN, [Codec::H264, Codec::H265, Codec::AV1]);
+        assert_eq!(Codec::from_code(4), Codec::Unknown(4));
+        assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
     }
 
     /// 对方版本新增的编码格式、结束原因：认识的照用，不认识的留着原值，由收的一方决定怎么办
