@@ -313,6 +313,9 @@ class ScreenCapture(
                         .put("width", w).put("height", h),
                 ),
             )
+            // 上报编码器会清空 Rust 缓存的旧参数集。之后才能交出新编码器的 SPS/PPS，
+            // 否则切到 H.264 时可能连后续补发的关键帧也都缺少参数集。
+            e.startDraining()
             call(JSONObject().put("op", "capture").put("failure", JSONObject.NULL))
             e
         } catch (ex: Exception) {
@@ -370,9 +373,11 @@ class ScreenCapture(
             inputSurface = mc.createInputSurface()
             mc.start()
             eglSurface = egl.windowSurface(inputSurface)
-            drain = Thread({ drainLoop() }, "airhand-encode-out").apply { start() }
+            drain = Thread({ drainLoop() }, "airhand-encode-out")
             Log.i(TAG, "encoder ${info.name} started ($used): ${codec.label} ${width}x$height ${fps}fps ${kbps}kbps")
         }
+
+        fun startDraining() = drain.start()
 
         fun setBitrate(kbps: Int) = runCatching {
             mc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000) })

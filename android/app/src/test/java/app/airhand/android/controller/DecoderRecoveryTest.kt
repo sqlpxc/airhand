@@ -69,15 +69,35 @@ class DecoderRecoveryTest {
         assertEquals(Action.STOP, watch.check(22000))
     }
 
-    @Test fun repeatedQueueOverflowCannotRestartTheTimeoutForever() {
-        assertFalse(watch.overflow(Codec.AV1))
-        watch.reset(keepOverflow = true)
-        assertTrue(watch.overflow(Codec.AV1))
+    @Test fun burstsAndRecoveryKeyframesDoNotRestartTheTimeoutOrFailEarly() {
+        repeat(8) { burst ->
+            repeat(32) { watch.input(burst * 500L + it) }
+            assertEquals(if (burst == 3) Action.PROBE else Action.WAIT, watch.check(burst * 500L + 32, queued = true))
+        }
+        assertEquals(Action.FAIL, watch.check(4000, queued = true))
+    }
+
+    @Test fun lateOutputDoesNotHideAStuckInputQueueAfterTheSenderStops() {
+        watch.input(0)
         watch.progress()
-        assertFalse(watch.overflow(Codec.AV1))
-        watch.reset()
-        assertFalse(watch.overflow(Codec.AV1))
-        assertFalse(watch.overflow(Codec.H265))
+        assertEquals(Action.WAIT, watch.check(1500, queued = true))
+        assertEquals(Action.PROBE, watch.check(3000, queued = true))
+        assertEquals(Action.FAIL, watch.check(5500, queued = true))
+        watch.progress()
+        assertEquals(Action.STOP, watch.check(6000, queued = false))
+    }
+
+    @Test fun missingAndRewrittenOutputTimestampsOnlyAgeOutTimingSamples() {
+        val times = DecodeTimes()
+        repeat(1000) {
+            val pts = it * 33_333L
+            times[pts] = it.toLong()
+            times.remove(pts / 1000 * 1000)
+        }
+        assertEquals(32, times.size)
+        assertFalse(times.containsKey(33_333L))
+        assertEquals(999L, times.remove(999 * 33_333L))
+        assertEquals(998L, times.remove(998 * 33_333L))
     }
 
     @Test fun transientBlackAndStaticBlackAreNotProofOfDecoderFailure() {
