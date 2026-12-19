@@ -374,7 +374,7 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
     }
 }
 
-/// 在浏览器里打开发布页面。只打开 GitHub 的地址
+/// 在浏览器里打开项目或发布页面。只打开 GitHub 的地址
 pub fn open_url(url: &str) {
     if !url.starts_with("https://github.com/") {
         return;
