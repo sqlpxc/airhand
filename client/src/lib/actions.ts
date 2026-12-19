@@ -55,7 +55,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
       store.patchDraft({ code, pairing: opts.pairing ?? "", mode, error: null, resolutionError: true });
       return;
     }
-    extension = { ...size, follow };
+    extension = { ...size, follow, position: draft.position ?? "right" };
   }
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const id = { server: target.server, code };

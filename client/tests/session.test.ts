@@ -92,6 +92,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           : c.cmd === "camera" ? [c.cmd, c.sid, c.generation]
           : c.cmd === "annotate" ? [c.cmd, c.sid, c.generation, plain(c.action)]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
+          : c.cmd === "positionExtension" ? [c.cmd, c.sid, c.position]
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
           : c.cmd === "application" ? [c.cmd, c.sid, c.window, ...(c.size ? [plain(c.size)] : [])]
@@ -1911,6 +1912,35 @@ test("仅新版本独占扩展屏可切换方向，重连使用被控端确认�
   await s.start();
   assert.deepEqual(sizes, [{ width: 1080, height: 2400 }, { width: 2400, height: 1080 }]);
   assert.equal(s.extensionRotatable, false);
+});
+
+test("扩展屏位置独立于横竖屏，只在独占且被控端支持时调整，重连沿用确认的位置", async () => {
+  const positions: string[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    positions.push(opts.extensionPosition);
+    return { sid: 8, resume: [] };
+  });
+  const s = h.session;
+  Object.assign(s, { mode: "extension", extension: { width: 1080, height: 1080, position: "left" } });
+  await s.start();
+  s.state = "live";
+  h.event({ type: "extension", state: "on" });
+  s.setExtensionPosition("above");
+  h.event({ type: "extension", state: "on", position: "right", shared: true });
+  s.setExtensionPosition("above");
+  h.event({ type: "extension", state: "on", position: "right" });
+  assert.equal(s.extensionRotatable, false);
+  s.setExtensionPosition("right");
+  s.setExtensionPosition("above");
+  h.event({ type: "extension", state: "starting", position: "above" });
+  assert.equal(s.extension.position, "right");
+  s.setExtensionPosition("below");
+  h.event({ type: "extension", state: "on", position: "above" });
+  assert.deepEqual(h.calls.filter(c => c[0] === "positionExtension"), [["positionExtension", 8, "above"]]);
+  s.sid = null;
+  await s.start();
+  assert.deepEqual(positions, ["left", "above"]);
+  assert.equal(s.extensionPositionSupported, false);
 });
 
 test("桌面和仅观看恢复本地显示方式，固定倍率与 Windows 缩放互不覆盖", () => {

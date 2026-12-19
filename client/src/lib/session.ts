@@ -44,6 +44,7 @@ import {
   type Platform,
   type PrivacyState,
   type ExtensionState,
+  type ExtensionPosition,
   type VirtualDisplaySettings,
   type VirtualDisplayStatus,
   type GamepadSupport,
@@ -260,6 +261,7 @@ export class RemoteSession implements GamepadTarget {
   extensionState: ExtensionState | null = null;
   extension?: ExtensionChoice;
   extensionRotatable = false;
+  extensionPositionSupported = false;
   extensionShared = false;
   /** 对方能不能接本机的手柄（hello 之后对方会说）；对方不能接（手机、版本旧）、还没说时为 null：不发手柄 */
   gamepadState: GamepadSupport | null = null;
@@ -581,6 +583,7 @@ export class RemoteSession implements GamepadTarget {
     this.syncVirtualDisplay(null);
     this.restoreDisplayPending = !!this.virtualDisplayChoice;
     this.extensionRotatable = this.extensionShared = false;
+    this.extensionPositionSupported = false;
     // 手柄也是：对方说了能接才发
     this.gamepadState = null;
     this.gamepadDetail = null;
@@ -609,7 +612,10 @@ export class RemoteSession implements GamepadTarget {
           audio,
           view,
           privacy: this.mode === "desktop" && this.privacyWanted,
-          ...(this.extension && { extension: { width: this.extension.width, height: this.extension.height } }),
+          ...(this.extension && {
+            extension: { width: this.extension.width, height: this.extension.height },
+            extensionPosition: this.extension.position ?? "right",
+          }),
           ...(this.viewOnly && { viewOnly: true }),
           ...(this.application && { application: true }),
         },
@@ -931,6 +937,10 @@ export class RemoteSession implements GamepadTarget {
         this.extensionState = ev.state;
         this.extensionShared = !!ev.shared;
         this.extensionRotatable = typeof ev.landscape === "boolean" && !ev.shared;
+        this.extensionPositionSupported = ev.position !== undefined;
+        if (ev.state === "on" && ev.position) {
+          this.extension = { ...this.extension, position: ev.position };
+        }
         if (typeof ev.landscape === "boolean") {
           this.extension = { ...this.extension, ...oriented(this.extension, ev.landscape) };
         }
@@ -1817,6 +1827,12 @@ export class RemoteSession implements GamepadTarget {
     this.extension = { ...this.extension, follow: mode === "follow" };
     if (mode !== "follow") this.orientExtension(mode === "landscape");
     this.emit();
+  }
+
+  setExtensionPosition(position: ExtensionPosition) {
+    if (!this.extension || !this.extensionPositionSupported || this.extensionShared || this.extensionState !== "on"
+      || this.sid === null || this.disposed || this.state !== "live" || this.extension.position === position) return;
+    this.command({ cmd: "positionExtension", sid: this.sid, position });
   }
 
   /** 实际方向以被控端确认的为准，重连也用它。 */

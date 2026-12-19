@@ -1270,6 +1270,11 @@ kbd {
 .display-menu {
   width: 340px;
 }
+.display-menu .extension-position { padding: 6px 10px 10px; }
+.extension-position .choices label > span { font-size: var(--type-ui); }
+@media (pointer: coarse) {
+  .extension-position .choices label > span { min-height: 48px; }
+}
 /* 显示器菜单的一行：选它 + 右边放到单独窗口里 / 放回来的按钮 */
 .dd-row {
   display: flex;

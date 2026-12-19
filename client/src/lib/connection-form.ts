@@ -1,4 +1,4 @@
-import type { ExtensionResolution } from "./api";
+import type { ExtensionPosition, ExtensionResolution } from "./api";
 
 // 主页上的设备编号：输入时允许不完整的值，提交时才检查长度。配对码可以 0 开头。
 export const codeDigits = (text: string) => text.normalize("NFKC").replace(/\D/g, "");
@@ -21,6 +21,7 @@ export function requestsPairing(kind?: string) {
 
 export interface ResolutionDraft {
   local: boolean;
+  position?: ExtensionPosition;
   /** 本机模式未指定方向时跟随屏幕；自定义默认按输入的宽高。 */
   landscape?: boolean;
   followCustom?: boolean;
@@ -28,7 +29,7 @@ export interface ResolutionDraft {
   height: string;
 }
 
-export interface ExtensionChoice extends ExtensionResolution { follow?: boolean }
+export interface ExtensionChoice extends ExtensionResolution { follow?: boolean; position?: ExtensionPosition }
 export const ORIENTATIONS = ["follow", "landscape", "portrait"] as const;
 export type Orientation = typeof ORIENTATIONS[number];
 

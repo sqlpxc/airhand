@@ -10,6 +10,7 @@ import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import app.airhand.android.core.DisplayInfo
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.EncoderInfo
@@ -120,8 +121,10 @@ class RemoteSession(
         val state: ExtensionState? = null,
         val supported: Boolean = false,
         val shared: Boolean = false,
+        val positionSupported: Boolean = false,
     ) {
         val canRotate get() = supported && !shared && state == ExtensionState.ON
+        val canMove get() = positionSupported && !shared && state == ExtensionState.ON
     }
     val extensionDisplay = MutableStateFlow(extension?.let { ExtensionDisplay(it) })
     data class VirtualDisplay(
@@ -647,10 +650,14 @@ class RemoteSession(
             "extension" -> {
                 val state = ExtensionState.fromWire(e.optStringOrNull("state"))
                 val wide = e.opt("landscape") as? Boolean
+                val position = ExtensionPosition.fromWire(e.optStringOrNull("position"))
                 extensionDisplay.update { old ->
                     old?.let {
                         val size = if (wide == null) it.size else it.size.oriented(wide)
-                        ExtensionDisplay(size, state, wide != null, e.optBoolean("shared"))
+                        ExtensionDisplay(
+                            if (state == ExtensionState.ON && position != null) size.copy(position = position) else size,
+                            state, supported = wide != null, shared = e.optBoolean("shared"), positionSupported = position != null,
+                        )
                     }
                 }
             }
@@ -865,6 +872,12 @@ class RemoteSession(
         val display = extensionDisplay.value ?: return
         if (_phase.value != Phase.Live || !display.canRotate || display.size.landscape == landscape) return
         command { Commands.orientExtension(it, landscape) }
+    }
+
+    fun positionExtension(position: ExtensionPosition) {
+        val display = extensionDisplay.value ?: return
+        if (_phase.value != Phase.Live || !display.canMove || display.size.position == position) return
+        command { Commands.positionExtension(it, position) }
     }
 
     fun selectDisplay(index: Int) {

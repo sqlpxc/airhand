@@ -32,7 +32,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AddToQueue
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -41,7 +40,6 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.DevicesOther
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -83,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -103,6 +102,7 @@ import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.RemoteSession.Mode
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -198,6 +198,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     var askUser by remember { mutableStateOf<PairingPrompt?>(null) }
     var matchScreen by rememberSaveable { mutableStateOf(true) }
     var localLandscape by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var position by rememberSaveable { mutableStateOf(ExtensionPosition.RIGHT) }
     var followCustom by rememberSaveable { mutableStateOf(false) }
     var width by rememberSaveable { mutableStateOf("") }
     var height by rememberSaveable { mutableStateOf("") }
@@ -250,7 +251,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     fun connect(parsed: String, mode: Mode) {
         val resolution = if (mode == Mode.EXTENSION) {
             // 从其他模式的菜单打开扩展屏时，不能使用当前看不见的自定义输入。
-            val size = if (selected != Mode.EXTENSION) screen.copy(follow = true) else chosenSize
+            val size = if (selected != Mode.EXTENSION) screen.copy(follow = true) else chosenSize.copy(position = position)
             if (!size.valid) {
                 sizeError = true
                 if (code != parsed) scope.launch { snackbar.showSnackbar(ctx.getString(R.string.extension_invalid)) }
@@ -472,6 +473,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                                 }
                             }
                         }
+                        ExtensionPositionPicker(position, enabled) { position = it }
                         if (sizeError) Text(stringResource(R.string.extension_invalid), color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -718,7 +720,7 @@ private fun ConnectionModes(selected: Mode?, enabled: Boolean, onSelect: (Mode?)
     val modes = listOf(
         Triple(Mode.CONTROL, R.string.control, Icons.Outlined.DesktopWindows),
         Triple(Mode.VIEW_ONLY, R.string.view_only, Icons.Outlined.Visibility),
-        Triple(Mode.EXTENSION, R.string.extension_short, Icons.Outlined.AddToQueue),
+        Triple(Mode.EXTENSION, R.string.extension_short, ImageVector.vectorResource(R.drawable.ic_extension)),
         Triple(null, R.string.terminal, Icons.Outlined.Terminal),
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -750,7 +752,37 @@ private fun ConnectionModes(selected: Mode?, enabled: Boolean, onSelect: (Mode?)
     }
 }
 
-/** 扩展屏分辨率和方向选项。 */
+@Composable
+internal fun ExtensionPositionPicker(
+    position: ExtensionPosition,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onChange: (ExtensionPosition) -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= 248.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)) 4 else 2
+        Column(Modifier.selectableGroup()) {
+            Text(stringResource(R.string.extension_position), style = MaterialTheme.typography.labelLarge)
+            for (row in ExtensionPosition.entries.chunked(columns)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (side in row) {
+                        val label = when (side) {
+                            ExtensionPosition.LEFT -> R.string.extension_left
+                            ExtensionPosition.RIGHT -> R.string.extension_right
+                            ExtensionPosition.ABOVE -> R.string.extension_above
+                            ExtensionPosition.BELOW -> R.string.extension_below
+                        }
+                        ModeButton(position == side, enabled, { onChange(side) }, Modifier.weight(1f)) {
+                            Text(stringResource(label), textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 扩展屏分辨率、方向和位置选项。 */
 @Composable
 private fun ModeButton(
     primary: Boolean,
@@ -942,7 +974,7 @@ private fun DeviceRow(
                     item(R.string.view_only, Icons.Outlined.Visibility) { onConnect(Mode.VIEW_ONLY) }
                     if (os.isComputer) item(R.string.terminal_open, Icons.Outlined.Terminal) { onConnect(null) }
                     if (os == OsKind.WINDOWS || os == OsKind.MAC) {
-                        item(R.string.extension_mode, Icons.Outlined.Monitor) { onConnect(Mode.EXTENSION) }
+                        item(R.string.extension_mode, ImageVector.vectorResource(R.drawable.ic_extension)) { onConnect(Mode.EXTENSION) }
                     }
                     if (os.isComputer) HorizontalDivider()
                     if (os == OsKind.WINDOWS || os == OsKind.MAC) {

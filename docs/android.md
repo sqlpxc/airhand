@@ -22,7 +22,7 @@ On a TV, the phone entry point also switches to the TV interface.
   - Both devices need a version of Airhand that supports device actions. Requests don't open a desktop or terminal, wait for an offline device or retry after a disconnect. A receipt means the request was submitted; the OS can still block it, for example because of permissions or unsaved work. On a Mac, the first restart or shutdown request may ask for local permission to control System Events.
 - A card at the top leads back to a session that's still running
 - **View only**: choose this before connecting, or toggle it in the session menu. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. You can't resume control while the host allows viewing only.
-- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. In the session menu, tap **To landscape / To portrait** or enable **Rotate the second display with this device**.
+- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Choose **Left**, **Right**, **Above** or **Below** under **Second display position** on the connection page or in the session menu. In the session menu, tap **To landscape / To portrait** or enable **Rotate the second display with this device**.
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved computer to open a shell without streaming its screen. Back keeps the terminal running; tap the card at the top to return.
 
 ### Remote terminal

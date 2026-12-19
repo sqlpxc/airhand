@@ -3,6 +3,7 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionPosition
 import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
@@ -129,6 +130,7 @@ class ProtocolTest {
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["extend"], Commands.extend(3, true))
         assertSame(want["orientExtension"], Commands.orientExtension(3, false))
+        assertSame(want["positionExtension"], Commands.positionExtension(3, ExtensionPosition.ABOVE))
         assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, ExtensionResolution(1600, 2560, true), 150))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
@@ -149,7 +151,7 @@ class ProtocolTest {
         assertEquals(
             setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "virtualDisplay", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "positionExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -234,9 +236,25 @@ class ProtocolTest {
         assertFalse(ExtensionResolution(0, 1080).valid)
         assertFalse(ExtensionResolution(8000, 8000).valid)
         assertFalse(Commands.connect("123456", null, q).has("extension"))
+        assertFalse(Commands.connect("123456", null, q).has("extensionPosition"))
+        assertEquals("right", Commands.connect("123456", null, q, extension = size).getString("extensionPosition"))
+        val rotated = size.copy(position = ExtensionPosition.LEFT).oriented(true)
+        assertEquals("left", Commands.connect("123456", null, q, extension = rotated).getString("extensionPosition"))
+        assertNull(ExtensionPosition.fromWire("diagonal"))
         val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
         assertEquals(1080, ext.getInt("width"))
         assertEquals(2400, ext.getInt("height"))
+    }
+
+    @Test
+    fun extensionPositionIsIndependentOfRotationAndLockedWhileShared() {
+        val square = RemoteSession.ExtensionDisplay(ExtensionResolution(900, 900), ExtensionState.ON)
+        assertFalse(square.canMove)
+        val ready = square.copy(positionSupported = true)
+        assertTrue(ready.canMove)
+        assertFalse(ready.canRotate)
+        assertFalse(ready.copy(shared = true).canMove)
+        assertFalse(ready.copy(state = ExtensionState.STARTING).canMove)
     }
 
     @Test

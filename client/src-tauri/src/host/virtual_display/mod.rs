@@ -58,8 +58,10 @@ mod curtain;
 pub(crate) mod device;
 #[cfg(windows)]
 pub(crate) mod gpu;
+mod layout;
 #[cfg(target_os = "macos")]
 mod mac;
+pub(super) use layout::ExtensionLayout;
 #[cfg(windows)]
 mod manager;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -75,7 +77,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_proto::handshake::ExtensionResolution;
+use airhand_proto::handshake::{ExtensionPosition, ExtensionResolution};
 use airhand_proto::session::{ExtensionState, PrivacyState};
 use tokio::sync::watch;
 
@@ -155,8 +157,10 @@ struct Wanted {
     report: Option<CaptureReport>,
     /// 要用扩展屏的会话。失败的只记着状态，不再占着屏
     extensions: HashMap<u64, Extension>,
-    /// 第一个使用者决定尺寸，独占时可以交换宽高。旧控制端没有指定尺寸。
-    extension_size: Option<ExtensionResolution>,
+    /// 第一个使用者决定布局，后来者只需尺寸相同。旧桌面开关不指定布局。
+    extension_layout: Option<ExtensionLayout>,
+    /// 只在建屏、转向、主动移动时排一次，不覆盖用户随后在系统设置中的微调。
+    placement_pending: bool,
     /// 本机的连接策略，与当前是否正在防窥分开。
     policy: PrivacyPolicy,
     /// 打开了防窥的会话
@@ -319,16 +323,14 @@ impl Wanted {
     }
 
     /// 检查和变更在同一把锁里。不能挤掉刚加入的使用者，也不能用重复请求推迟建屏超时。
-    fn orient_extension(
+    fn adjust_extension(
         &mut self,
         id: u64,
-        landscape: bool,
+        adjust: impl FnOnce(&mut ExtensionLayout),
         now: Instant,
     ) -> Option<ExtensionResolution> {
-        let mut size = self.extension_size?;
+        let mut layout = self.extension_layout?;
         if !matches!(self.extensions.get(&id), Some(Extension::On))
-            || size.width == size.height
-            || (size.width > size.height) == landscape
             || self.extension_shared(id)
             || !self.usable
             || !self.running
@@ -338,19 +340,48 @@ impl Wanted {
         {
             return None;
         }
-        std::mem::swap(&mut size.width, &mut size.height);
-        self.extension_size = Some(size);
+        adjust(&mut layout);
+        if self.extension_layout == Some(layout) {
+            return None;
+        }
+        self.extension_layout = Some(layout);
+        self.placement_pending = true;
         self.extensions.insert(id, Extension::Starting(now));
-        Some(size)
+        Some(layout.size)
     }
 
-    fn set_extension(
+    fn orient_extension(
         &mut self,
         id: u64,
-        on: bool,
-        size: Option<ExtensionResolution>,
+        landscape: bool,
         now: Instant,
-    ) {
+    ) -> Option<ExtensionResolution> {
+        self.adjust_extension(
+            id,
+            |layout| {
+                let size = &mut layout.size;
+                if (size.width > size.height) != landscape {
+                    std::mem::swap(&mut size.width, &mut size.height);
+                }
+            },
+            now,
+        )
+    }
+
+    fn position_extension(&mut self, id: u64, position: ExtensionPosition, now: Instant) -> bool {
+        self.adjust_extension(id, |layout| layout.position = position, now)
+            .is_some()
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn placed(&mut self, layout: ExtensionLayout) {
+        if self.extension_layout == Some(layout) && self.placement_pending {
+            self.placement_pending = false;
+            displays_changed();
+        }
+    }
+
+    fn set_extension(&mut self, id: u64, on: bool, layout: Option<ExtensionLayout>, now: Instant) {
         if !on {
             self.extensions.remove(&id);
             return;
@@ -367,12 +398,15 @@ impl Wanted {
         if matches!(self.extensions.get(&id), None | Some(Extension::Failed)) {
             // 已经在用的屏不能改大小，否则会打断别的会话。旧控制端仍可加入任意尺寸。
             if !self.extending() {
-                self.extension_size = size;
+                self.extension_layout = layout;
+                self.placement_pending = layout.is_some();
                 #[cfg(windows)]
                 {
                     self.controls.extension_scale = 0;
                 }
-            } else if size.is_some() && size != self.extension_size {
+            } else if let Some(layout) = layout
+                && self.extension_layout.map(|l| l.size) != Some(layout.size)
+            {
                 self.extensions.insert(id, Extension::Failed);
                 return;
             }
@@ -394,7 +428,7 @@ impl Wanted {
         };
         match *state {
             Extension::Failed => ExtensionState::Failed,
-            _ if ready => {
+            _ if ready && !self.placement_pending => {
                 *state = Extension::On;
                 ExtensionState::On
             }
@@ -683,16 +717,34 @@ impl Lease {
     }
 
     /// 为这个会话申请 / 释放无线扩展屏。管理线程改显示设置，会话独立地确认自己能采集到它
-    pub fn set_extension(&self, on: bool, size: Option<ExtensionResolution>) {
+    pub(super) fn set_extension(&self, on: bool, layout: Option<ExtensionLayout>) {
         let mut w = HUB.wants.lock().unwrap();
-        w.set_extension(self.session_id, on, size, Instant::now());
+        w.set_extension(self.session_id, on, layout, Instant::now());
         w.poke();
         // 共用已有屏、尺寸冲突或防窥时可能没有系统显示事件。
         displays_changed();
     }
 
-    pub fn extension_shared(&self) -> bool {
-        HUB.wants.lock().unwrap().extension_shared(self.session_id)
+    pub fn extension_details(&self) -> (bool, Option<ExtensionPosition>) {
+        let w = HUB.wants.lock().unwrap();
+        if !matches!(
+            w.extensions.get(&self.session_id),
+            Some(Extension::On | Extension::Starting(_))
+        ) {
+            return (false, None);
+        }
+        (
+            w.extension_shared(self.session_id),
+            w.extension_layout.map(|layout| layout.position),
+        )
+    }
+
+    pub fn position_extension(&self, position: ExtensionPosition) {
+        let mut w = HUB.wants.lock().unwrap();
+        if w.position_extension(self.session_id, position, Instant::now()) {
+            w.poke();
+            displays_changed();
+        }
     }
 
     pub fn orient_extension(&self, landscape: bool) -> Option<ExtensionResolution> {
@@ -1192,8 +1244,15 @@ mod tests {
         assert_eq!(w.extension(2, true, now + APPEAR_WAIT), ExtensionState::On);
     }
 
+    fn layout(width: u32, height: u32, position: ExtensionPosition) -> ExtensionLayout {
+        ExtensionLayout {
+            size: ExtensionResolution { width, height },
+            position,
+        }
+    }
+
     #[test]
-    fn shared_extension_keeps_its_resolution_until_released() {
+    fn shared_extension_keeps_its_layout_until_released() {
         let mut w = Wanted {
             running: true,
             usable: true,
@@ -1201,24 +1260,53 @@ mod tests {
             ..Wanted::default()
         };
         let now = Instant::now();
-        let portrait = Some(ExtensionResolution {
-            width: 1080,
-            height: 1920,
-        });
-        let wide = Some(ExtensionResolution {
-            width: 2560,
-            height: 1440,
-        });
-        w.set_extension(1, true, portrait, now);
-        w.set_extension(2, true, wide, now);
-        assert_eq!(w.extension_size, portrait);
+        let portrait = layout(1080, 1920, ExtensionPosition::Left);
+        let wide = layout(2560, 1440, ExtensionPosition::Right);
+        w.set_extension(1, true, Some(portrait), now);
+        w.placed(portrait);
+        w.set_extension(2, true, Some(wide), now);
+        assert_eq!(w.extension_layout, Some(portrait));
         assert_eq!(w.extension(2, true, now), ExtensionState::Failed);
-        w.set_extension(2, true, portrait, now);
+        w.set_extension(
+            2,
+            true,
+            Some(layout(1080, 1920, ExtensionPosition::Below)),
+            now,
+        );
         assert_eq!(w.extension(2, true, now), ExtensionState::On);
+        assert!(!w.position_extension(2, ExtensionPosition::Above, now));
+        assert_eq!(w.extension_layout, Some(portrait));
         w.set_extension(1, false, None, now);
         w.set_extension(2, false, None, now);
-        w.set_extension(1, true, wide, now);
-        assert_eq!(w.extension_size, wide);
+        w.set_extension(1, true, Some(wide), now);
+        assert_eq!(w.extension_layout, Some(wide));
+    }
+
+    #[test]
+    fn position_waits_for_the_manager_and_works_on_a_square_display() {
+        let mut w = Wanted {
+            running: true,
+            usable: true,
+            sessions: HashSet::from([1]),
+            ..Wanted::default()
+        };
+        let now = Instant::now();
+        let square = layout(900, 900, ExtensionPosition::Right);
+        w.set_extension(1, true, Some(square), now);
+        assert_eq!(w.extension(1, true, now), ExtensionState::Starting);
+        assert!(!w.position_extension(1, ExtensionPosition::Above, now));
+        w.placed(square);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        assert!(!w.position_extension(2, ExtensionPosition::Above, now));
+        assert!(!w.position_extension(1, ExtensionPosition::Right, now));
+        assert_eq!(w.orient_extension(1, true, now), None);
+        assert!(w.position_extension(1, ExtensionPosition::Above, now));
+        w.placed(square);
+        assert_eq!(w.extension(1, true, now), ExtensionState::Starting);
+        w.placed(layout(900, 900, ExtensionPosition::Above));
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        w.on = true;
+        assert!(!w.position_extension(1, ExtensionPosition::Below, now));
     }
 
     #[test]
@@ -1230,28 +1318,25 @@ mod tests {
             ..Wanted::default()
         };
         let now = Instant::now();
-        let portrait = Some(ExtensionResolution {
-            width: 1080,
-            height: 2400,
-        });
-        let landscape = Some(ExtensionResolution {
-            width: 2400,
-            height: 1080,
-        });
-        w.set_extension(1, true, portrait, now);
+        let portrait = layout(1080, 2400, ExtensionPosition::Above);
+        let landscape = layout(2400, 1080, ExtensionPosition::Above);
+        w.set_extension(1, true, Some(portrait), now);
         assert_eq!(w.orient_extension(1, true, now), None);
+        w.placed(portrait);
         assert_eq!(w.extension(1, true, now), ExtensionState::On);
         assert_eq!(w.orient_extension(2, true, now), None);
         assert_eq!(w.orient_extension(1, false, now), None);
-        w.set_extension(2, true, portrait, now);
+        w.set_extension(2, true, Some(portrait), now);
         assert_eq!(w.orient_extension(1, true, now), None);
-        assert_eq!(w.extension_size, portrait);
+        assert_eq!(w.extension_layout, Some(portrait));
         w.leave(2, now);
-        assert_eq!(w.orient_extension(1, true, now), landscape);
+        assert_eq!(w.orient_extension(1, true, now), Some(landscape.size));
         assert_eq!(w.extension(1, false, now), ExtensionState::Starting);
         assert_eq!(w.orient_extension(1, false, now), None);
+        w.placed(landscape);
         assert_eq!(w.extension(1, true, now), ExtensionState::On);
-        assert_eq!(w.orient_extension(1, false, now), portrait);
+        assert_eq!(w.orient_extension(1, false, now), Some(portrait.size));
+        w.placed(portrait);
         assert_eq!(w.extension(1, true, now), ExtensionState::On);
         w.on = true;
         assert_eq!(w.orient_extension(1, true, now), None);

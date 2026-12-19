@@ -463,8 +463,13 @@
     <string name="extension_landscape">Landscape</string>
     <string name="extension_portrait">Portrait</string>
     <string name="extension_auto">Rotate the second display with this device</string>
-    <string name="extension_shared">Orientation is locked while sharing this display.</string>
-    <string name="extension_update">Update the host to rotate the second display during a session.</string>
+    <string name="extension_position">Second display position</string>
+    <string name="extension_left">Left</string>
+    <string name="extension_right">Right</string>
+    <string name="extension_above">Above</string>
+    <string name="extension_below">Below</string>
+    <string name="extension_shared">Position and orientation are locked while sharing this display.</string>
+    <string name="extension_update">Update the host to move and rotate the second display.</string>
     <string name="extension_width">Width (px)</string>
     <string name="extension_height">Height (px)</string>
     <string name="extension_invalid">Use whole numbers from 320 to 8192 and no more than 8192 × 4320 pixels in total.</string>

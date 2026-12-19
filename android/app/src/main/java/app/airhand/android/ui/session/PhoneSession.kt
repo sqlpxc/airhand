@@ -118,6 +118,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.ToggleRow
+import app.airhand.android.ui.phone.ExtensionPositionPicker
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.screenResolution
@@ -696,7 +697,11 @@ private fun QuickControls(
                 mode == UiMode.TOUCH, cell, stacked) { onMode(UiMode.TOUCH) }
         }
     }
-    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
+    extension?.takeIf { it.state == ExtensionState.ON }?.let { display ->
+        if (display.positionSupported) {
+            ExtensionPositionPicker(display.size.position, display.canMove,
+                Modifier.padding(horizontal = 16.dp, vertical = 8.dp), session::positionExtension)
+        }
         if (display.canRotate) {
             ToggleRow(
                 title = stringResource(R.string.extension_auto),
@@ -704,7 +709,8 @@ private fun QuickControls(
                 checked = display.size.follow,
                 onChange = session::followExtension,
             )
-        } else {
+        }
+        if (display.shared || !display.positionSupported) {
             Text(
                 stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
                 Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,

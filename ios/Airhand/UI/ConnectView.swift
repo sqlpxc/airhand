@@ -4,12 +4,12 @@ import UIKit
 enum ConnectMode: String, CaseIterable {
     case control, viewOnly = "view_only", extend = "extension_mode", terminal
 
-    var symbol: String {
+    var icon: Image {
         switch self {
-        case .control: return "desktopcomputer"
-        case .viewOnly: return "eye"
-        case .extend: return "rectangle.on.rectangle"
-        case .terminal: return "terminal"
+        case .control: return Image(systemName: "desktopcomputer")
+        case .viewOnly: return Image(systemName: "eye")
+        case .extend: return Image("ExtensionDisplay")
+        case .terminal: return Image(systemName: "terminal")
         }
     }
 
@@ -64,6 +64,22 @@ struct ExtensionOrientationPicker: View {
     }
 }
 
+struct ExtensionPositionPicker: View {
+    @Binding var selection: ExtensionPosition
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L.t("extension_position")).font(.subheadline.weight(.medium))
+            Picker(L.t("extension_position"), selection: $selection) {
+                ForEach(ExtensionPosition.allCases, id: \.self) { side in
+                    Text(L.t("extension_\(side.rawValue)")).tag(side)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+}
+
 /// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
 struct ConnectView: View {
     @Bindable var app: AppModel
@@ -75,6 +91,7 @@ struct ConnectView: View {
     @State private var closingTerminal: TerminalSession?
     @State private var matchScreen = true
     @State private var localOrientation = ExtensionOrientation.follow
+    @State private var position = ExtensionPosition.right
     @State private var measuredScreen: ExtensionResolution?
     @State private var followCustom = false
     @State private var width = ""
@@ -291,6 +308,7 @@ struct ConnectView: View {
                     else { setCustom(size.selecting(mode, screen: screen)) }
                 }))
             }
+            ExtensionPositionPicker(selection: $position)
             Text(L.t(sizeError ? "extension_invalid" : ConnectMode.extend.hint))
                 .font(.footnote).foregroundStyle(sizeError ? Theme.bad : Theme.sub)
         }
@@ -398,7 +416,7 @@ struct ConnectView: View {
             if mode == .extend { focused = false }
         } label: {
             layout {
-                Image(systemName: mode.symbol).font(.body.weight(.medium)).frame(height: 22)
+                mode.icon.font(.body.weight(.medium)).frame(height: 22)
                 Text(L.t(mode == .extend ? "extension_short" : mode.rawValue))
                     .font(.caption.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             }
@@ -439,7 +457,8 @@ struct ConnectView: View {
         case .extend:
             let screen = screenResolution
             // 从菜单打开扩展屏时不使用表单中已隐藏的自定义尺寸。
-            let size = app.settings.codeMode == .extend ? chosenSize(screen) : screen.selecting(.follow, screen: screen)
+            var size = app.settings.codeMode == .extend ? chosenSize(screen) : screen.selecting(.follow, screen: screen)
+            if app.settings.codeMode == .extend { size.position = position }
             guard size.valid else {
                 sizeError = true
                 if digits != code { app.show(L.t("extension_invalid")) }
@@ -567,18 +586,18 @@ private struct DeviceRow: View {
 
     private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminalCode == device.code }
 
+    private func connectAction(_ mode: ConnectMode) -> some View {
+        Button { connect(mode) } label: {
+            Label { Text(L.t(mode == .terminal ? "terminal_open" : mode.rawValue)) } icon: { mode.icon }
+        }
+    }
+
     @ViewBuilder private var actions: some View {
         Section {
-            if device.os != .ios {
-                Button { connect(.control) } label: { Label(L.t("control"), systemImage: ConnectMode.control.symbol) }
-            }
-            Button { connect(.viewOnly) } label: { Label(L.t("view_only"), systemImage: ConnectMode.viewOnly.symbol) }
-            if !device.os.isPhone {
-                Button { connect(.terminal) } label: { Label(L.t("terminal_open"), systemImage: ConnectMode.terminal.symbol) }
-            }
-            if device.os == .windows || device.os == .mac {
-                Button { connect(.extend) } label: { Label(L.t("extension_mode"), systemImage: ConnectMode.extend.symbol) }
-            }
+            if device.os != .ios { connectAction(.control) }
+            connectAction(.viewOnly)
+            if !device.os.isPhone { connectAction(.terminal) }
+            if device.os == .windows || device.os == .mac { connectAction(.extend) }
         }
         if !device.os.isPhone {
             Section {

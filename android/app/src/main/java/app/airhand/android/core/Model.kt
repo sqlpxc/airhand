@@ -254,13 +254,26 @@ enum class OsKind(val wire: String) {
     }
 }
 
+enum class ExtensionPosition(val wire: String) {
+    LEFT("left"), RIGHT("right"), ABOVE("above"), BELOW("below");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value }
+    }
+}
+
 /** follow 只在本机使用，握手始终传确定的宽高。 */
-data class ExtensionResolution(val width: Int, val height: Int, val follow: Boolean = false) {
+data class ExtensionResolution(
+    val width: Int,
+    val height: Int,
+    val follow: Boolean = false,
+    val position: ExtensionPosition = ExtensionPosition.RIGHT,
+) {
     val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
     val landscape get() = width > height
 
     fun oriented(wide: Boolean, follow: Boolean = this.follow) =
-        if (wide == landscape) copy(follow = follow) else ExtensionResolution(height, width, follow)
+        if (wide == landscape) copy(follow = follow) else copy(width = height, height = width, follow = follow)
 
     fun presets(): List<ExtensionResolution> = buildList {
         for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {
