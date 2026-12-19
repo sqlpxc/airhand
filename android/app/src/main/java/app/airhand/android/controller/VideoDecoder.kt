@@ -490,21 +490,21 @@ class VideoDecoder(
 
         /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
-            if (p.codec == Codec.AV1) return emptyList() // OBU，不是 Annex-B
-            val nals = AnnexB.split(p.data, p.offset, p.length)
+            fun split() = AnnexB.split(p.data, p.offset, p.length)
             val start = byteArrayOf(0, 0, 0, 1)
             fun nal(r: IntRange) = start + p.data.copyOfRange(r.first, r.last + 1)
             return when (p.codec) {
                 Codec.H264 -> {
+                    val nals = split()
                     val sps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 7 }
                     val pps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 8 }
                     if (sps != null && pps != null) listOf(nal(sps), nal(pps)) else emptyList()
                 }
                 Codec.H265 -> {
-                    val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
+                    val ps = split().filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
                     if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
-                Codec.AV1 -> emptyList()
+                Codec.AV1, Codec.AV1_HIGH -> emptyList() // OBU，不是 Annex-B
             }
         }
 
@@ -516,7 +516,7 @@ class VideoDecoder(
 
         /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
         private val decoders: Map<Codec, Decoder?> by lazy {
-            Codec.entries.associateWith { c ->
+            Codec.ANDROID.associateWith { c ->
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null

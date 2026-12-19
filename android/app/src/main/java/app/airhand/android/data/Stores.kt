@@ -248,7 +248,7 @@ data class Settings(
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),
-                codec = o.optString("codec", d.codec),
+                codec = o.optString("codec", d.codec).takeIf { Codec.fromWire(it) in Codec.ANDROID } ?: d.codec,
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),

@@ -453,13 +453,14 @@ class ScreenCapture(
 
         /** 选编码器：硬件优先 */
         fun pickEncoder(codec: Codec): MediaCodecInfo? {
+            if (codec !in Codec.ANDROID) return null
             val all = encoders.filter { i -> i.supportedTypes.any { it.equals(codec.mime, ignoreCase = true) } }
             return all.firstOrNull { isHardware(it) } ?: all.firstOrNull().takeIf { codec == Codec.H264 }
         }
 
         /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
         val encodable: List<Codec> by lazy {
-            Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.ANDROID.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         /**

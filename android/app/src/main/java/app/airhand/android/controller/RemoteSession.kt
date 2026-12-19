@@ -493,8 +493,8 @@ class RemoteSession(
             val kind = Media.kind(b)
             if (kind == Media.VIDEO) {
                 val v = Media.video(b)
-                if (v == null) {
-                    // 未知格式也要确认，否则会堵住对方的在途窗口。数组没交出去，可以继续用。
+                if (v == null || v.codec !in Codec.ANDROID) {
+                    // 未知或 Android 不支持的格式也要确认，否则会堵住对方的在途窗口。数组没交出去，可以继续用。
                     ack(Media.seq(b))
                     continue
                 }

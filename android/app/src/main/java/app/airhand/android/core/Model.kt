@@ -8,7 +8,8 @@ import kotlin.math.roundToInt
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -18,6 +19,8 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
 
         /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
+        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val ANDROID = PRIORITY.reversed()
     }
 }
 
