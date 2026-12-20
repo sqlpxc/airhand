@@ -24,12 +24,14 @@ function playback(t: TestContext, initiallySilent = false) {
   const keys: number[] = [];
   const unsupported: number[] = [];
   const drawn = [0, 0];
+  const sizes: number[][] = [], draws: any[][] = [], enhanced: any[][] = [];
   const players = [0, 1].map((i) => new VideoPlayer({
     canvas: { width: 64, height: 64 } as any,
-    ctx: { drawImage() { drawn[i]++; } } as any,
+    ctx: { drawImage(...args: any[]) { drawn[i]++; draws.push(args); } } as any,
     sync: { onVideo: (_h: number, now: number) => now } as any,
     requestKeyframe() { keys.push(i); }, unsupported() { unsupported.push(i); },
-    recovered() {}, resized() {},
+    recovered() {}, resized(w, h) { sizes.push([i, w, h]); },
+    enhance(...args) { enhanced.push(args); return null; },
   }));
   const push = (stream: number, seq: number, key = false) => players[stream].push({
     stream, seq, key, codec: "av1", width: 64, height: 64, captureUs: 0,
@@ -39,8 +41,75 @@ function playback(t: TestContext, initiallySilent = false) {
     (globalThis as any).VideoDecoder = previous;
     (globalThis as any).EncodedVideoChunk = chunks;
   });
-  return { players, push, decoders, keys, unsupported, drawn };
+  return { players, push, decoders, keys, unsupported, drawn, sizes, draws, enhanced };
 }
+
+test("AV1：按包头裁掉硬解暴露的右侧和底部填充，重画、增强和 USB 都取有效画面（#198）", (t) => {
+  const { players: [player], decoders, sizes, draws, enhanced, keys } = playback(t, true);
+  const previous = globalThis.OffscreenCanvas;
+  const crops: any[][] = [];
+  Object.assign(globalThis, { OffscreenCanvas: class {
+    width: number;
+    height: number;
+    constructor(w: number, h: number) { this.width = w; this.height = h; }
+    getContext() { return { canvas: this, drawImage: (...args: any[]) => crops.push(args) }; }
+  } });
+  t.after(() => { globalThis.OffscreenCanvas = previous; });
+  const push = (seq: number, width: number, height: number) => player.push({
+    seq, stream: 0, key: true, codec: "av1", width, height, captureUs: 0,
+  }, new Uint8Array(1));
+  let closed = 0;
+  const padded = (seq: number) => ({
+    timestamp: seq * 1000, codedWidth: 1920, codedHeight: 1088, displayWidth: 1920, displayHeight: 1088,
+    visibleRect: { x: 0, y: 0, width: 1920, height: 1088 }, close() { closed++; },
+  });
+  push(1, 1238, 696);
+  const first = padded(1);
+  decoders[0].callbacks.output(first);
+  const image = player.latest as OffscreenCanvas;
+  assert.deepEqual([image.width, image.height], [1238, 696]);
+  assert.deepEqual(crops, [[first, 0, 0]], "原尺寸贴到左上角，不把整张缓冲区缩进画布");
+  assert.deepEqual(draws[0], [image, 0, 0]);
+  assert.equal(closed, 1);
+  player.setLayout({ w: 619, h: 348 }, "medium");
+  assert.deepEqual(enhanced[0], [image, 619, 348, "medium"]);
+  assert.deepEqual(draws[1], [image, 0, 0, 619, 348]);
+  push(2, 1238, 696);
+  decoders[0].callbacks.output(padded(2));
+  assert.equal(player.latest, image, "同一解码器复用裁剪画布");
+  assert.equal(crops.length, 2);
+
+  push(3, 1920, 1080);
+  decoders[0].callbacks.output(padded(2)); // 旧解码器迟到的帧
+  decoders[1].callbacks.output(padded(3));
+  assert.equal(closed, 4);
+  assert.equal(crops.length, 3);
+  assert.deepEqual(sizes, [[0, 1238, 696], [0, 1920, 1080]]);
+  t.mock.timers.tick(3_000);
+  assert.deepEqual(keys, []);
+});
+
+test("解码器已裁剪、按比例显示、画面小于包头或不是普通 AV1 时保留原帧", (t) => {
+  const { players: [player], decoders } = playback(t, true);
+  const configure = (codec: "av1" | "h265") => player.push({
+    seq: 1, stream: 0, key: true, codec, width: 1238, height: 696, captureUs: 0,
+  }, new Uint8Array(1));
+  const original = (overrides = {}) => {
+    const frame = {
+      timestamp: 1000, codedWidth: 1920, codedHeight: 1088, displayWidth: 1920, displayHeight: 1088,
+      visibleRect: { x: 0, y: 0, width: 1920, height: 1088 }, close() {}, ...overrides,
+    };
+    decoders.at(-1).callbacks.output(frame);
+    assert.equal(player.latest, frame);
+  };
+  configure("av1");
+  original({ displayWidth: 1238, displayHeight: 696, visibleRect: { x: 0, y: 0, width: 1238, height: 696 } });
+  original({ visibleRect: { x: 8, y: 0, width: 1904, height: 1088 } });
+  original({ displayWidth: 1700 });
+  original({ codedHeight: 680, displayHeight: 680, visibleRect: { x: 0, y: 0, width: 1920, height: 680 } });
+  configure("h265");
+  original();
+});
 
 test("切换真彩重建解码器，拒绝降采样输出并能切回普通 AV1", (t) => {
   const { players, push, decoders, keys, unsupported, drawn } = playback(t, true);
