@@ -724,6 +724,7 @@ const en: Record<MsgKey, Msg> = {
   "gamepad.note": "Gamepads go to the connection you're viewing. Buttons of Xbox, PlayStation, Switch Pro and other gamepads map to the Xbox positions",
   "privacy.unavailableMac": "Privacy mode is unavailable on the remote Mac. Allow Airhand in System Settings → Privacy & Security → Accessibility on that Mac",
 
+  "combo.ctrlAltDel": "Ctrl + Alt + Del (host USB HID only)",
   "combo.winStart": "Start menu (Win)",
   "combo.altTab": "Switch windows (Alt + Tab)",
   "combo.winD": "Show desktop (Win + D)",

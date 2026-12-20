@@ -739,6 +739,7 @@ export default {
   "gamepad.note": "手柄只给正在查看的连接；Xbox、PlayStation、Switch Pro 等手柄的按键都按 Xbox 的位置对应",
 
   // 快捷键
+  "combo.ctrlAltDel": "Ctrl + Alt + Del（需远端 USB HID）",
   "combo.winStart": "Win 开始菜单",
   "combo.altTab": "Alt + Tab 切换窗口",
   "combo.winD": "Win + D 显示桌面",
