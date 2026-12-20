@@ -433,6 +433,8 @@
     <string name="menu_gestures">手势</string>
     <string name="menu_keys">按键</string>
     <string name="menu_pointer">鼠标与触控</string>
+    <string name="virtual_mouse">虚拟鼠标</string>
+    <string name="virtual_mouse_desc">拖动顶部横条移动面板，在中间上下滑动滚轮。按住左键，用另一根手指移动指针即可拖放。</string>
     <string name="menu_keyboard">键盘</string>
     <string name="menu_shortcuts">快捷键</string>
     <string name="swap_ctrl_command">互换 Ctrl 和 ⌘ Command</string>
@@ -536,7 +538,7 @@
     <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
-    <string name="game_show">在画面上显示</string>
+    <string name="game_show">显示游戏按键</string>
     <string name="game_show_desc">按住按钮就是按着对应的键；其他地方照常操作，游戏隐藏了光标时拖动就是转视角</string>
     <string name="game_layouts">方案</string>
     <string name="game_no_layouts">还没有方案，新建一个开始吧</string>

@@ -442,6 +442,8 @@
     <string name="menu_gestures">Help</string>
     <string name="menu_keys">Keys</string>
     <string name="menu_pointer">Pointer</string>
+    <string name="virtual_mouse">Virtual mouse</string>
+    <string name="virtual_mouse_desc">Drag the top bar to move the panel. Swipe up or down in the middle to scroll. To drag, hold the left button and move the pointer with another finger.</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
@@ -545,7 +547,7 @@
     <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
-    <string name="game_show">Show on the screen</string>
+    <string name="game_show">Show game keys</string>
     <string name="game_show_desc">Hold a button to hold its key. Everywhere else works as usual; when a game hides the cursor, dragging turns the view</string>
     <string name="game_layouts">Layouts</string>
     <string name="game_no_layouts">No layouts yet. Create one to get started</string>
