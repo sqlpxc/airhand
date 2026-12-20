@@ -190,13 +190,23 @@
     <string name="menu_gaming">游戏</string>
     <string name="on_screen_keys_game_note">控制电脑时，在菜单 → 游戏里设置手柄和屏幕按键。每台电脑分别记住布局。</string>
     <string name="settings_server">服务器</string>
+    <string name="server_primary">主服务器</string>
+    <string name="server_add">添加服务器</string>
+    <string name="server_edit">编辑服务器</string>
+    <string name="server_name">备注名（可选）</string>
+    <string name="server_duplicate">已添加这个服务器地址</string>
+    <string name="server_multi_hint">在“远程”页切换服务器和设备列表，不影响已打开的会话。“共享本机”只使用主服务器。</string>
+    <string name="server_in_use">请先断开此服务器上的会话或停止共享，再修改连接设置或移除服务器。</string>
+    <string name="server_remove">移除服务器</string>
+    <string name="server_remove_text">移除 %1$s 和它的证书记录？重新添加同一地址后，已保存的设备会再次显示。</string>
+    <string name="server_forget">忘掉已记住的证书</string>
     <string name="server_address">服务器地址</string>
     <string name="server_address_hint">中转服务器的 地址:端口，例如 relay.example.com:4433</string>
     <string name="server_address_invalid">格式应为 地址:端口</string>
     <string name="server_fingerprint">证书指纹</string>
     <string name="fingerprint_none">未设置：第一次连接时记住服务器的证书</string>
-    <string name="fingerprint_learned">未设置，已记住第一次连接时的证书（%1$s…）</string>
-    <string name="fingerprint_hint">服务器日志里打印的 SHA-256 指纹（64 位十六进制，可以带冒号）。留空则第一次连接时记住服务器的证书，之后证书变了就拒绝连接（重新保存一次会忘掉记住的证书）</string>
+    <string name="fingerprint_learned">已记住首次连接时的证书（%1$s）</string>
+    <string name="fingerprint_hint">服务器日志里的 SHA-256 指纹（64 位十六进制，可带冒号）。留空则记住首次连接时的证书，证书变化时拒绝连接。</string>
     <string name="fingerprint_invalid">指纹应为 64 位十六进制数字</string>
     <string name="settings_this_device">本机</string>
     <string name="device_name">设备名称</string>
@@ -251,7 +261,7 @@
     <string name="settings_data">数据</string>
     <string name="clear_devices">清除已保存的设备</string>
     <string name="clear_devices_desc">共 %1$d 台</string>
-    <string name="clear_devices_confirm">“我的设备”里的所有设备都会被删除。</string>
+    <string name="clear_devices_confirm">将清除所有服务器上的已保存设备，包括已移除的服务器。</string>
     <string name="data_note">所有数据（设置、保存的设备、本机控制码、崩溃日志）只保存在本应用的私有目录里，不会备份到其他地方，卸载应用时一并删除。</string>
     <string name="settings_about">关于</string>
     <string name="version">版本</string>
@@ -704,7 +714,7 @@
 
     <!-- 问题（类型，见 Rust 的 problem.rs） -->
     <string name="problem_server_unreachable">无法连接服务器：%1$s</string>
-    <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。服务器确实换了证书的话，在设置里重新保存一次证书指纹</string>
+    <string name="problem_cert_mismatch">服务器证书与设置里的指纹（或第一次连接时记住的证书）不一致，连接可能被人拦截。确认服务器更换了证书后，请在设置里填写新指纹。</string>
     <string name="problem_incompatible_update_app">与服务器版本不兼容：服务器较新，请更新 Airhand</string>
     <string name="problem_incompatible_update_server">与服务器版本不兼容：服务器较旧，请更新服务器</string>
     <string name="problem_server_lost">与服务器的连接已断开：%1$s</string>

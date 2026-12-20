@@ -6,6 +6,7 @@ import UIKit
 /// 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
 @Observable
 final class ControllerClient {
+    let address: String
     private(set) var server: ServerState = .connecting
     /// 设置不完整（没有服务器地址）等启动失败的原因
     private(set) var startError: String?
@@ -13,6 +14,7 @@ final class ControllerClient {
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var _handle: Int64 = 0
     @ObservationIgnored private var foreground = false
+    @ObservationIgnored private var disposed = false
     @ObservationIgnored private var users = 0
     @ObservationIgnored private var stopWork: DispatchWorkItem?
     @ObservationIgnored private let settings: () -> AppSettings
@@ -20,7 +22,8 @@ final class ControllerClient {
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
 
-    init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
+    init(address: String, settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
+        self.address = address
         self.settings = settings
         self.learnTrust = learnTrust
     }
@@ -72,11 +75,11 @@ final class ControllerClient {
         DispatchQueue.main.async { self.scheduleStop() }
     }
 
-    /// 服务器设置变了：用新设置重新连接（正在进行的会话会断开）
-    func restart() {
+    /// 被删除或改过信任设置的连接不能再让旧会话启动。
+    func dispose() {
+        lock.lock(); disposed = true; lock.unlock()
+        stopWork?.cancel()
         stop()
-        lock.lock(); let need = foreground || users > 0; lock.unlock()
-        if need { start() }
     }
 
     private func scheduleStop() {
@@ -94,15 +97,15 @@ final class ControllerClient {
 
     private func start() {
         lock.lock()
-        if _handle != 0 { lock.unlock(); return }
+        if disposed || _handle != 0 { lock.unlock(); return }
         let s = settings()
-        guard !s.server.trimmingCharacters(in: .whitespaces).isEmpty else {
+        guard let relay = s.relay(address), !address.isEmpty else {
             lock.unlock()
             setState(.disconnected(Problem(kind: "failed", detail: L.t("server_not_set"))), error: L.t("server_not_set"))
             return
         }
         let cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
+            "server": relay.server, "fingerprint": relay.fingerprint, "trust": relay.trustJson,
             "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.load() ?? NSNull(),
         ]
         do {
@@ -156,8 +159,10 @@ final class ControllerClient {
                 lock.lock(); let handlers = Array(hostOnlineHandlers.values); lock.unlock()
                 handlers.forEach { $0(code) }
             case "serverTrust":
-                if let server = e.str("server"), let fp = e.str("fp") {
-                    DispatchQueue.main.async { self.learnTrust(server, fp) }
+                if e.str("server") == address, let fp = e.str("fp") {
+                    DispatchQueue.main.async {
+                        if self.handle == h { self.learnTrust(self.address, fp) }
+                    }
                 }
             case "identity":
                 if let k = e.str("key") { IdentityStore.save(k) }

@@ -14,6 +14,10 @@ The UI follows the system language (Chinese / English), dark theme.
 
 ## Remote
 
+**Multiple servers**: configure the primary server under **Settings → Server**, then tap **Add server** and enter `host:port` and optionally a label and certificate fingerprint. Switch servers above the connection modes on **Remote**. Airhand remembers your selection and keeps devices and certificates separate, even when two servers use the same control code. Open sessions and reconnects keep their original server. **Share** always uses the primary server.
+
+Tap a server in Settings to edit it or remove an additional server. Close its sessions before changing the address or fingerprint or removing it. Stop sharing before editing the primary server. Removing a server clears its certificate record; saved devices reappear when you add the same address again.
+
 - Choose a connection type, then enter or paste a **6-digit control code**. The sixth digit starts the connection. Tap **Cancel** to stop it. If the field already contains a complete code, changing the mode won't retry it; tap **Connect** to try again. The remote screen opens once connected. Errors appear below the field.
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
 - **My devices**: devices you connect to are saved automatically. Tap a name to open **Control** (view only for iPhones and iPads). The mode above applies to codes you type or paste. Tap the terminal icon next to a computer for a shell. Tap **… More** or long-press the name for View only, Open terminal or Extend display, depending on the host OS. You can also rename a device, copy its code or remove it (with undo). If a device is offline, you can wait or cancel.

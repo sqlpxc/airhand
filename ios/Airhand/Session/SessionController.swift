@@ -407,10 +407,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "AirhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
         if UserDefaults.standard.bool(forKey: "AirhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openMenu() } }
-        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.code, true) }
+        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.deviceId, true) }
         if UserDefaults.standard.bool(forKey: "AirhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.setKeyboard(true) } }
         if UserDefaults.standard.bool(forKey: "AirhandEditGame") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.deviceId) { self.editGame(l) } }
         }
         #endif
         if !session.viewOnly && !app.settings.tipsShown {
@@ -511,7 +511,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func gameChanged() {
-        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.code)
+        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.deviceId)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）

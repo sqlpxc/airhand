@@ -142,11 +142,16 @@ final class GameStore {
 
     private let file = "game.json"
 
-    init() {
+    init(primary: String) {
         if let f = SharedStore.read(file, as: File.self) {
             layouts = f.layouts
             prefs = f.prefs
             tipsShown = f.tipsShown ?? false
+            let legacy = prefs.keys.filter { !$0.contains("/") }
+            for code in legacy {
+                prefs[deviceKey(primary, code)] = prefs.removeValue(forKey: code)
+            }
+            if !legacy.isEmpty { save() }
         }
     }
 

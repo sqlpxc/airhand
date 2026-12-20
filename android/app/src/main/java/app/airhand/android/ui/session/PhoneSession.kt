@@ -233,8 +233,8 @@ fun PhoneSession(
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
-    val gameLayout = games.layoutFor(session.code)
-    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameLayout = games.layoutFor(session.deviceId)
+    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.deviceId) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -475,10 +475,10 @@ fun PhoneSession(
                     onSendAction = { session.system(it); close() },
                 )
                 SessionPage.GAME -> GamePage(
-                    session.code,
+                    session.deviceId,
                     onEdit = { layout ->
                         close()
-                        app.games.setDevice(session.code, on = true, layout = layout.id)
+                        app.games.setDevice(session.deviceId, on = true, layout = layout.id)
                         editor = view.newEditor(layout)
                     },
                     onClose = close,

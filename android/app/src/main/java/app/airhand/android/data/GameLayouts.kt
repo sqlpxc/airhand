@@ -442,11 +442,17 @@ data class GameData(val layouts: List<GameLayout>, val devices: Map<String, Devi
 }
 
 /** 游戏按键的方案（`game.json`）。第一次用时有射击、技能、方向键三套，可以改、删、新建 */
-class GameStore(private val context: Context) {
+class GameStore(private val context: Context, primary: String) {
     private val file = File(context.filesDir, "game.json")
     private val _flow = MutableStateFlow(load())
     val flow: StateFlow<GameData> = _flow.asStateFlow()
     val value: GameData get() = _flow.value
+
+    init {
+        update { data ->
+            data.copy(devices = data.devices.mapKeys { (key, _) -> if ('/' in key) key else deviceKey(primary, key) })
+        }
+    }
 
     private fun load(): GameData =
         JsonFile.read(file)?.let { runCatching { GameData.parse(JSONObject(it)) }.getOrNull() }

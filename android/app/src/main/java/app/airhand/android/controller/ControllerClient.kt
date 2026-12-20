@@ -9,6 +9,7 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.relay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,12 +25,13 @@ import kotlin.concurrent.thread
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
  */
-class ControllerClient(private val settings: SettingsStore) {
+class ControllerClient(private val settings: SettingsStore, val address: String) {
     private val lock = Any()
 
     @Volatile
     private var handle = 0L
     private var foreground = false
+    private var disposed = false
     private var users = 0
     private val main = Handler(Looper.getMainLooper())
     private val stopLater = Runnable {
@@ -51,6 +53,7 @@ class ControllerClient(private val settings: SettingsStore) {
 
     /** 与桌面和终端会话互不影响。即使页面重建，同一设备也只能有一个操作在途。 */
     suspend fun deviceAction(device: SavedDevice, action: DeviceAction): Problem? {
+        if (!device.server.equals(address, ignoreCase = true)) return Problem("notConnected")
         if (device.hostKey.isNullOrBlank()) return Problem("pairingRequired")
         val h = synchronized(lock) {
             if (handle == 0L || server.value != ServerState.Connected) return Problem("notConnected")
@@ -100,15 +103,16 @@ class ControllerClient(private val settings: SettingsStore) {
         }
     }
 
-    /** 服务器设置变了：用新设置重新连接（正在进行的会话会断开） */
-    fun restart() = synchronized(lock) {
+    /** 地址被删除或信任设置改变。旧会话即使稍后才 acquire，也不能用新设置重启。 */
+    fun dispose() = synchronized(lock) {
+        disposed = true
+        main.removeCallbacks(stopLater)
         stopLocked()
-        if (foreground || users > 0) startLocked()
     }
 
     private fun startLocked() {
-        if (handle != 0L) return
-        val s = settings.value
+        if (disposed || handle != 0L) return
+        val s = settings.value.relay(address) ?: return
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
@@ -145,7 +149,9 @@ class ControllerClient(private val settings: SettingsStore) {
                 "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
                 "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
-                "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
+                "serverTrust" -> synchronized(lock) {
+                    if (handle == h && e.optString("server") == address) settings.learnTrust(address, e.optString("fp"))
+                }
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
         }
