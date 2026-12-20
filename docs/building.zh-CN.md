@@ -43,6 +43,23 @@ Wayland 被控端走桌面门户时还需要 `sudo apt install pipewire gstreame
 
 不设置时不检查更新，也没有更新的选项：发布的安装包里编译进去的是发布者的中转服务器，自己部署了服务器、自己构建的客户端如果从官方发布更新，就连到别人的服务器上去了。要给自己的构建发布更新，在 fork 里运行发布流程（推一个 tag）就行；客户端按 `Airhand_<版本>_<平台>` 的文件名找安装包（见 release.yml 开头）。格式不对时桌面版、Android 的构建直接报错（iOS 当作没有设置）。Android 的更新要一直用同一个密钥签名，否则系统装不上。
 
+#### 给桌面和 Android 启用更新加速
+
+在仓库根目录生成一对**专用于更新清单**的 P-256 密钥（每个发布者只做一次）。以下命令把私钥写在仓库外，已有文件不会覆盖；标准输出只有公钥：
+
+```sh
+node .github/scripts/sign-update.mjs keygen ../airhand-update-private.pem
+```
+
+在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 配置：
+
+1. **Variable** `AIRHAND_UPDATE_PUBLIC_KEY`：命令输出的一行 Base64 公钥（SPKI）。桌面和 Android 构建把它编进客户端；本地构建可用同名环境变量。
+2. **Secret** `AIRHAND_UPDATE_PRIVATE_KEY`：上面生成的整个 PEM 文件内容（包含首尾标记和换行），只供发布任务签名。妥善离线备份，不提交、不放进构建参数；它和 Android 的 APK 签名密钥、中转服务器证书无关。
+
+发布流程在上传前生成 `Airhand-update.json`，用 ECDSA P-256 / SHA-256 签名 `payload` 的 UTF-8 原文（仓库、版本、预发布标记、各安装包名、大小和 SHA-256）。客户端只用 API 发现候选版本，验证清单后才提示可更新。无论是否走加速，清单缺失或验签失败都不回退到 GitHub 的摘要。
+
+两项都不配仍可发布，但只支持直连，不显示加速选项；只配了一项或密钥不匹配会阻止发布。首次启用要先通过直连或可信渠道安装内置公钥的版本。以后每次发版都要沿用同一对密钥；更换或丢失私钥后，已发布客户端将无法验证后续更新。旧客户端仍可直连，iOS 不受影响。
+
 ### 构建
 
 Windows（PowerShell）：

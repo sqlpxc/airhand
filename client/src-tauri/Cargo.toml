@@ -53,6 +53,7 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）

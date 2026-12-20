@@ -97,6 +97,7 @@ dependencies = [
  "png",
  "quinn",
  "rand 0.9.5",
+ "ring",
  "rustix",
  "semver",
  "serde",

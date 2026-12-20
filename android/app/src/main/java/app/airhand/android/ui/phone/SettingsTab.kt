@@ -117,6 +117,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.languageName
 import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.rememberAppLanguage
@@ -124,6 +125,7 @@ import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.updateProxyName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -312,7 +314,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
                     Item(Icons.Outlined.Link, "GitHub", PROJECT_URL) { openProjectPage(ctx) }
                     if (app.updater.enabled) {
-                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                        UpdateItems(update, s, onChannel = { dialog = "updateChannel" }, onProxy = { dialog = "updateProxy" }) { v ->
                             app.updateSettings { it.copy(checkUpdates = v) }
                         }
                     }
@@ -462,6 +464,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                 app.updateSettings { it.copy(touchScrollSpeed = p) }
             },
         )
+        "updateProxy" -> UpdateProxyDialog(s.updateProxy) { dialog = null }
         "updateChannel" -> ChoiceDialog(
             title = stringResource(R.string.update_channel),
             options = UpdateChannel.entries,
@@ -589,9 +592,9 @@ private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onSh
 @Composable
 private fun UpdateItems(
     state: UpdateState,
-    channel: UpdateChannel,
-    auto: Boolean,
+    settings: Settings,
     onChannel: () -> Unit,
+    onProxy: () -> Unit,
     onAuto: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -619,8 +622,12 @@ private fun UpdateItems(
     if (release != null) {
         Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
     }
-    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
-    Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(settings.updateChannel), enabled = editable, onClick = onChannel)
+    if (updater.supportsProxy) {
+        Item(Icons.Outlined.Speed, stringResource(R.string.update_proxy), updateProxyName(settings.updateProxy), enabled = editable, onClick = onProxy)
+    }
+    Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), settings.checkUpdates, onAuto)
     val note = when {
         !updater.canInstall -> R.string.update_debug_note
         release != null -> R.string.update_restart_note

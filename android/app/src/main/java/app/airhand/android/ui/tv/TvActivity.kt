@@ -89,6 +89,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.languageName
 import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.phone.validServer
@@ -97,6 +98,7 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.updateProxyName
 import kotlinx.coroutines.delay
 
 /**
@@ -660,6 +662,9 @@ private fun TvUpdate(actionModifier: Modifier) {
     val state by updater.state.collectAsState()
     val s by app.settings.flow.collectAsState()
     val release = state.release
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    var proxyDialog by remember { mutableStateOf(false) }
+    if (proxyDialog) UpdateProxyDialog(s.updateProxy) { proxyDialog = false }
     Spacer(Modifier.height(24.dp))
     Text(stringResource(R.string.update_title), style = MaterialTheme.typography.titleLarge)
     Spacer(Modifier.height(8.dp))
@@ -676,9 +681,14 @@ private fun TvUpdate(actionModifier: Modifier) {
             if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
         }
         val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease
-        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true) {
+        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true, enabled = editable) {
             app.updateSettings {
                 it.copy(updateChannel = if (it.updateChannel == UpdateChannel.STABLE) UpdateChannel.PRERELEASE else UpdateChannel.STABLE)
+            }
+        }
+        if (updater.supportsProxy) {
+            TvKey("${stringResource(R.string.update_proxy)}: ${updateProxyName(s.updateProxy)}", wide = true, enabled = editable) {
+                proxyDialog = true
             }
         }
         TvKey("${stringResource(R.string.update_auto)}: ${stringResource(if (s.checkUpdates) R.string.on else R.string.off)}", wide = true) {

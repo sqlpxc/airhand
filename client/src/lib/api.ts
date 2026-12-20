@@ -337,6 +337,7 @@ export interface UpdateRelease {
 /** 为什么没能更新（update::UpdateProblem）。detail 是技术信息（英文） */
 export type UpdateProblem =
   | { kind: "network"; detail: string }
+  | { kind: "manifest" }
   | { kind: "corrupted" }
   | { kind: "declined" }
   | { kind: "noPermission" }
@@ -348,6 +349,8 @@ export type UpdateStatus = {
   enabled: boolean;
   current: string;
   channel: UpdateChannel;
+  /** null：未内置更新公钥；空串：直连；否则是加速源的 HTTPS 前缀。 */
+  proxy: string | null;
   autoCheck: boolean;
   /** 能自己装新版本；不能的话"更新"打开发布页面 */
   canInstall: boolean;
@@ -370,6 +373,7 @@ export interface Updates {
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;
+  setProxy(proxy: string): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
 

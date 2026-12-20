@@ -208,7 +208,7 @@ class AirhandApp : Application() {
         settings.update(f)
         val now = settings.value
         if (old.hostViewOnly != now.hostViewOnly) HostService.setViewOnly(now.hostViewOnly)
-        if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (old.updateChannel != now.updateChannel || old.updateProxy != now.updateProxy) updater.sourceChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val renamed = old.deviceName != now.deviceName
         if (old.server != now.server) {
