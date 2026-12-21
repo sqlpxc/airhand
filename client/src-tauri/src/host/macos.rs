@@ -75,6 +75,16 @@ pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }
 
+/// Open the Force Quit menu through System Events because loginwindow ignores
+/// this system shortcut when it is sent as a synthetic CGEvent.
+pub fn open_force_quit_applications() -> bool {
+    const SCRIPT: &str = r#"const se=Application('System Events'); const p=se.processes.byName('Finder'); const menu=p.menuBars[0].menuBarItems[0].menus[0]; const item=menu.menuItems().find(x => { const n=x.name(); return n === '强制退出…' || n === 'Force Quit…' || n === 'Force Quit...'; }); if (!item) throw new Error('Force Quit menu item not found'); item.click();"#;
+    std::process::Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", SCRIPT])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// 等 AppKit 处理完启动事件再请求。部分系统上只调 CGRequestScreenCaptureAccess
 /// 并不会把 App 列在“屏幕与系统录音”里，未获授权时再用实际采集所用的 ScreenCaptureKit 请求。
 /// `next` 只表示请求已经发出（包括被拒绝或超时），不表示用户已经处理了系统提示。
