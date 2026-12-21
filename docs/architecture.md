@@ -190,6 +190,8 @@ On Windows all of this runs in the system service (see [Windows service](#window
 
 On **Wayland** the Linux host opens a private session only after handshake confirmation. Different grants never share a capture. By default the desktop portal selects displays, GStreamer reads PipeWire (`pipewiresrc` → `videoconvert` → `appsink`) and RemoteDesktop handles input. Optional single-use restore tokens are scoped to a paired public key and access mode, consumed in `SelectSources` (capture only) or `SelectDevices` (remote desktop) and replaced with the new token from `Start`.
 
+When RemoteDesktop v2 grants pointer access and each stream has a unique `mapping_id`, Airhand calls `ConnectToEIS` on that session (using `reis`, with no system libei dependency). Absolute input uses the origin and logical dimensions of the matching active EIS region, not the physical scale or video resolution. Portals without EIS or stream IDs retain D-Bus `Notify*`. Once connected, all input goes through EIS, even when resuming control after view-only mode. A denied connection or failed handshake leaves the session view-only rather than trying another input backend.
+
 When explicitly selected on the host, native wlr uses screencopy and `wl_shm` for capture, the logical `xdg-output` layout for virtual pointer coordinates, and evdev codes with XKB keymaps for the virtual keyboard. View-only sessions create no input devices. Only missing native capture support during discovery leads to the portal, never a backend switch after denial or revocation. The table below describes the X11 path.
 
 | Stage | Windows | macOS | Linux (X11) | Android |

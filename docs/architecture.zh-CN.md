@@ -190,6 +190,8 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 **Wayland** 下 Linux 被控端等控制端确认握手后才建立独立会话，不同授权不共用采集。默认通过桌面门户选屏，GStreamer 从 PipeWire 采集（`pipewiresrc` → `videoconvert` → `appsink`），键鼠事件交给 RemoteDesktop。选择记住授权时，单次令牌按配对公钥和访问模式隔离，在 `SelectSources`（仅采集）或 `SelectDevices`（远程桌面）中使用，用 `Start` 返回的新令牌替换。
 
+RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，Airhand 通过 `ConnectToEIS` 获取该会话的输入连接（纯 Rust 的 `reis`，无需安装 libei）。绝对定位按标识匹配当前 EIS 设备区域，用区域原点和逻辑宽高换算，不乘缩放比例，也不用视频分辨率。门户不支持或缺少映射时保留 D-Bus `Notify*`。连接成功后所有键鼠事件只走 EIS，切换到仅观看再恢复控制也不重连；拒绝或握手失败时只共享画面，不换后端重试。
+
 本机明确选择原生 wlr 时，直接通过合成器的 screencopy 和 `wl_shm` 采集，按 `xdg-output` 逻辑布局定位虚拟鼠标，虚拟键盘使用 evdev 键码和 XKB 映射。仅观看会话不创建设备。只在探测不到原生采集协议时改用门户，不在门户拒绝或撤销后切换后端。下表的 Linux 一栏列的是 X11 路径。
 
 | 环节 | Windows | macOS | Linux（X11） | Android |
