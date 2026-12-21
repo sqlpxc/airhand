@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { crc32 } from "node:zlib";
 import { test } from "node:test";
-import { installRiv, RivDecoder } from "../src/lib/riv.ts";
+import { installRiv, RivDecoder, rivVideoMask } from "../src/lib/riv.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
 
 // host/encoder/riv.rs::cropped_video_keeps_the_desktop_and_reveals_exact_pixels
@@ -14,6 +14,14 @@ const records = [
   "AAAABAAAAAMBAAAAAwAAHDa+iGiyJes=",
 ].map((b) => new Uint8Array(Buffer.from(b, "base64")));
 const wasm = new URL("../src/lib/riv_web.wasm", import.meta.url);
+
+test("RIV VideoSet 使用会话编号，不隐含 H.264，不混入 AV1 High", () => {
+  assert.equal(rivVideoMask([]), 0);
+  assert.equal(rivVideoMask(["riv", "av1High"]), 0);
+  assert.equal(rivVideoMask(["av1", "av1"]), 4);
+  assert.equal(rivVideoMask(["h265"]), 8);
+  assert.equal(rivVideoMask(["h264"]), 16);
+});
 
 test("RIV 桌面控制台默认走原生路径，不实例化 Wasm，不接受越界的矩形", async (t) => {
   // 与 Tauri 的 isTauri() 使用同一环境标志。单独加载模块，避免复用播放器导入时的探测结果。
@@ -35,6 +43,12 @@ test("RIV 桌面控制台默认走原生路径，不实例化 Wasm，不接受�
   update.set([0, 0, 0, 1, 0x67], 20);
   assert.throws(() => decoder.apply(false, 320, 256, update));
   const key = new Uint8Array([...records[0].subarray(0, 19), ...update]);
+  const pure = new Uint8Array(19 + 20 + 64 * 64 * 4);
+  const rect = new DataView(pure.buffer, 19);
+  rect.setUint16(4, 64, true);
+  rect.setUint16(6, 64, true);
+  assert.equal(decoder.apply(true, 64, 64, pure), null);
+  assert.throws(() => decoder.apply(false, 320, 256, update));
   assert.equal(decoder.apply(true, 320, 256, key)?.codec, "h264");
   assert.deepEqual(decoder.apply(false, 320, 256, update), {
     codec: "h264", width: 128, height: 128, key: true, data: update.subarray(20),
@@ -46,7 +60,7 @@ test("RIV 桌面控制台默认走原生路径，不实例化 Wasm，不接受�
 test("RIV Wasm：从独立桌面头选择后续视频层，切换时重新确认格式", () => {
   installRiv(new WebAssembly.Module(readFileSync(wasm)));
   const decoder = new RivDecoder();
-  for (const [id, codec] of [[2, "av1"], [3, "h265"], [4, "h264"]] as const) {
+  for (const [id, codec] of [[2, "av1"], [0, null], [3, "h265"], [4, "h264"]] as const) {
     const key = records[0].slice();
     key[14] = id;
     const config = crc32(key.subarray(0, 15));
@@ -57,7 +71,8 @@ test("RIV Wasm：从独立桌面头选择后续视频层，切换时重新确认
       new DataView(packet.buffer).setUint32(packet.length - 4, crc32(packet.subarray(start, -4), config));
     }
     assert.equal(decoder.apply(true, 320, 256, key), null);
-    assert.equal(decoder.apply(false, 320, 256, window)?.codec, codec);
+    if (codec) assert.equal(decoder.apply(false, 320, 256, window)?.codec, codec);
+    else assert.throws(() => decoder.apply(false, 320, 256, window));
   }
   assert.throws(() => decoder.apply(true, 320, 256, new Uint8Array(19)));
 });
@@ -76,6 +91,47 @@ test("RIV Wasm：校验尺寸、依赖、校验和，不接受跨实例的增量
   const video = decoder.apply(false, 320, 256, window)!;
   assert.deepEqual([video.width, video.height, video.key], [128, 128, true]);
   assert.deepEqual([...video.data.slice(0, 5)], [0, 0, 0, 1, 0x67]);
+});
+
+test("RIV Wasm：无 WebCodecs 也能显示纯无损首帧", (t) => {
+  installRiv(new WebAssembly.Module(readFileSync(wasm)));
+  const saved = {
+    OffscreenCanvas: globalThis.OffscreenCanvas, ImageData: globalThis.ImageData,
+    VideoDecoder: globalThis.VideoDecoder, EncodedVideoChunk: globalThis.EncodedVideoChunk,
+  };
+  t.after(() => Object.assign(globalThis, saved));
+  let patches = 0, drawn = 0;
+  Object.assign(globalThis, {
+    VideoDecoder: undefined, EncodedVideoChunk: undefined,
+    ImageData: class {
+      constructor(data: Uint8ClampedArray, w: number, h: number) {
+        assert.deepEqual([w, h, data.length], [320, 256, 320 * 256 * 4]);
+        assert.deepEqual([...data.subarray(0, 4)], [0, 0, 0, 255]);
+      }
+    },
+    OffscreenCanvas: class {
+      width = 320;
+      height = 256;
+      getContext() { return { canvas: this, putImageData() { patches++; } }; }
+    },
+  });
+  const key = records[0].slice();
+  key[14] = 0;
+  const config = crc32(key.subarray(0, 15));
+  const view = new DataView(key.buffer);
+  view.setUint32(15, config);
+  view.setUint32(key.length - 4, crc32(key.subarray(19, -4), config));
+  const player = new VideoPlayer({
+    canvas: { width: 320, height: 256 } as any,
+    ctx: { drawImage() { drawn++; } } as any,
+    sync: { onVideo: (_t: number, now: number) => now } as any,
+    requestKeyframe() { assert.fail("unexpected refresh"); },
+    unsupported() { assert.fail("unexpected fallback"); },
+    recovered() {}, resized() {},
+  });
+  t.after(() => player.dispose());
+  player.push({ seq: 1, stream: 0, key: true, codec: "riv", width: 320, height: 256, captureUs: 0 }, key);
+  assert.deepEqual([patches, drawn], [1, 1]);
 });
 
 test("RIV：等窗口解码再提交，保留未变的视频，揭开原底图，缺帧后请求刷新", async (t) => {

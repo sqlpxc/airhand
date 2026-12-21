@@ -5,7 +5,7 @@ use std::io;
 
 use airhand_proto::session::{Codec, EncoderInfo};
 use anyhow::Result;
-use riv_hybrid::{AccessUnit, Budget, FramePacket, Region, Sender, Session, Size, Video};
+use riv_hybrid::{AccessUnit, Budget, FramePacket, Region, Sender, Session, Size, Video, VideoSet};
 
 use super::{EncodedFrame, GpuFrame, VideoEncoder, annexb_nal_types, software::OpenH264Encoder};
 
@@ -17,28 +17,25 @@ pub(super) fn open(
     fps: u8,
     kbps: u32,
     gpu: Option<&GpuFrame>,
-    video_mask: u8,
+    decoders: VideoSet,
 ) -> Result<Box<dyn VideoEncoder>> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(frame) = gpu {
-        match gpu::GpuEncoder::new(frame, size, fps, kbps, video_mask) {
+        match gpu::GpuEncoder::new(frame, size, fps, kbps, decoders) {
             Ok(enc) => return Ok(Box::new(enc)),
             Err(e) => tracing::info!("RIV GPU unavailable, using CPU: {e:#}"),
         }
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let _ = (gpu, video_mask);
-    Ok(Box::new(RivEncoder::new(size, fps, kbps)?))
+    let _ = gpu;
+    Ok(Box::new(RivEncoder::new(size, fps, kbps, decoders)?))
 }
 
-// 两种后端使用完全相同的协商和记录格式。更换后端要从新会话的独立记录开始。
-fn session((w, h): (u32, u32), fps: u8, video: Video) -> Result<Session> {
-    Ok(Session::new(
-        rand::random::<u64>().max(1),
-        Size::new(w as usize, h as usize)?,
-        fps.into(),
-        Some(video),
-    )?)
+const SOFTWARE_VIDEO: VideoSet = VideoSet::H264;
+
+// 更换后端时从新会话的独立记录开始。
+fn session_id() -> u64 {
+    rand::random::<u64>().max(1)
 }
 
 #[derive(Default)]
@@ -80,12 +77,22 @@ struct RivEncoder {
 }
 
 impl RivEncoder {
-    pub fn new((width, height): (u32, u32), fps: u8, kbps: u32) -> Result<Self> {
-        let session = session((width, height), fps, Video::H264)?;
+    fn new((width, height): (u32, u32), fps: u8, kbps: u32, decoders: VideoSet) -> Result<Self> {
+        let session = Session::new(
+            session_id(),
+            Size::new(width as usize, height as usize)?,
+            fps.into(),
+            Video::negotiate(SOFTWARE_VIDEO, decoders),
+        )?;
         Ok(Self {
             info: EncoderInfo {
                 codec: Codec::Riv,
-                name: "RIV Hybrid / OpenH264".into(),
+                name: if session.video().is_some() {
+                    "RIV Hybrid / OpenH264"
+                } else {
+                    "RIV / Lossless"
+                }
+                .into(),
                 hardware: false,
                 width,
                 height,
@@ -200,8 +207,38 @@ mod tests {
     use riv_hybrid::{HEADER, Mode, Partition, SurfaceReceiver};
 
     #[test]
+    fn no_common_software_video_stays_exact_even_over_budget() -> Result<()> {
+        for decoders in [VideoSet::NONE, VideoSet::HEVC | VideoSet::AV1] {
+            let mut enc = RivEncoder::new((320, 256), 30, 100, decoders)?;
+            assert_eq!(enc.session.video(), None);
+            assert_eq!(enc.info().name, "RIV / Lossless");
+            let mut rx = SurfaceReceiver::<()>::new(enc.session);
+            let mut bgra = vec![0; 320 * 256 * 4];
+            for i in 0..3 {
+                for (n, b) in bgra.iter_mut().enumerate() {
+                    *b = n.wrapping_mul(97).wrapping_add(i) as u8;
+                }
+                let frame = enc.encode(&bgra, i == 2)?.unwrap();
+                assert_eq!(frame.key, i != 1);
+                let data = if frame.key {
+                    assert_eq!(Session::parse(&frame.data[..HEADER])?.video(), None);
+                    &frame.data[HEADER..]
+                } else {
+                    &frame.data[..]
+                };
+                assert_eq!(enc.session.inspect(data)?.mode, Mode::Screen);
+                rx.apply_with(data, |_, _| unreachable!())?;
+                assert!(rx.screen_update(None).unwrap().rgb == enc.rgb);
+                assert!(enc.encode(&bgra, false)?.is_none());
+                assert!(!enc.request_refinement() && enc.h264.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn first_refresh_keeps_the_low_fps_delta_cap() -> Result<()> {
-        let session = session((320, 256), 1, Video::H264)?;
+        let session = Session::new(1, Size::new(320, 256)?, 1, Some(Video::H264))?;
         let mut output = Output::default();
         assert!(output.finish(None).is_none());
         let budget = output.budget(4000, session);
@@ -216,7 +253,7 @@ mod tests {
         // 一条有细节的横幅，其余是纯色桌面。无损记录能放进 500 ms，放不进 200 ms。
         let mut bgra = vec![0; 320 * 256 * 4];
         StdRng::seed_from_u64(42).fill_bytes(&mut bgra[..320 * 40 * 4]);
-        let mut enc = RivEncoder::new((320, 256), 30, 1000)?;
+        let mut enc = RivEncoder::new((320, 256), 30, 1000, VideoSet::H264)?;
         let first = enc.encode(&bgra, true)?.unwrap();
         assert!(first.key);
         let record = &first.data[HEADER..];
@@ -240,7 +277,7 @@ mod tests {
 
     #[test]
     fn screen_hold_delta_and_idle_recovery() -> Result<()> {
-        let mut enc = RivEncoder::new((320, 256), 30, 4000)?;
+        let mut enc = RivEncoder::new((320, 256), 30, 4000, VideoSet::H264)?;
         let mut bgra = vec![0; 320 * 256 * 4];
         let key = enc.encode(&bgra, true)?.unwrap();
         assert!(key.key && enc.h264.is_none());
@@ -275,7 +312,7 @@ mod tests {
 
     #[test]
     fn cropped_video_keeps_the_desktop_and_reveals_exact_pixels() -> Result<()> {
-        let mut enc = RivEncoder::new((320, 256), 30, 4000)?;
+        let mut enc = RivEncoder::new((320, 256), 30, 4000, VideoSet::H264)?;
         enc.session = Session::new(7, enc.session.size(), 30, Some(Video::H264))?;
         enc.sender = Sender::new(enc.session);
         let mut bgra = vec![0; 320 * 256 * 4];
@@ -328,7 +365,7 @@ mod tests {
 
     #[test]
     fn full_video_idr_is_not_a_transport_refresh() -> Result<()> {
-        let mut enc = RivEncoder::new((320, 256), 30, 4000)?;
+        let mut enc = RivEncoder::new((320, 256), 30, 4000, VideoSet::H264)?;
         let mut bgra = vec![0; 320 * 256 * 4];
         enc.encode(&bgra, true)?.unwrap();
         for (i, b) in bgra.iter_mut().enumerate() {

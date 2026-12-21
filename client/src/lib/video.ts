@@ -161,10 +161,9 @@ export class VideoPlayer {
     if (behind || this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
       // Do not burst 120 stale frames into the decoder after a stalled UI.
       // 高帧率下可能在首图超时前就排满。下一次刷新直接用软件解；两条路径都
-      // 不出图时回退到普通编码，避免「等首图 → 排满 → 重新要关键帧」循环。
+      // 不出图时只撤回此视频格式，避免「等首图 → 排满 → 重新要关键帧」循环。
       const stalled = this.rivPending !== null && !this.decoded;
-      if (stalled && this.codec !== "h264") { this.unsupported(this.codec); return; }
-      if (stalled && this.rivSoftware) { this.unsupported("riv"); return; }
+      if (stalled && (this.codec !== "h264" || this.rivSoftware)) { this.unsupported(this.codec); return; }
       const software = stalled || this.rivSoftware;
       this.reset();
       this.rivSoftware = software;
@@ -194,7 +193,7 @@ export class VideoPlayer {
 
   private unsupported(codec: Codec) {
     const outer = this.riv ? "riv" : codec;
-    const rivVideo = this.riv && (codec === "av1" || codec === "h265") ? codec : undefined;
+    const rivVideo = this.riv && codec !== "riv" ? codec : undefined;
     const retryAvc = codec === "h264" && !this.rivSoftware && !h264NeedsAvc();
     this.reset();
     if (retryAvc) markH264NeedsAvc();
@@ -203,7 +202,7 @@ export class VideoPlayer {
   }
 
   private decoderFailed() {
-    if (this.decoded === 0 || (this.riv && this.codec !== "h264")) this.unsupported(this.codec);
+    if (this.decoded === 0 || this.riv) this.unsupported(this.codec);
     else { this.reset(); this.options.requestKeyframe(); }
   }
 
@@ -220,7 +219,7 @@ export class VideoPlayer {
       if (this.decoded !== before) { this.watchOutput(); return; }
       console.warn("video decoder stopped producing frames", this.codec, this.decoded);
       // RIV 一次只提交一个访问单元，不能等第十帧。
-      if (this.riv) { this.unsupported(this.codec === "h264" ? "riv" : this.codec); return; }
+      if (this.riv) { this.unsupported(this.codec); return; }
       // 一开始只有少量输入，解码器可能还在缓冲。先补关键帧，仍等至少 10 帧才判定格式不支持。
       if (this.decoded === 0 && this.pending.size < 10) { this.options.requestKeyframe(); return; }
       this.decoderFailed();
@@ -290,7 +289,7 @@ export class VideoPlayer {
       if (v.codec === "h264" && h264NeedsAvc()) {
         const conv = annexBToAvc(v.data);
         if (!conv.sps || !conv.pps) {
-          if (this.riv) this.unsupported("riv");
+          if (this.riv) this.unsupported("h264");
           else { this.waitKey = true; this.options.requestKeyframe(); }
           return;
         }
@@ -318,7 +317,7 @@ export class VideoPlayer {
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
     } catch {
-      if (this.riv && (v.codec === "av1" || v.codec === "h265")) {
+      if (this.riv) {
         this.unsupported(v.codec);
         return;
       }
@@ -368,7 +367,7 @@ export class VideoPlayer {
               image = this.riv.present(image);
             } catch (e) {
               console.warn("can't present RIV", e);
-              this.unsupported(kind === "h264" ? "riv" : kind);
+              this.unsupported(kind);
               return;
             }
             if (this.queue.length) queueMicrotask(this.pump);

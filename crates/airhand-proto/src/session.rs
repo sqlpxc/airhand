@@ -1312,8 +1312,8 @@ pub struct QualitySettings {
     #[cbor(n(6), skip_if = "is_false")]
     #[serde(default, skip_serializing_if = "is_false")]
     pub video_paused: bool,
-    /// 控制端解码 RIV 视频层的额外能力：bit 0 = HEVC，bit 1 = AV1 Main。
-    /// H.264 必备。旧端忽略或省略这一尾项，仍使用 H.264。不存入设备画质。
+    /// 透传 RIV VideoSet：每个视频格式都必须显式声明，空集只接收无损桌面。
+    /// 由实际解码器填写，不存入设备画质。
     #[cbor(n(7), skip_if = "is_zero")]
     #[serde(default, skip_serializing_if = "is_zero")]
     pub riv_video_mask: u8,
@@ -1340,19 +1340,14 @@ impl Default for QualitySettings {
 }
 
 impl QualitySettings {
-    pub const RIV_HEVC: u8 = 1;
-    pub const RIV_AV1: u8 = 2;
-
     /// 范围校验；不认识的编码格式按 H.264、传输方式按自动处理
     pub fn sanitized(mut self) -> Self {
         self.fps = self.fps.clamp(1, 120);
         self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
         self.codec = self.codec.or_h264();
-        self.riv_video_mask = if self.codec == Codec::Riv {
-            self.riv_video_mask & (Self::RIV_HEVC | Self::RIV_AV1)
-        } else {
-            0
-        };
+        if self.codec != Codec::Riv {
+            self.riv_video_mask = 0;
+        }
         self
     }
 }

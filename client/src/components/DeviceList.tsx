@@ -84,9 +84,11 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={desktops.get(d.code)} disabled={disabled}
-              onOpen={(mode) => mode === "terminal" ? void openTerminal(d.code)
-                : void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={desktops.get(d.code)} disabled={disabled} videoReady={!!codec}
+              onOpen={(mode) => {
+                if (mode === "terminal") void openTerminal(d.code);
+                else if (codec) void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode });
+              }}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);
@@ -116,10 +118,11 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, onOpen, onForget }: {
+function DeviceItem({ device, session, disabled, videoReady, onOpen, onForget }: {
   device: SavedDevice;
   session?: RemoteSession;
   disabled: boolean;
+  videoReady: boolean;
   onOpen: (mode: Draft["mode"]) => void;
   onForget: () => void;
 }) {
@@ -222,7 +225,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
         <div className="device-main">{summary}</div>
       ) : (
         <button type="button" className="device-main device-open" title={detail}
-          disabled={disabled && (!session || session.state === "closed")} onClick={open("desktop")}>
+          disabled={(disabled || !videoReady) && (!session || session.state === "closed")} onClick={open("desktop")}>
           {summary}
         </button>
       )}
@@ -240,7 +243,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
       {expanded && (
         <div className="device-actions" ref={actions}>
           <div className="device-modes" role="group" aria-label={t("connect.mode")}>
-            <button type="button" disabled={disabled} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
+            <button type="button" disabled={disabled || !videoReady} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
               <IconEye size={17} />{t("connect.viewOnly")}
             </button>
             {isComputer && (
@@ -249,12 +252,12 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
               </button>
             )}
             {windowsOrMac && (
-              <button type="button" disabled={disabled} onClick={open("extension")}>
+              <button type="button" disabled={disabled || !videoReady} onClick={open("extension")}>
                 <IconExtension size={17} />{t("connect.extension")}
               </button>
             )}
             {platform === "windows" && (
-              <button type="button" disabled={disabled} onClick={open("application")} title={t("apps.choose")}>
+              <button type="button" disabled={disabled || !videoReady} onClick={open("application")} title={t("apps.choose")}>
                 <IconAppWindow size={17} />{t("connect.application")}
               </button>
             )}

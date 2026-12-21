@@ -210,8 +210,15 @@ impl EncoderFailures {
         self.gpu < 2 && !(codec == Codec::Riv && source.is_some() && source == self.riv_source)
     }
 
-    /// 只有需要换编码格式才返回 Some；GPU 失败时仍可用同一格式的内存路径。
-    fn failed(&mut self, codec: Codec, hardware: bool, gpu_source: Option<u64>) -> Option<Codec> {
+    /// 只调整本次重建使用的设置。RIV 的 GPU 失败后尝试内存路径，
+    /// 视频软编也失败时用无损会话，不能强行切换到未声明的普通 H.264。
+    fn failed(
+        &mut self,
+        settings: &mut QualitySettings,
+        codec: Codec,
+        hardware: bool,
+        gpu_source: Option<u64>,
+    ) {
         if let Some(source) = gpu_source {
             if codec == Codec::Riv {
                 self.riv_source = Some(source);
@@ -220,11 +227,11 @@ impl EncoderFailures {
             }
         } else if hardware {
             self.hardware += 1;
-        } else if matches!(codec, Codec::AV1High | Codec::Riv) {
-            // 手动的软件编码器也失败了：下次控制端更新画质时再尝试。
-            return Some(Codec::H264);
+        } else if codec == Codec::Riv {
+            settings.riv_video_mask = 0;
+        } else if codec == Codec::AV1High {
+            settings.codec = Codec::H264;
         }
-        None
     }
 }
 
@@ -537,7 +544,8 @@ fn run(
                     gpu = e.uses_gpu(),
                     "encoding failed, recreating the encoder: {err:#}"
                 );
-                if let Some(next) = failures.failed(
+                failures.failed(
+                    &mut settings,
                     e.info().codec,
                     e.info().hardware,
                     frame
@@ -545,9 +553,7 @@ fn run(
                         .as_ref()
                         .filter(|_| e.uses_gpu())
                         .map(|g| g.source()),
-                ) {
-                    settings.codec = next;
-                }
+                );
                 drop_encoder(&mut enc);
                 ctrl.force_key.store(true, Ordering::Release);
             }
@@ -564,11 +570,18 @@ mod tests {
     #[test]
     fn riv_gpu_failure_only_disables_the_failed_source() {
         let mut failures = EncoderFailures::default();
-        assert_eq!(failures.failed(Codec::Riv, true, Some(12)), None);
+        let mut settings = QualitySettings {
+            codec: Codec::Riv,
+            riv_video_mask: riv_hybrid::VideoSet::ALL.bits(),
+            ..Default::default()
+        };
+        failures.failed(&mut settings, Codec::Riv, true, Some(12));
+        assert_eq!(settings.riv_video_mask, riv_hybrid::VideoSet::ALL.bits());
         assert!(!failures.allow_gpu(Codec::Riv, Some(12)));
         assert!(failures.allow_gpu(Codec::Riv, Some(13)));
         assert!(failures.allow_gpu(Codec::AV1, Some(12)));
-        assert_eq!(failures.failed(Codec::Riv, false, None), Some(Codec::H264));
+        failures.failed(&mut settings, Codec::Riv, false, None);
+        assert_eq!((settings.codec, settings.riv_video_mask), (Codec::Riv, 0));
         assert_eq!((failures.hardware, failures.gpu), (0, 0));
     }
 

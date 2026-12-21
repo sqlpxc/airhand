@@ -324,7 +324,7 @@ pub struct Encoder {
     fps: u8,
     max_short: u16,
     codec: Codec,
-    riv_video_mask: u8,
+    riv_decoders: riv_hybrid::VideoSet,
     /// 创建时画面来自哪一路 GPU 采集（[`GpuFrame::source`]）。采集重新打开了就重建：
     /// GPU 零拷贝的编码器只能处理创建时那个设备上的画面，内存里的编码器也趁这个机会试试 GPU 零拷贝
     source: Option<u64>,
@@ -337,7 +337,7 @@ impl Encoder {
     /// 画面在 GPU 上且 `allow_gpu` 时，硬件编码器先试 GPU 零拷贝（见模块说明）。
     ///
     /// 格式的优先级（AV1 > HEVC > H.264）由控制端按双方都支持的格式来选（见 [`available_codecs`]），
-    /// 这里不自作主张改用别的高效格式：控制端不一定能解码，只有 H.264 是双方都一定支持的。
+    /// RIV 单独协商视频层，没有共同格式时保留无损桌面，不退到普通 H.264。
     pub fn new(
         frame: &Frame,
         s: &QualitySettings,
@@ -349,28 +349,26 @@ impl Encoder {
         let (src_w, src_h) = (frame.width, frame.height);
         let size = |codec| codec_size(codec, (src_w, src_h), s.max_short);
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
+        let riv_decoders = riv_hybrid::VideoSet::from_bits(s.riv_video_mask);
         #[allow(unused_mut)]
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
 
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        for codec in std::iter::once(s.codec).chain((s.codec != Codec::H264).then_some(Codec::H264))
+        for codec in std::iter::once(s.codec)
+            .chain((!matches!(s.codec, Codec::H264 | Codec::Riv)).then_some(Codec::H264))
         {
             if codec == Codec::Riv {
                 #[cfg(any(windows, target_os = "linux"))]
-                match riv::open(
-                    size(codec),
-                    s.fps,
-                    kbps,
-                    gpu.filter(|_| allow_hw),
-                    s.riv_video_mask,
-                ) {
-                    Ok(e) => {
-                        inner = Some(e);
-                        break;
-                    }
-                    Err(e) => warn!("RIV encoder unavailable: {e:#}"),
+                {
+                    inner = Some(riv::open(
+                        size(codec),
+                        s.fps,
+                        kbps,
+                        gpu.filter(|_| allow_hw),
+                        riv_decoders,
+                    )?);
                 }
-                continue;
+                break;
             }
             // 现有硬件入口都只接收 4:2:0，不能用它们来满足真彩请求。
             if codec == Codec::AV1High {
@@ -400,6 +398,7 @@ impl Encoder {
 
         let inner = match inner {
             Some(e) => e,
+            None if s.codec == Codec::Riv => bail!("RIV requires a BGRA capture"),
             None => {
                 let (w, h) = size(Codec::H264);
                 Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
@@ -418,7 +417,7 @@ impl Encoder {
             fps: s.fps,
             max_short: s.max_short,
             codec: s.codec,
-            riv_video_mask: s.riv_video_mask,
+            riv_decoders,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
         })
@@ -432,7 +431,8 @@ impl Encoder {
             && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
-            && (s.codec != Codec::Riv || self.riv_video_mask == s.riv_video_mask)
+            && (s.codec != Codec::Riv
+                || self.riv_decoders == riv_hybrid::VideoSet::from_bits(s.riv_video_mask))
     }
 
     pub fn info(&self) -> &EncoderInfo {
@@ -638,30 +638,50 @@ mod tests {
         let frame = synthetic(640, 360);
         let settings = QualitySettings {
             codec: Codec::Riv,
-            riv_video_mask: QualitySettings::RIV_AV1 | QualitySettings::RIV_HEVC,
+            riv_video_mask: riv_hybrid::VideoSet::ALL.bits(),
             ..Default::default()
         };
-        let mut encoder = Encoder::new(&frame, &settings, 4000, false, false).unwrap();
         let supported = cfg!(any(windows, target_os = "linux"));
         assert_eq!(available_codecs().contains(&Codec::Riv), supported);
-        assert_eq!(
-            encoder.info().codec,
-            if supported { Codec::Riv } else { Codec::H264 }
-        );
+        let opened = Encoder::new(&frame, &settings, 4000, false, false);
+        if !supported {
+            assert!(opened.is_err());
+            return;
+        }
+        let mut encoder = opened.unwrap();
+        assert_eq!(encoder.info().codec, Codec::Riv);
         let first = encoder.encode(&frame, true).unwrap().unwrap();
         assert!(first.key);
-        if supported {
-            let session = riv_hybrid::Session::parse(&first.data[..riv_hybrid::HEADER]).unwrap();
-            assert_eq!(session.video(), Some(riv_hybrid::Video::H264));
-            assert!(encoder.compatible(&frame, &settings));
-            assert!(!encoder.compatible(
-                &frame,
-                &QualitySettings {
-                    riv_video_mask: 0,
-                    ..settings
-                }
-            ));
-        }
+        let session = riv_hybrid::Session::parse(&first.data[..riv_hybrid::HEADER]).unwrap();
+        assert_eq!(session.video(), Some(riv_hybrid::Video::H264));
+        assert!(encoder.compatible(&frame, &settings));
+        let lossless = QualitySettings {
+            riv_video_mask: 0,
+            ..settings
+        };
+        assert!(!encoder.compatible(&frame, &lossless));
+        let mut encoder = Encoder::new(&frame, &lossless, 4000, false, false).unwrap();
+        let key = encoder.encode(&frame, true).unwrap().unwrap();
+        let header = airhand_proto::media::VideoHeader {
+            codec: Codec::Riv,
+            width: 640,
+            height: 360,
+            key: true,
+            ..Default::default()
+        };
+        let decode = crate::console::riv_decoder();
+        let mut out = Vec::new();
+        decode(&header, &first.data, &mut out);
+        assert!(out.starts_with(&session.header()));
+        out.clear();
+        decode(&header, &key.data, &mut out);
+        assert_eq!(
+            out.len(),
+            riv_hybrid::HEADER + riv_hybrid::CANVAS_HEADER + 640 * 360 * 4
+        );
+        let next = riv_hybrid::Session::parse(&out[..riv_hybrid::HEADER]).unwrap();
+        assert_eq!(next.video(), None);
+        assert_ne!(next.id(), session.id());
     }
 
     #[cfg(any(windows, target_os = "linux"))]

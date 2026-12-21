@@ -37,7 +37,7 @@ export interface QualitySettings {
   drawCursor?: boolean;
   /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
   videoPaused?: boolean;
-  /** RIV 视频层的额外解码能力，按会话动态生成，不保存：HEVC=1、AV1 Main=2。 */
+  /** RIV VideoSet，按会话动态生成，不保存。0 表示只接收无损桌面。 */
   rivVideoMask?: number;
 }
 

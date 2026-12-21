@@ -130,7 +130,7 @@ test("RIV：硬解等下一帧时用原来的 IDR 重试软件解码，保留后
 
 test("RIV：正常出图或重置会取消重试，首帧连续排满时不无限请求刷新", (t) => {
   installRiv("native");
-  const { players: [player], decoders, keys, unsupported, drawn } = playback(t, true);
+  const { players: [player], decoders, keys, unsupported, failures, drawn } = playback(t, true);
   pushRiv(player, 1, true);
   decoders[0].callbacks.output({ displayWidth: 64, displayHeight: 64, timestamp: 1000, close() {} });
   t.mock.timers.tick(500);
@@ -145,6 +145,7 @@ test("RIV：正常出图或重置会取消重试，首帧连续排满时不无�
   }
   assert.equal(decoders.at(-1).config.hardwareAcceleration, "prefer-software");
   assert.deepEqual([keys, unsupported], [[0, 0], [0]]);
+  assert.deepEqual(failures, [["riv", "h264"]]);
 });
 
 test("AV1：按包头裁掉硬解暴露的右侧和底部填充，重画、增强和 USB 都取有效画面（#198）", (t) => {

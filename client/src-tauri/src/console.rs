@@ -259,10 +259,7 @@ pub(crate) fn riv_decoder() -> console::DecodeFrame {
             let mut decoder = decoder.lock().unwrap();
             if header.key {
                 let prefix = packet.get(..HEADER).ok_or(ErrorKind::UnexpectedEof)?;
-                let video = Session::parse(prefix)?
-                    .video()
-                    .ok_or(ErrorKind::InvalidData)?;
-                let mut next = CanvasDecoder::new(Some(video));
+                let mut next = CanvasDecoder::new(Session::parse(prefix)?.video());
                 out.extend_from_slice(prefix);
                 next.decode_into(true, size, packet, out)?;
                 *decoder = Some(next);

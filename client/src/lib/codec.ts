@@ -120,28 +120,28 @@ export function markH264NeedsAvc() {
   needsAvc = true;
 }
 
-/** 常规格式按压缩率排序。真彩和 RIV 只允许手选，不参与自动选择或降级。 */
+/** 常规格式按压缩率排序。都不可用时，RIV 仍然可以只传无损桌面。 */
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
 export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High", "riv"];
 
 /**
- * 这种格式能不能用：本机能解码，并且被控端能编码。H.264 双方都一定支持。
+ * 这种格式能不能用：本机能解码，并且被控端能编码。
  * 还没收到被控端的能力列表时，常规格式只看本机；手动格式必须对方明确支持。
  */
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
-  if (c === "h264") return true;
   if (!decoders.includes(c)) return false;
   return hostCodecs ? hostCodecs.includes(c) : CODEC_PRIORITY.includes(c);
 }
 
 /** 按 {@link CODEC_PRIORITY} 选出能用的格式里压缩率最高的一个 */
-export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
-  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
+export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec | null {
+  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs))
+    ?? (decoders.includes("riv") && (!hostCodecs || hostCodecs.includes("riv")) ? "riv" : null);
 }
 
 /** 选择偏好时看两条路径的并集，实际送帧时只看当前播放器。某一条路径失败不影响另一条。 */
 export function decoderSupport(web: Codec[], native: unknown) {
-  const webDecoders = CODEC_CHOICES.filter((c) => c === "h264" || web.includes(c));
+  const webDecoders = CODEC_CHOICES.filter((c) => web.includes(c));
   // 目前 Metal 播放器固定输出 NV12，只支持常规格式。
   const nativeDecoders = CODEC_PRIORITY.filter((c) => Array.isArray(native) && native.includes(c));
   const decoders = CODEC_CHOICES.filter((c) => webDecoders.includes(c) || nativeDecoders.includes(c));
@@ -169,8 +169,7 @@ export function supportedWebDecoders(): Promise<Codec[]> {
         /* 不支持 */
       }
     }
-    if (out.includes("h264") && await rivBackend) out.push("riv");
-    if (!out.includes("h264")) out.unshift("h264");
+    if (await rivBackend) out.push("riv");
     return out;
   })();
   return probeCache;
