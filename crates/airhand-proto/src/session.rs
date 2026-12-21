@@ -969,6 +969,9 @@ open_enum! {
         AV1 = 2 => "av1",
         /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
         AV1High = 3 => "av1High",
+        /// 实验性 RIV Hybrid（无损桌面 + H.264 Annex-B）。只在双方明确支持、用户选择时请求。
+        /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
+        Riv = 4 => "riv",
     }
 }
 
@@ -1740,7 +1743,13 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        let codecs = [Codec::H264, Codec::H265, Codec::AV1, Codec::AV1High];
+        let codecs = [
+            Codec::H264,
+            Codec::H265,
+            Codec::AV1,
+            Codec::AV1High,
+            Codec::Riv,
+        ];
         assert_eq!(Codec::KNOWN, codecs);
         for (id, c) in codecs.into_iter().enumerate() {
             let id = id as u32;
@@ -1749,8 +1758,9 @@ mod tests {
             // CBOR 里的编号和媒体包头里的一样
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(4), Codec::Unknown(4));
+        assert_eq!(Codec::from_code(5), Codec::Unknown(5));
         assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
+        assert_eq!(serde_json::to_value(Codec::Riv).unwrap(), "riv");
     }
 
     /// 对方版本新增的编码格式、结束原因：认识的照用，不认识的留着原值，由收的一方决定怎么办

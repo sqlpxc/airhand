@@ -345,9 +345,11 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
-                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; \
+                 window.__AIRHAND_RIV__ = {};",
                 i18n::current().code(),
-                theme.code()
+                theme.code(),
+                cfg!(feature = "riv")
             ))
             .inner_size(size.width, size.height)
             .min_inner_size(min.width, min.height)

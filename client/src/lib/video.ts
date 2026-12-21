@@ -9,6 +9,7 @@ import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
 import { imageSize, type VideoImage } from "./fit.ts";
 import type { VideoHeader } from "./media.ts";
+import { RivDecoder } from "./riv.ts";
 
 interface PendingVideo {
   key: boolean;
@@ -47,11 +48,20 @@ function hasExposedPadding(frame: VideoFrame, width: number, height: number): bo
 
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_DECODING = 8;
 const OUTPUT_TIMEOUT_MS = 2_000;
+// 部分硬解会攒多帧才输出首张 H.264（例如旧版 NVENC 没有标注零重排）。
+// RIV 合成要等这一张，无法用后续帧填满解码器。用同一个独立单元重试软件解码。
+const RIV_FIRST_PICTURE_MS = 250;
 export class VideoPlayer {
   decodeAvg = 0;
   private options: VideoOptions;
   private decoder: VideoDecoder | null = null;
+  private riv: RivDecoder | null = null;
+  /** RIV 的视频解码是异步的，出图之前不要让下一条记录覆盖这一帧的无损底图。 */
+  private rivPending: number | null = null;
+  private rivSoftware = false;
+  private rivStartupTimer: ReturnType<typeof setTimeout> | undefined;
   private configKey = "";
   private codec: Codec = "h264";
   private avc = false;
@@ -84,6 +94,8 @@ export class VideoPlayer {
   }
 
   private closeDecoder() {
+    clearTimeout(this.rivStartupTimer);
+    this.rivStartupTimer = undefined;
     const decoder = this.decoder;
     this.decoder = null; // reject any late callback from the old decoder
     if (decoder && decoder.state !== "closed") decoder.close();
@@ -97,6 +109,8 @@ export class VideoPlayer {
     // 旧帧只允许在原画布上重画；重新绑定后的 USB 输出必须等本次连接自己的首帧。
     this.presented = false;
     this.closeDecoder();
+    this.closeRiv();
+    this.rivSoftware = false;
     this.configKey = "";
     this.waitKey = true;
     clearTimeout(this.timer);
@@ -130,17 +144,28 @@ export class VideoPlayer {
     const v: PendingVideo = {
       key: h.key, codec: h.codec, seq: h.seq, width: h.width, height: h.height, hostUs, data, due: 0,
     };
+    // 恢复帧或切换编码不等已经过时的 RIV 窗口出图，旧回调会被 closeDecoder 拦下。
+    if (v.key && this.rivPending !== null) this.reset();
     if (v.key) this.waitKey = false;
     else if (this.waitKey) { this.options.requestKeyframe(); return; }
     const now = performance.now();
     v.due = this.options.sync.onVideo(hostUs, now, this.decodeAvg);
     this.pump();
-    if (this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
+    if (this.rivPending === null && this.queue.length === 0 && v.due <= now + 1) { this.decode(v); return; }
     this.queue.push(v);
     this.queuedBytes += v.data.byteLength;
-    if (this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
+    // RIV 在 Worker 内串行提交，不能只看 WebCodecs 的队列。音画同步时只算已经到期的帧。
+    const behind = this.rivPending !== null && this.queue.length > MAX_DECODING &&
+      this.queue[this.queue.length - MAX_DECODING - 1].due <= now + 1;
+    if (behind || this.queue.length > MAX_QUEUED || this.queuedBytes > MAX_BYTES) {
       // Do not burst 120 stale frames into the decoder after a stalled UI.
+      // 高帧率下可能在首图超时前就排满。下一次刷新直接用软件解；两条路径都
+      // 不出图时回退到普通编码，避免「等首图 → 排满 → 重新要关键帧」循环。
+      const stalled = this.rivPending !== null && !this.decoded;
+      if (stalled && this.rivSoftware) { this.unsupported("riv"); return; }
+      const software = stalled || this.rivSoftware;
       this.reset();
+      this.rivSoftware = software;
       this.options.requestKeyframe();
     } else this.schedule();
   }
@@ -149,7 +174,7 @@ export class VideoPlayer {
     clearTimeout(this.timer);
     this.timer = undefined;
     const now = performance.now();
-    while (this.queue.length && this.queue[0].due <= now + 1) {
+    while (this.rivPending === null && this.queue.length && this.queue[0].due <= now + 1) {
       const v = this.queue.shift()!;
       this.queuedBytes -= v.data.byteLength;
       this.decode(v);
@@ -157,22 +182,20 @@ export class VideoPlayer {
     this.schedule();
   };
   private schedule() {
-    if (this.timer !== undefined || !this.queue.length) return;
+    if (this.rivPending !== null || this.timer !== undefined || !this.queue.length) return;
     this.timer = setTimeout(this.pump, Math.max(0, this.queue[0].due - performance.now()));
   }
   flush() {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    const q = this.queue;
-    this.queue = [];
-    this.queuedBytes = 0;
-    for (const v of q) this.decode(v);
+    for (const v of this.queue) v.due = 0;
+    this.pump();
   }
 
   private unsupported(codec: Codec) {
+    const outer = this.riv ? "riv" : codec;
+    const retryAvc = codec === "h264" && !this.rivSoftware && !h264NeedsAvc();
     this.reset();
-    if (codec === "h264" && !h264NeedsAvc()) markH264NeedsAvc();
-    else this.options.unsupported(codec);
+    if (retryAvc) markH264NeedsAvc();
+    else this.options.unsupported(outer);
     this.options.requestKeyframe();
   }
 
@@ -193,20 +216,79 @@ export class VideoPlayer {
       if (!this.pending.size) return;
       if (this.decoded !== before) { this.watchOutput(); return; }
       console.warn("video decoder stopped producing frames", this.codec, this.decoded);
+      // RIV 一次只提交一个访问单元，不能等第十帧。
+      if (this.riv) { this.unsupported("riv"); return; }
       // 一开始只有少量输入，解码器可能还在缓冲。先补关键帧，仍等至少 10 帧才判定格式不支持。
       if (this.decoded === 0 && this.pending.size < 10) { this.options.requestKeyframe(); return; }
       this.decoderFailed();
     }, OUTPUT_TIMEOUT_MS);
   }
 
+  private closeRiv() {
+    this.riv?.close();
+    this.riv = null;
+    this.rivPending = null;
+  }
+
   private decode(v: PendingVideo) {
+    const started = performance.now();
+    if (v.codec === "riv") {
+      try {
+        if (v.key) {
+          this.closeDecoder();
+          this.closeRiv();
+          this.riv = new RivDecoder();
+        }
+        if (!this.riv) throw new Error("missing RIV session");
+        const unit = this.riv.apply(v.key, v.width, v.height, v.data);
+        const timestamp = v.seq * 1000;
+        if (!unit) {
+          const image = this.riv.present();
+          this.pending.set(timestamp, started);
+          if (this.decoded++ === 0) this.options.recovered();
+          this.draw(image, timestamp);
+          return;
+        }
+        if (unit.key) this.closeDecoder();
+        this.rivPending = timestamp;
+        const video: PendingVideo = { ...v, ...unit, codec: "h264" };
+        this.decodeVideo(video, started);
+        if (unit.key && !this.rivSoftware && this.rivPending === timestamp) {
+          this.rivStartupTimer = setTimeout(() => {
+            if (this.rivPending !== timestamp) return;
+            this.closeDecoder();
+            this.rivSoftware = true;
+            // 只重放视频单元，不重复提交 RIV 记录或移动无损参考图。
+            this.decodeVideo(video, performance.now());
+          }, RIV_FIRST_PICTURE_MS);
+        }
+      } catch (e) {
+        console.warn("can't decode RIV", e);
+        if (v.key) this.unsupported("riv");
+        else { this.reset(); this.options.requestKeyframe(); }
+      }
+      return;
+    }
+    if (this.riv) {
+      this.closeDecoder();
+      this.closeRiv();
+    }
+    this.rivSoftware = false;
+    this.decodeVideo(v, started);
+  }
+
+  private decodeVideo(v: PendingVideo, started: number) {
     let data = v.data;
     if (v.key) {
       const codec = codecString(v.codec, v.data);
       let description: Uint8Array | undefined;
       if (v.codec === "h264" && h264NeedsAvc()) {
         const conv = annexBToAvc(v.data);
-        if (!conv.sps || !conv.pps) { this.waitKey = true; this.options.requestKeyframe(); return; }
+        if (!conv.sps || !conv.pps) {
+          if (this.riv) this.unsupported("riv");
+          else { this.waitKey = true; this.options.requestKeyframe(); }
+          return;
+        }
         description = avcC(conv.sps, conv.pps);
         data = conv.data;
       }
@@ -215,17 +297,18 @@ export class VideoPlayer {
         if (!this.configure(v.codec, codec, v.width, v.height, key, description)) return;
       }
     } else if (this.waitKey || !this.decoder || this.decoder.state === "closed") {
-      this.waitKey = true;
+      if (this.riv) this.reset();
+      else this.waitKey = true;
       this.options.requestKeyframe();
       return;
     }
     const decoder = this.decoder!;
-    if (decoder.decodeQueueSize > 8) { this.reset(); this.options.requestKeyframe(); return; }
+    if (decoder.decodeQueueSize > MAX_DECODING) { this.reset(); this.options.requestKeyframe(); return; }
     if (this.avc && !v.key) data = annexBToAvc(data).data;
     const timestamp = v.seq * 1000;
     // 没有输出时也要限制计时样本的数量，始终保留最新一次提交。
     if (this.pending.size >= 32) this.pending.delete(this.pending.keys().next().value!);
-    this.pending.set(timestamp, performance.now());
+    this.pending.set(timestamp, started);
     this.watchOutput();
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
@@ -253,6 +336,20 @@ export class VideoPlayer {
           }
           const timestamp = frame.timestamp;
           let image: VideoImage = frame;
+          if (this.riv) {
+            if (this.rivPending !== timestamp) { frame.close(); return; }
+            clearTimeout(this.rivStartupTimer);
+            this.rivStartupTimer = undefined;
+            this.rivPending = null;
+            try {
+              image = this.riv.present(frame);
+            } catch (e) {
+              console.warn("can't present RIV", e);
+              this.unsupported("riv");
+              return;
+            }
+            if (this.queue.length) queueMicrotask(this.pump);
+          }
           if (kind === "av1" && hasExposedPadding(frame, width, height)) {
             // WebKit 画 VideoFrame 时可能忽略源矩形。按 1:1 画到包头大小的画布，靠画布边界
             // 裁掉右边和底部，重画、增强和 USB 输出都使用同一块有效画面，不读回像素。
@@ -278,7 +375,7 @@ export class VideoPlayer {
       });
       this.decoder = decoder;
       decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
-        hardwareAcceleration: kind === "av1High" ? "prefer-software" : "no-preference",
+        hardwareAcceleration: kind === "av1High" || (this.riv && this.rivSoftware) ? "prefer-software" : "no-preference",
         ...(description ? { description } : {}) });
       this.configKey = key;
       this.waitKey = false;

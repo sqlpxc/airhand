@@ -1976,8 +1976,8 @@ export class RemoteSession implements GamepadTarget {
   private fitCodec() {
     const decoders = this.application ? store.get().webDecoders : store.get().decoders;
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) {
-      // 已保存的真彩偏好等对方明确声明支持后才发送。
-      if (this.settings.codec === "av1High") this.refreshCodec();
+      // 已保存的手动编码偏好等对方明确声明支持后才发送。
+      if (this.settings.codec === "av1High" || this.settings.codec === "riv") this.refreshCodec();
       return;
     }
     this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
@@ -1992,7 +1992,7 @@ export class RemoteSession implements GamepadTarget {
     const s = { ...this.settings };
     // 握手、初始化和回退期间仍由 Worker 负责画面。只有收到 prepared 后才请求原生专属格式。
     const { nativeDecoders, webDecoders } = store.get();
-    if ((s.codec === "av1High" && !codecUsable(s.codec, webDecoders, this.hostCodecs)) ||
+    if (((s.codec === "av1High" || s.codec === "riv") && !codecUsable(s.codec, webDecoders, this.hostCodecs)) ||
         (!this.nativePrepared && nativeDecoders.includes(s.codec) && !webDecoders.includes(s.codec))) {
       s.codec = bestCodec(webDecoders, this.hostCodecs);
     }

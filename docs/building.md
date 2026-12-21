@@ -90,6 +90,32 @@ The output is under `client/src-tauri/target/release/`:
 | macOS | `bundle/macos/Airhand.app` (~8 MB), `bundle/dmg/Airhand_<version>_<arch>.dmg` |
 | Linux | `airhand` (single file, ~10 MB), `bundle/deb/Airhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
 
+### RIV (experimental, optional)
+
+`client/src-tauri/Cargo.toml` selects `riv-hybrid` and `riv-gpu` from the same [RIV](https://github.com/sqlpxc/riv) Git tag. Hybrid brings in `riv-core`. Keep the server settings above and run in `airhand/client/`:
+
+```sh
+npm run tauri -- build --features riv
+```
+
+`--features riv` enables native desktop controllers and Windows/Linux hosts. Windows x64 builds include the GPU backend and try D3D11/NVENC on NVIDIA capture devices. Other configurations use the CPU backend. No Wasm target is needed. For development use `npm run tauri -- dev --features riv`.
+
+For local development, put both repositories side by side and override the Git dependencies in `client/.cargo/config.toml` (not committed). Run Cargo from `client/` or a subdirectory so it reads the override:
+
+```toml
+[patch."https://github.com/sqlpxc/riv"]
+riv-hybrid = { path = "../../riv/hybrid" }
+riv-gpu = { path = "../../riv/gpu" }
+```
+
+After local development, remove the override, run `cargo check --manifest-path src-tauri/Cargo.toml --features riv`, and verify that `src-tauri/Cargo.lock` pins the Git revision again. Cargo must resolve even disabled optional dependencies.
+
+**Browser controllers only:** run `rustup target add wasm32-unknown-unknown` and `npm run riv:web` to build `riv-web` from the same checkout resolved by Cargo before building the web console (including local web Docker builds). Regenerate the Git-ignored `src/lib/riv_web.wasm` after updating RIV and rebuild both ends together. Remove the file to disable browser support.
+
+Select **Quality & bandwidth → Codec → RIV** during a session; it is never selected automatically. Test native support with `cargo test --manifest-path src-tauri/Cargo.toml --features riv --lib riv`. `npm test` also tests browser decoding when `riv_web.wasm` is present.
+
+On Windows x64 with NVENC, run `cargo test --manifest-path src-tauri/Cargo.toml --features riv --lib host::encoder::riv::gpu::tests -- --ignored --test-threads=1`. The quality panel shows `D3D11 + NVENC H.264` for the accelerated path or `OpenH264` for software. On multi-GPU systems this depends on the adapter capturing the display.
+
 ### Windows notes
 
 - The installer installs for all users and registers the system service, or installs just for the current user (see [Windows installation](usage.md#windows-installation)); its extra steps are in `client/src-tauri/windows/hooks.nsh`

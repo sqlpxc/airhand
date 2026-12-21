@@ -391,6 +391,7 @@ const en: Record<MsgKey, Msg> = {
   "preset.native.desc": "Native resolution · 60fps · 30 Mbps, for LAN",
 
   "codec.hint.h264": "Best compatibility",
+  "codec.hint.riv": "Experimental RIV: favors lossless desktop updates and switches moving regions or the entire screen to H.264. Uses NVIDIA acceleration on Windows x64 when available, otherwise software encoding",
   "codec.hint.h265": "30–40% less bandwidth at the same quality",
   "codec.hint.av1": "40–50% less bandwidth at the same quality",
   "codec.hint.av1High": "AV1 High software encoding keeps color detail in fine lines and small text. Uses more CPU and bandwidth",

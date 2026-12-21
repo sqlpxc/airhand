@@ -63,6 +63,16 @@ test("原生和 WebCodecs 的能力分开保存，选择偏好时合并、过滤
   assert.deepEqual(decoderSupport([], true).nativeDecoders, []);
 });
 
+test("RIV：仅控制台和对方都支持时可以手选，不交给 Metal 或自动选码", () => {
+  const { webDecoders, nativeDecoders } = decoderSupport(["riv"], ["riv"]);
+  assert.deepEqual(nativeDecoders, []);
+  assert.ok(!codecUsable("riv", webDecoders));
+  assert.ok(!codecUsable("riv", ["h264"], ["riv"]));
+  assert.ok(!codecUsable("riv", webDecoders, ["av1"]));
+  assert.ok(codecUsable("riv", webDecoders, ["riv"]));
+  assert.equal(bestCodec(webDecoders, ["riv"]), "h264");
+});
+
 test("真彩：单独探测 AV1 High，不要求硬件 AV1，也不自动启用", async (t) => {
   const previous = globalThis.VideoDecoder;
   t.after(() => { globalThis.VideoDecoder = previous; });

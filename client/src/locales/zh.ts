@@ -403,6 +403,7 @@ export default {
   "codec.hint.h265": "同画质省 30~40% 带宽",
   "codec.hint.av1": "同画质省 40~50% 带宽",
   "codec.hint.av1High": "AV1 High 软件编码，每个像素保留独立色度，适合彩色小字和细线。需要更多 CPU 和带宽",
+  "codec.hint.riv": "实验性 RIV：桌面优先无损，运动区域或全屏可切换到 H.264。Windows x64 优先使用 NVIDIA 硬件加速，否则使用软件编码",
 
   // 多屏总览
   "grid.summary": "共 {n} 台设备 · 点击画面进入控制",

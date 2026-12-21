@@ -1,5 +1,6 @@
 // WebCodecs 解码配置：根据码流生成 codec 字符串，并探测本机支持的解码格式。
 import type { Codec } from "./api";
+import { rivBackend } from "./riv-module.ts";
 
 /** 在 Annex-B 码流中找到第一个指定类型的 NAL，返回 NAL 头之后的字节 */
 function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Array | null {
@@ -27,10 +28,12 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
     case "av1":
     case "av1High":
       return PROBE[codec];
+    case "riv":
+      throw new Error("unwrap RIV before configuring WebCodecs");
   }
 }
 
-const PROBE: Record<Codec, string> = {
+const PROBE: Record<Exclude<Codec, "riv">, string> = {
   h264: "avc1.640033",
   h265: "hvc1.1.6.L153.B0",
   av1: "av01.0.13M.08",
@@ -117,18 +120,18 @@ export function markH264NeedsAvc() {
   needsAvc = true;
 }
 
-/** 常规格式按压缩率排序。真彩是独立的手动选项，不参与自动选择或降级。 */
+/** 常规格式按压缩率排序。真彩和 RIV 只允许手选，不参与自动选择或降级。 */
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
-export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High"];
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High", "riv"];
 
 /**
  * 这种格式能不能用：本机能解码，并且被控端能编码。H.264 双方都一定支持。
- * 还没收到被控端的能力列表时，常规格式只看本机；真彩必须对方明确支持。
+ * 还没收到被控端的能力列表时，常规格式只看本机；手动格式必须对方明确支持。
  */
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
   if (c === "h264") return true;
   if (!decoders.includes(c)) return false;
-  return hostCodecs ? hostCodecs.includes(c) : c !== "av1High";
+  return hostCodecs ? hostCodecs.includes(c) : CODEC_PRIORITY.includes(c);
 }
 
 /** 按 {@link CODEC_PRIORITY} 选出能用的格式里压缩率最高的一个 */
@@ -152,6 +155,7 @@ export function supportedWebDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
     for (const c of CODEC_CHOICES) {
+      if (c === "riv") continue;
       try {
         const r = await VideoDecoder.isConfigSupported({
           codec: PROBE[c],
@@ -165,6 +169,7 @@ export function supportedWebDecoders(): Promise<Codec[]> {
         /* 不支持 */
       }
     }
+    if (out.includes("h264") && await rivBackend) out.push("riv");
     if (!out.includes("h264")) out.unshift("h264");
     return out;
   })();

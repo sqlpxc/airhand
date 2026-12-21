@@ -1,4 +1,7 @@
 target/
+client/src/lib/riv_web.wasm
+# Local Cargo overrides for developing the desktop client alongside other repositories.
+/client/.cargo/config.toml
 node_modules/
 client/dist/
 client/src-tauri/gen/

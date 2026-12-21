@@ -3,7 +3,8 @@
 //! * **硬件编码**（优先）：Windows Media Foundation 硬件 MFT（NVENC / Quick Sync / AMF），
 //!   支持 H.264 / H.265 / AV1；macOS VideoToolbox，支持 H.264 / H.265；
 //!   Linux GStreamer VA-API（Intel / AMD）与 NVENC（NVIDIA），支持 H.264 / H.265 / AV1。几乎不占用 CPU；
-//! * **软件编码**：OpenH264 屏幕内容模式兜底。Windows / Linux 也可手动选择 libaom 真彩模式。
+//! * **软件编码**：OpenH264 屏幕内容模式兜底。Windows / Linux 也可手动选择 libaom 真彩模式；
+//! * **RIV Hybrid**（可选）：无损桌面 + H.264 视频。Windows x64 在 NVIDIA 采集设备上优先使用 D3D11 / NVENC。
 //!
 //! 被控端只在画面变化时才编码，静止画面完全不占带宽。
 //!
@@ -26,6 +27,8 @@ mod linux;
 mod mf;
 #[cfg(windows)]
 pub(super) use mf::probe_adapter;
+#[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
+mod riv;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;
@@ -142,6 +145,10 @@ pub trait VideoEncoder {
     /// 可能延迟到持续变化或下次关键帧时再下发，并开启新 GOP（由 [`EncodedFrame::key`] 反映实际输出）。
     /// Linux NVENC 的码率持续变化一倍以上时还会按新码率重设 VBV，同样出一个关键帧。
     fn set_bitrate(&mut self, kbps: u32);
+    /// 静止后是否需要用上一张采集再补画质。已经无损的桌面不用再读回、缩放。
+    fn request_refinement(&mut self) -> bool {
+        true
+    }
     /// 能控制几个长期参考帧的槽位（0：不能，丢了帧只能编关键帧，见 `airhand_link::refs`）
     fn ltr_slots(&self) -> u8 {
         0
@@ -190,6 +197,10 @@ pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
 fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
     let (src_w, src_h) = src;
     let (w, h) = target_size(src_w, src_h, max_short);
+    // RIV Core 的条带掩码最多支持 2304 行。长边竖着时仍按原图比例缩放。
+    if codec == Codec::Riv && h > 2304 {
+        return (((w * 2304 / h) & !1).max(MIN_SIDE), 2304);
+    }
     let aligned_h = h / 8 * 8;
     if codec != Codec::AV1 || aligned_h == h || crop_only(src, (w, h)) {
         return (w, h);
@@ -215,6 +226,8 @@ pub fn available_codecs() -> Vec<Codec> {
             }
             #[cfg(any(windows, target_os = "linux"))]
             list.push(Codec::AV1High);
+            #[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
+            list.push(Codec::Riv);
             info!(?list, "available codecs");
             list
         })
@@ -343,6 +356,17 @@ impl Encoder {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         for codec in std::iter::once(s.codec).chain((s.codec != Codec::H264).then_some(Codec::H264))
         {
+            if codec == Codec::Riv {
+                #[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
+                match riv::open(size(codec), s.fps, kbps, gpu.filter(|_| allow_hw)) {
+                    Ok(e) => {
+                        inner = Some(e);
+                        break;
+                    }
+                    Err(e) => warn!("RIV encoder unavailable: {e:#}"),
+                }
+                continue;
+            }
             // 现有硬件入口都只接收 4:2:0，不能用它们来满足真彩请求。
             if codec == Codec::AV1High {
                 #[cfg(any(windows, target_os = "linux"))]
@@ -408,13 +432,17 @@ impl Encoder {
         self.inner.info()
     }
 
-    /// 画面不离开显卡（GPU 零拷贝）
+    /// 直接接收采集纹理。RIV 的无损路径仍会按需读回像素。
     pub fn uses_gpu(&self) -> bool {
         self.gpu
     }
 
     pub fn set_bitrate(&mut self, kbps: u32) {
         self.inner.set_bitrate(kbps);
+    }
+
+    pub fn request_refinement(&mut self) -> bool {
+        self.inner.request_refinement()
     }
 
     /// 见 [`VideoEncoder::ltr_slots`]
@@ -597,6 +625,24 @@ mod tests {
         assert_eq!(check(Codec::H264, false).as_deref(), Some("OpenH264"));
     }
 
+    #[test]
+    fn riv_is_opt_in_and_bounds_portrait_height() {
+        assert_eq!(codec_size(Codec::Riv, (2160, 3840), 0), (1296, 2304));
+        let frame = synthetic(640, 360);
+        let settings = QualitySettings {
+            codec: Codec::Riv,
+            ..Default::default()
+        };
+        let mut encoder = Encoder::new(&frame, &settings, 4000, false, false).unwrap();
+        let enabled = cfg!(all(feature = "riv", any(windows, target_os = "linux")));
+        assert_eq!(available_codecs().contains(&Codec::Riv), enabled);
+        assert_eq!(
+            encoder.info().codec,
+            if enabled { Codec::Riv } else { Codec::H264 }
+        );
+        assert!(encoder.encode(&frame, true).unwrap().unwrap().key);
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn true_color_does_not_require_hardware_or_reuse_a_420_encoder() {
@@ -649,7 +695,7 @@ mod tests {
     fn hardware_all() {
         for c in available_codecs()
             .into_iter()
-            .filter(|&c| c != Codec::AV1High)
+            .filter(|&c| !matches!(c, Codec::AV1High | Codec::Riv))
         {
             match check(c, true) {
                 Some(name) => println!("{c:?}: {name}"),

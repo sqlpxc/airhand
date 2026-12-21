@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { VideoPlayer } from "../src/lib/video.ts";
+import { installRiv } from "../src/lib/riv.ts";
 
 function playback(t: TestContext, initiallySilent = false) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -11,12 +12,14 @@ function playback(t: TestContext, initiallySilent = false) {
     state = "configured";
     decodeQueueSize = 0; // 已经接收输入，不代表解出了画面
     callbacks: any;
+    submitted: number[] = [];
     silent = initiallySilent;
     constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
     configure(config: VideoDecoderConfig) { this.config = config; }
     config?: VideoDecoderConfig;
     close() { this.state = "closed"; }
     decode({ timestamp }: EncodedVideoChunk) {
+      this.submitted.push(timestamp);
       if (!this.silent) this.callbacks.output({ timestamp, displayWidth: 64, displayHeight: 64, close() {} });
     }
   };
@@ -43,6 +46,62 @@ function playback(t: TestContext, initiallySilent = false) {
   });
   return { players, push, decoders, keys, unsupported, drawn, sizes, draws, enhanced };
 }
+
+// 原生 CanvasDecoder 的全屏 H.264 更新。这里模拟 WebCodecs 的输出时机，不解码 NAL。
+function pushRiv(player: VideoPlayer, seq: number, key = false) {
+  const data = new Uint8Array(25);
+  const h = new DataView(data.buffer);
+  h.setUint16(12, 64, true);
+  h.setUint16(14, 64, true);
+  h.setUint32(16, Number(key), true);
+  data.set([0, 0, 0, 1, key ? 0x65 : 0x41], 20);
+  player.push({ stream: 0, seq, key, codec: "riv", width: 64, height: 64, captureUs: 0 }, data);
+}
+
+test("RIV：硬解等下一帧时用原来的 IDR 重试软件解码，保留后续增量和静止首帧", async (t) => {
+  installRiv("native");
+  const { players: [player], decoders, keys, unsupported, drawn, push } = playback(t, true);
+  pushRiv(player, 1, true);
+  pushRiv(player, 2);
+  assert.equal(decoders[0].config.hardwareAcceleration, "no-preference");
+  t.mock.timers.tick(260);
+  assert.equal(decoders[0].state, "closed");
+  assert.equal(decoders[1].config.hardwareAcceleration, "prefer-software");
+  let closed = 0;
+  const first = () => ({ displayWidth: 64, displayHeight: 64, timestamp: 1000, close() { closed++; } });
+  decoders[0].callbacks.output(first());
+  assert.deepEqual([drawn[0], closed], [0, 1]);
+  decoders[1].silent = false;
+  decoders[1].callbacks.output(first());
+  await Promise.resolve();
+  assert.deepEqual([drawn[0], player.latest?.timestamp], [2, 2000]);
+  assert.deepEqual([keys, unsupported], [[], []]);
+  push(0, 3, true);
+  assert.equal(decoders[2].config.hardwareAcceleration, "no-preference");
+  pushRiv(player, 4, true);
+  t.mock.timers.tick(260);
+  assert.equal(decoders[4].config.hardwareAcceleration, "prefer-software");
+  assert.deepEqual(decoders[4].submitted, [4000], "没有下一帧也会重新提交首帧");
+});
+
+test("RIV：正常出图或重置会取消重试，首帧连续排满时不无限请求刷新", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, keys, unsupported, drawn } = playback(t, true);
+  pushRiv(player, 1, true);
+  decoders[0].callbacks.output({ displayWidth: 64, displayHeight: 64, timestamp: 1000, close() {} });
+  t.mock.timers.tick(500);
+  assert.deepEqual([drawn[0], decoders.length], [1, 1]);
+  pushRiv(player, 2, true);
+  player.reset();
+  t.mock.timers.tick(500);
+  assert.equal(decoders.length, 2);
+  for (const seq of [10, 20]) {
+    pushRiv(player, seq, true);
+    for (let i = 1; i <= 9; i++) pushRiv(player, seq + i);
+  }
+  assert.equal(decoders.at(-1).config.hardwareAcceleration, "prefer-software");
+  assert.deepEqual([keys, unsupported], [[0, 0], [0]]);
+});
 
 test("AV1：按包头裁掉硬解暴露的右侧和底部填充，重画、增强和 USB 都取有效画面（#198）", (t) => {
   const { players: [player], decoders, sizes, draws, enhanced, keys } = playback(t, true);

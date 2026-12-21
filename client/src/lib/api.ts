@@ -20,7 +20,7 @@ import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
-export type Codec = "h264" | "h265" | "av1" | "av1High";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
