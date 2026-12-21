@@ -4,7 +4,7 @@
 //!   支持 H.264 / H.265 / AV1；macOS VideoToolbox，支持 H.264 / H.265；
 //!   Linux GStreamer VA-API（Intel / AMD）与 NVENC（NVIDIA），支持 H.264 / H.265 / AV1。几乎不占用 CPU；
 //! * **软件编码**：OpenH264 屏幕内容模式兜底。Windows / Linux 也可手动选择 libaom 真彩模式；
-//! * **RIV Hybrid**（可选）：无损桌面 + H.264 视频。Windows x64 在 NVIDIA 采集设备上优先使用 D3D11 / NVENC。
+//! * **RIV Hybrid**：无损桌面 + H.264 视频。Windows x64 在 NVIDIA 采集设备上优先使用 D3D11 / NVENC。
 //!
 //! 被控端只在画面变化时才编码，静止画面完全不占带宽。
 //!
@@ -27,7 +27,7 @@ mod linux;
 mod mf;
 #[cfg(windows)]
 pub(super) use mf::probe_adapter;
-#[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
+#[cfg(any(windows, target_os = "linux"))]
 mod riv;
 mod software;
 #[cfg(target_os = "macos")]
@@ -211,7 +211,7 @@ fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
     (aligned_w.clamp(MIN_SIDE, w), aligned_h)
 }
 
-/// 普通 AV1 只在有硬件编码器时提供。真彩是独立的软件选项；macOS 采集出来已经是 NV12，不提供。
+/// 普通 AV1 只在有硬件编码器时提供。真彩和 RIV 需要 BGRA 采集，macOS 的 NV12 采集不提供。
 pub fn available_codecs() -> Vec<Codec> {
     static CACHE: OnceLock<Vec<Codec>> = OnceLock::new();
     CACHE
@@ -225,9 +225,7 @@ pub fn available_codecs() -> Vec<Codec> {
                 }
             }
             #[cfg(any(windows, target_os = "linux"))]
-            list.push(Codec::AV1High);
-            #[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
-            list.push(Codec::Riv);
+            list.extend([Codec::AV1High, Codec::Riv]);
             info!(?list, "available codecs");
             list
         })
@@ -357,7 +355,7 @@ impl Encoder {
         for codec in std::iter::once(s.codec).chain((s.codec != Codec::H264).then_some(Codec::H264))
         {
             if codec == Codec::Riv {
-                #[cfg(all(feature = "riv", any(windows, target_os = "linux")))]
+                #[cfg(any(windows, target_os = "linux"))]
                 match riv::open(size(codec), s.fps, kbps, gpu.filter(|_| allow_hw)) {
                     Ok(e) => {
                         inner = Some(e);
@@ -626,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn riv_is_opt_in_and_bounds_portrait_height() {
+    fn riv_works_on_bgra_hosts_without_hardware_and_bounds_portrait_height() {
         assert_eq!(codec_size(Codec::Riv, (2160, 3840), 0), (1296, 2304));
         let frame = synthetic(640, 360);
         let settings = QualitySettings {
@@ -634,11 +632,11 @@ mod tests {
             ..Default::default()
         };
         let mut encoder = Encoder::new(&frame, &settings, 4000, false, false).unwrap();
-        let enabled = cfg!(all(feature = "riv", any(windows, target_os = "linux")));
-        assert_eq!(available_codecs().contains(&Codec::Riv), enabled);
+        let supported = cfg!(any(windows, target_os = "linux"));
+        assert_eq!(available_codecs().contains(&Codec::Riv), supported);
         assert_eq!(
             encoder.info().codec,
-            if enabled { Codec::Riv } else { Codec::H264 }
+            if supported { Codec::Riv } else { Codec::H264 }
         );
         assert!(encoder.encode(&frame, true).unwrap().unwrap().key);
     }

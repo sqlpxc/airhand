@@ -221,13 +221,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         video: crate::metal::output(&app),
         #[cfg(not(target_os = "macos"))]
         video: None,
-        #[cfg(feature = "riv")]
         local_decode: Some(console::LocalDecode {
             codec: airhand_proto::session::Codec::Riv,
             open: riv_decoder,
         }),
-        #[cfg(not(feature = "riv"))]
-        local_decode: None,
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))
@@ -248,7 +245,6 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
 }
 
 /// RIV 原生解无损层，只把脏矩形和压缩的视频单元交给本机 WebView。
-#[cfg(feature = "riv")]
 fn riv_decoder() -> console::DecodeFrame {
     use riv_hybrid::{CanvasDecoder, Size, Video};
     let decoder = std::sync::Mutex::new(CanvasDecoder::new(Some(Video::H264)));
@@ -352,7 +348,6 @@ fn to_tungstenite(m: WsMessage) -> Message {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "riv")]
     #[test]
     fn riv_native_decoder_emits_a_patch_and_keeps_bad_records_out_of_the_webview() {
         use airhand_proto::{media::VideoHeader, session::Codec};

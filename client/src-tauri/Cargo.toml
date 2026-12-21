@@ -9,9 +9,6 @@ default-run = "airhand"
 # 客户端是独立工作区，与服务端工作区互不影响
 [workspace]
 
-[features]
-riv = ["dep:riv-hybrid", "dep:riv-gpu"]
-
 [lib]
 name = "airhand_lib"
 crate-type = ["rlib"]
@@ -24,7 +21,7 @@ pkg-config = "0.3"
 [dependencies]
 airhand-proto = { path = "../../crates/airhand-proto" }
 # RIV 收发共用 Hybrid；Core 由 Hybrid 引入。
-riv-hybrid = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.0", optional = true }
+riv-hybrid = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.0" }
 # 与中转服务器的连接、控制端会话，控制台的 WebSocket 协议（与网页控制台共用）
 airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -62,7 +59,7 @@ ring = "0.17"
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
 # 与 Hybrid 保持同一版本。运行时按采集设备选择 D3D11 / NVENC 或软件后端。
-riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.0", optional = true }
+riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.0" }
 
 [target.'cfg(windows)'.dependencies]
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）

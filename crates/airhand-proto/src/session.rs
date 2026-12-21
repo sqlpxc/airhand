@@ -969,7 +969,7 @@ open_enum! {
         AV1 = 2 => "av1",
         /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
         AV1High = 3 => "av1High",
-        /// 实验性 RIV Hybrid（无损桌面 + H.264 Annex-B）。只在双方明确支持、用户选择时请求。
+        /// RIV Hybrid（无损桌面 + H.264 Annex-B）。只在双方明确支持、用户选择时请求。
         /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
         Riv = 4 => "riv",
     }

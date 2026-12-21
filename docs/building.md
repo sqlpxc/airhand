@@ -90,15 +90,13 @@ The output is under `client/src-tauri/target/release/`:
 | macOS | `bundle/macos/Airhand.app` (~8 MB), `bundle/dmg/Airhand_<version>_<arch>.dmg` |
 | Linux | `airhand` (single file, ~10 MB), `bundle/deb/Airhand_<version>_amd64.deb` (pulls in the tray, audio and GStreamer dependencies) |
 
-### RIV (experimental, optional)
+### RIV
 
-`client/src-tauri/Cargo.toml` selects `riv-hybrid` and `riv-gpu` from the same [RIV](https://github.com/sqlpxc/riv) Git tag. Hybrid brings in `riv-core`. Keep the server settings above and run in `airhand/client/`:
+Standard desktop builds include [RIV](https://github.com/sqlpxc/riv). Desktop controllers decode the lossless layer in native Rust. Windows and Linux hosts can encode RIV; Windows x64 also includes `riv-gpu` for NVIDIA D3D11/NVENC acceleration. No extra build flags or Wasm target are needed. Select **Quality & bandwidth → Codec → RIV** during a session. Automatic selection still uses AV1, HEVC or H.264.
 
-```sh
-npm run tauri -- build --features riv
-```
+For the web console, `npm run dev`, `npm run build`, `npm test` and the Docker build automatically prepare `riv_web.wasm`. The build checks the RIV revision in `src-tauri/Cargo.lock` and verifies the SHA-256 of both the GitHub release archive and the decoder. The browser loads it from the web console, not GitHub. Run `npm run riv:web` in `client/` to populate the local cache before working offline.
 
-`--features riv` enables native desktop controllers and Windows/Linux hosts. Windows x64 builds include the GPU backend and try D3D11/NVENC on NVIDIA capture devices. Other configurations use the CPU backend. No Wasm target is needed. For development use `npm run tauri -- dev --features riv`.
+When upgrading RIV, update both Git tags in `client/src-tauri/Cargo.toml`, the Cargo lockfile and the release pins in `client/scripts/build-riv-web.mjs` together.
 
 For local development, put both repositories side by side and override the Git dependencies in `client/.cargo/config.toml` (not committed). Run Cargo from `client/` or a subdirectory so it reads the override:
 
@@ -108,13 +106,9 @@ riv-hybrid = { path = "../../riv/hybrid" }
 riv-gpu = { path = "../../riv/gpu" }
 ```
 
-After local development, remove the override, run `cargo check --manifest-path src-tauri/Cargo.toml --features riv`, and verify that `src-tauri/Cargo.lock` pins the Git revision again. Cargo must resolve even disabled optional dependencies.
+Run `cargo check --manifest-path src-tauri/Cargo.toml` to update the lockfile. With a local override, web builds and tests compile `riv-web` from that checkout instead of downloading it, so first run `rustup target add wasm32-unknown-unknown`. Remove the override and run the same Cargo command again to restore the Git revision before committing or building a Docker image.
 
-**Browser controllers only:** run `rustup target add wasm32-unknown-unknown` and `npm run riv:web` to build `riv-web` from the same checkout resolved by Cargo before building the web console (including local web Docker builds). Regenerate the Git-ignored `src/lib/riv_web.wasm` after updating RIV and rebuild both ends together. Remove the file to disable browser support.
-
-Select **Quality & bandwidth → Codec → RIV** during a session; it is never selected automatically. Test native support with `cargo test --manifest-path src-tauri/Cargo.toml --features riv --lib riv`. `npm test` also tests browser decoding when `riv_web.wasm` is present.
-
-On Windows x64 with NVENC, run `cargo test --manifest-path src-tauri/Cargo.toml --features riv --lib host::encoder::riv::gpu::tests -- --ignored --test-threads=1`. The quality panel shows `D3D11 + NVENC H.264` for the accelerated path or `OpenH264` for software. On multi-GPU systems this depends on the adapter capturing the display.
+Test native support with `cargo test --manifest-path src-tauri/Cargo.toml --lib riv` and browser decoding with `npm test`. On Windows x64 with NVENC, run `cargo test --manifest-path src-tauri/Cargo.toml --lib host::encoder::riv::gpu::tests -- --ignored --test-threads=1`. The quality panel shows `D3D11 + NVENC H.264` for the accelerated path or `OpenH264` for software. On multi-GPU systems this depends on the adapter capturing the display.
 
 ### Windows notes
 

@@ -146,7 +146,6 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           <Label text={t("quality.codec")} />
           <div className="segmented wrap" role="group" aria-label={t("quality.codec")}>
             {CODEC_CHOICES.map((c) => {
-              if (c === "riv" && !decoders.includes(c)) return null;
               const ok = codecOk(c);
               const hint = ok ? codecHint(c) : t(decoders.includes(c) ? "quality.noEncoder" : "quality.noDecoder");
               return (

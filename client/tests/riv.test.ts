@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { installRiv, RivDecoder } from "../src/lib/riv.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
@@ -13,10 +13,16 @@ const records = [
   "AAAABAAAAAMBAAAAAwAAHDa+iGiyJes=",
 ].map((b) => new Uint8Array(Buffer.from(b, "base64")));
 const wasm = new URL("../src/lib/riv_web.wasm", import.meta.url);
-const skip = existsSync(wasm) ? false : "run npm run riv:web first";
 
-test("RIV 原生路径直接接收显示更新，不实例化 Wasm，不接受越界的矩形", () => {
-  installRiv("native");
+test("RIV 桌面控制台默认走原生路径，不实例化 Wasm，不接受越界的矩形", async (t) => {
+  // 与 Tauri 的 isTauri() 使用同一环境标志。单独加载模块，避免复用播放器导入时的探测结果。
+  const env = globalThis as { isTauri?: boolean };
+  env.isTauri = true;
+  t.after(() => { delete env.isTauri; });
+  const { rivBackend } = await import("../src/lib/riv-module.ts?desktop");
+  const backend = await rivBackend;
+  assert.equal(backend, "native");
+  installRiv(backend);
   const decoder = new RivDecoder();
   const update = new Uint8Array(25);
   const view = new DataView(update.buffer);
@@ -33,7 +39,7 @@ test("RIV 原生路径直接接收显示更新，不实例化 Wasm，不接受�
   assert.throws(() => decoder.apply(false, 320, 256, new Uint8Array()));
 });
 
-test("RIV Wasm：校验尺寸、依赖、校验和，不接受跨实例的增量", { skip }, () => {
+test("RIV Wasm：校验尺寸、依赖、校验和，不接受跨实例的增量", () => {
   installRiv(new WebAssembly.Module(readFileSync(wasm)));
   const decoder = new RivDecoder();
   const [key, window, edit] = records;
@@ -49,7 +55,7 @@ test("RIV Wasm：校验尺寸、依赖、校验和，不接受跨实例的增量
   assert.deepEqual([...video.data.slice(0, 5)], [0, 0, 0, 1, 0x67]);
 });
 
-test("RIV：等窗口解码再提交，保留未变的视频，揭开原底图，缺帧后请求刷新", { skip }, async (t) => {
+test("RIV：等窗口解码再提交，保留未变的视频，揭开原底图，缺帧后请求刷新", async (t) => {
   installRiv(new WebAssembly.Module(readFileSync(wasm)));
   const saved = {
     OffscreenCanvas: globalThis.OffscreenCanvas, ImageData: globalThis.ImageData,
