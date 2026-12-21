@@ -4,7 +4,7 @@
 //!   支持 H.264 / H.265 / AV1；macOS VideoToolbox，支持 H.264 / H.265；
 //!   Linux GStreamer VA-API（Intel / AMD）与 NVENC（NVIDIA），支持 H.264 / H.265 / AV1。几乎不占用 CPU；
 //! * **软件编码**：OpenH264 屏幕内容模式兜底。Windows / Linux 也可手动选择 libaom 真彩模式；
-//! * **RIV Hybrid**：无损桌面 + H.264 视频。Windows x64 在 NVIDIA 采集设备上优先使用 D3D11 / NVENC。
+//! * **RIV Hybrid**：无损桌面 + 视频。Windows x64 在 NVIDIA 采集设备上按控制端能力选择 AV1、HEVC 或 H.264。
 //!
 //! 被控端只在画面变化时才编码，静止画面完全不占带宽。
 //!
@@ -324,6 +324,7 @@ pub struct Encoder {
     fps: u8,
     max_short: u16,
     codec: Codec,
+    riv_video_mask: u8,
     /// 创建时画面来自哪一路 GPU 采集（[`GpuFrame::source`]）。采集重新打开了就重建：
     /// GPU 零拷贝的编码器只能处理创建时那个设备上的画面，内存里的编码器也趁这个机会试试 GPU 零拷贝
     source: Option<u64>,
@@ -356,7 +357,13 @@ impl Encoder {
         {
             if codec == Codec::Riv {
                 #[cfg(any(windows, target_os = "linux"))]
-                match riv::open(size(codec), s.fps, kbps, gpu.filter(|_| allow_hw)) {
+                match riv::open(
+                    size(codec),
+                    s.fps,
+                    kbps,
+                    gpu.filter(|_| allow_hw),
+                    s.riv_video_mask,
+                ) {
                     Ok(e) => {
                         inner = Some(e);
                         break;
@@ -411,6 +418,7 @@ impl Encoder {
             fps: s.fps,
             max_short: s.max_short,
             codec: s.codec,
+            riv_video_mask: s.riv_video_mask,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
         })
@@ -424,6 +432,7 @@ impl Encoder {
             && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
+            && (s.codec != Codec::Riv || self.riv_video_mask == s.riv_video_mask)
     }
 
     pub fn info(&self) -> &EncoderInfo {
@@ -629,6 +638,7 @@ mod tests {
         let frame = synthetic(640, 360);
         let settings = QualitySettings {
             codec: Codec::Riv,
+            riv_video_mask: QualitySettings::RIV_AV1 | QualitySettings::RIV_HEVC,
             ..Default::default()
         };
         let mut encoder = Encoder::new(&frame, &settings, 4000, false, false).unwrap();
@@ -638,7 +648,20 @@ mod tests {
             encoder.info().codec,
             if supported { Codec::Riv } else { Codec::H264 }
         );
-        assert!(encoder.encode(&frame, true).unwrap().unwrap().key);
+        let first = encoder.encode(&frame, true).unwrap().unwrap();
+        assert!(first.key);
+        if supported {
+            let session = riv_hybrid::Session::parse(&first.data[..riv_hybrid::HEADER]).unwrap();
+            assert_eq!(session.video(), Some(riv_hybrid::Video::H264));
+            assert!(encoder.compatible(&frame, &settings));
+            assert!(!encoder.compatible(
+                &frame,
+                &QualitySettings {
+                    riv_video_mask: 0,
+                    ..settings
+                }
+            ));
+        }
     }
 
     #[cfg(any(windows, target_os = "linux"))]

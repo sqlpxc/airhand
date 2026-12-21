@@ -1,19 +1,21 @@
 //! Windows x64：沿用采集设备，不把桌面跨显卡搬到另一块 GPU。
 //! RIV 在纹理上分析变化，按需读回无损区域，视频部分由 NVENC 编码。
 
-use airhand_proto::session::{Codec, EncoderInfo};
+use airhand_proto::session::{Codec, EncoderInfo, QualitySettings};
 use anyhow::{Result, bail, ensure};
 use riv_gpu::d3d11::{Device, Path, Stream};
+use riv_hybrid::Video;
 use windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView;
 use windows::Win32::Graphics::Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice};
 use windows::core::Interface;
 
-use super::{EncodedFrame, GpuFrame, VideoEncoder, budget, encoded, session};
+use super::{EncodedFrame, GpuFrame, Output, VideoEncoder, session};
 use crate::host::{capture::Rotation, encoder::mf::VideoBlit};
 
 pub(super) struct GpuEncoder {
     info: EncoderInfo,
     stream: Stream,
+    output: Output,
     kbps: u32,
     source: u64,
     blit: Option<VideoBlit>,
@@ -26,14 +28,11 @@ impl GpuEncoder {
         (width, height): (u32, u32),
         fps: u8,
         kbps: u32,
+        video_mask: u8,
     ) -> Result<Self> {
         let device = frame.d3d().device();
         let adapter = unsafe { device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()? };
         ensure!(adapter.VendorId == 0x10de, "capture is not on NVIDIA");
-        let session = session((width, height), fps)?;
-        // D3dSource 在创建设备时开启多线程保护。RIV 独占计算着色器槽位；
-        // 其他采集 / 编码路径只做复制、视频处理，或提交恢复上下文的命令列表。
-        let device = unsafe { Device::attach_shared(device.clone(), session.size())? };
         let blit = if frame.rotation_degrees() == 0 && frame.texture_size() == (width, height) {
             None
         } else {
@@ -45,21 +44,44 @@ impl GpuEncoder {
                 DXGI_FORMAT_B8G8R8A8_UNORM,
             )?)
         };
-        let stream = Stream::new(device, session, kbps, Path::Interactive)?;
-        ensure!(
-            stream.supports_dynamic_bitrate(),
-            "NVENC cannot change bitrate"
-        );
+        // 只用控制端声明能解的格式。直接试采集设备的 NVENC，不依赖另一块显卡上的 MFT。
+        let open = |video| -> Result<Stream> {
+            let session = session((width, height), fps, video)?;
+            // D3dSource 开启多线程保护。RIV 独占计算着色器槽位。
+            let device = unsafe { Device::attach_shared(device.clone(), session.size())? };
+            let stream = Stream::new(device, session, kbps, Path::Interactive)?;
+            ensure!(
+                stream.supports_dynamic_bitrate(),
+                "NVENC cannot change bitrate"
+            );
+            Ok(stream)
+        };
+        let (stream, name) = [
+            (QualitySettings::RIV_AV1, Video::Av1, "AV1"),
+            (QualitySettings::RIV_HEVC, Video::Hevc, "HEVC"),
+            (0, Video::H264, "H.264"),
+        ]
+        .into_iter()
+        .filter(|(bit, _, _)| *bit == 0 || video_mask & bit != 0)
+        .find_map(|(_, video, name)| match open(video) {
+            Ok(stream) => Some((stream, name)),
+            Err(e) => {
+                tracing::info!("RIV NVENC {name} unavailable: {e:#}");
+                None
+            }
+        })
+        .ok_or_else(|| anyhow::anyhow!("no compatible NVENC encoder"))?;
         Ok(Self {
             info: EncoderInfo {
                 codec: Codec::Riv,
-                name: "RIV Hybrid / D3D11 + NVENC H.264".into(),
+                name: format!("RIV Hybrid / D3D11 + NVENC {name}"),
                 hardware: true,
                 width,
                 height,
                 stream: 0,
             },
             stream,
+            output: Output::default(),
             kbps,
             source: frame.source(),
             blit,
@@ -125,11 +147,11 @@ impl VideoEncoder for GpuEncoder {
 
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
         let input = self.input(frame)?;
-        let budget = budget(self.kbps, self.stream.session());
+        let budget = self.output.budget(self.kbps, self.stream.session());
         let packet = self
             .stream
             .submit_framed(&input, self.kbps, budget, force_key)?;
-        Ok(packet.map(encoded))
+        Ok(self.output.finish(packet))
     }
 }
 
@@ -138,7 +160,6 @@ mod tests {
     use super::*;
     use crate::host::capture::{D3dSource, FramePool, create_device, hardware_adapters};
     use crate::host::encoder::Encoder;
-    use airhand_proto::session::QualitySettings;
     use openh264::formats::YUVSource;
     use riv_hybrid::{HEADER, Mode, Partition, Region, Session, SurfaceReceiver};
     use std::sync::Arc;
@@ -204,7 +225,7 @@ mod tests {
         // 强制分区，保证测到真实的 H.264 访问单元，而非只测初始化。
         let black = capture(&src, Rotation::None, [0; 4])?;
         let white = capture(&src, Rotation::None, [255; 4])?;
-        let mut gpu = GpuEncoder::new(&black, (640, 360), 60, 8000)?;
+        let mut gpu = GpuEncoder::new(&black, (640, 360), 60, 8000, 0)?;
         let rect = Region {
             left: 64,
             top: 32,
@@ -235,6 +256,63 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Windows NVIDIA adapter with HEVC and AV1 NVENC"]
+    fn negotiated_video_layers_emit_independent_crops() -> Result<()> {
+        let src = source()?;
+        let frame = capture(&src, Rotation::None, [0; 4])?;
+        for (mask, codec) in [
+            (QualitySettings::RIV_HEVC, Video::Hevc),
+            (
+                QualitySettings::RIV_HEVC | QualitySettings::RIV_AV1,
+                Video::Av1,
+            ),
+        ] {
+            let mut gpu = GpuEncoder::new(&frame, (640, 360), 60, 8000, mask)?;
+            let rect = Region {
+                left: 64,
+                top: 32,
+                right: 384,
+                bottom: 212,
+            };
+            gpu.stream.set_partition(Partition::Fixed(rect))?;
+            let decode = crate::console::riv_decoder();
+            for kbps in [8000, 4000] {
+                gpu.set_bitrate(kbps);
+                let f = gpu.encode_gpu(&frame, true)?.unwrap();
+                let session = Session::parse(&f.data[..HEADER])?;
+                assert!(f.key);
+                assert_eq!(session.video(), Some(codec));
+                let record = session.inspect(&f.data[HEADER..])?;
+                assert_eq!(record.mode, Mode::Spatial(rect));
+                let video = record.overlay.unwrap();
+                assert_eq!(video.base, 0);
+                if codec == Video::Av1 {
+                    assert!(crate::host::encoder::av1::is_keyframe(video.data));
+                } else {
+                    let nals: Vec<_> =
+                        crate::host::encoder::annexb_nal_types(video.data, true).collect();
+                    assert!([32, 33, 34].iter().all(|n| nals.contains(n)));
+                    assert!(nals.iter().any(|n| matches!(n, 19..=21)));
+                }
+                let mut out = Vec::new();
+                decode(
+                    &airhand_proto::media::VideoHeader {
+                        codec: Codec::Riv,
+                        width: 640,
+                        height: 360,
+                        key: true,
+                        ..Default::default()
+                    },
+                    &f.data,
+                    &mut out,
+                );
+                assert!(out.starts_with(&session.header()) && out.ends_with(video.data));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires a Windows NVIDIA adapter with H.264 NVENC"]
     fn scaled_rotated_capture_preserves_the_desktop() -> Result<()> {
         let src = source()?;
@@ -258,7 +336,7 @@ mod tests {
                 0,
             );
         }
-        let mut gpu = GpuEncoder::new(&input, (180, 320), 30, 4000)?;
+        let mut gpu = GpuEncoder::new(&input, (180, 320), 30, 4000, 0)?;
         let first = gpu.encode_gpu(&input, true)?.unwrap();
         let session = Session::parse(&first.data[..HEADER])?;
         let mut rx = SurfaceReceiver::<()>::new(session);

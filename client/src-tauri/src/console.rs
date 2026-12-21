@@ -244,22 +244,38 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     }
 }
 
-/// RIV 原生解无损层，只把脏矩形和压缩的视频单元交给本机 WebView。
-fn riv_decoder() -> console::DecodeFrame {
-    use riv_hybrid::{CanvasDecoder, Size, Video};
-    let decoder = std::sync::Mutex::new(CanvasDecoder::new(Some(Video::H264)));
+/// RIV 原生解无损层。关键帧保留原会话头，让 WebView 和 Wasm 用同一字段选择视频解码器。
+pub(crate) fn riv_decoder() -> console::DecodeFrame {
+    use riv_hybrid::{CanvasDecoder, HEADER, Session, Size};
+    use std::io::ErrorKind;
+    let decoder = std::sync::Mutex::new(None::<CanvasDecoder>);
     Arc::new(move |header, packet, out| {
         let (w, h) = (usize::from(header.width), usize::from(header.height));
         if w > 3840 || w * h > 3840 * 2160 {
             return;
         }
+        let start = out.len();
         let result = Size::new(w, h).and_then(|size| {
-            decoder
-                .lock()
-                .unwrap()
-                .decode_into(header.key, size, packet, out)
+            let mut decoder = decoder.lock().unwrap();
+            if header.key {
+                let prefix = packet.get(..HEADER).ok_or(ErrorKind::UnexpectedEof)?;
+                let video = Session::parse(prefix)?
+                    .video()
+                    .ok_or(ErrorKind::InvalidData)?;
+                let mut next = CanvasDecoder::new(Some(video));
+                out.extend_from_slice(prefix);
+                next.decode_into(true, size, packet, out)?;
+                *decoder = Some(next);
+                Ok(())
+            } else {
+                decoder
+                    .as_mut()
+                    .ok_or(ErrorKind::InvalidData)?
+                    .decode_into(false, size, packet, out)
+            }
         });
         if let Err(err) = result {
+            out.truncate(start);
             tracing::debug!(?err, "rejected RIV packet");
         }
     })
@@ -369,11 +385,18 @@ mod tests {
         let decode = riv_decoder();
         let mut out = vec![42];
         decode(&h, &key, &mut out);
-        assert_eq!(out.len(), 1 + riv_hybrid::CANVAS_HEADER + 320 * 256 * 4);
-        assert_eq!(&out[..9], &[42, 0, 0, 0, 0, 64, 1, 0, 1]);
+        let offset = 1 + riv_hybrid::HEADER;
+        assert_eq!(
+            out.len(),
+            offset + riv_hybrid::CANVAS_HEADER + 320 * 256 * 4
+        );
+        assert_eq!(&out[1..offset], &key[..riv_hybrid::HEADER]);
+        assert_eq!(&out[offset..offset + 8], &[0, 0, 0, 0, 64, 1, 0, 1]);
         assert_eq!(&out[out.len() - 4..], &[0, 0, 0, 255]);
-        h.key = false;
         out.truncate(1);
+        decode(&h, &key[..key.len() - 1], &mut out);
+        assert_eq!(out, [42]);
+        h.key = false;
         decode(&h, &edit, &mut out);
         assert_eq!(out, [42]);
     }

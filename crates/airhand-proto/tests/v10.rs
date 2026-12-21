@@ -759,6 +759,35 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
 }
 
 #[test]
+fn riv_video_capabilities_are_optional_and_local_to_riv() {
+    #[derive(Decode)]
+    struct Legacy {
+        #[n(4)]
+        codec: Codec,
+        #[n(6)]
+        video_paused: bool,
+    }
+    let mut q = QualitySettings {
+        codec: Codec::Riv,
+        ..Default::default()
+    };
+    let old = framing::to_vec(&q);
+    assert_eq!(old[0], 0x85);
+    assert_eq!(framing::decode_known::<QualitySettings>(&old).unwrap(), q);
+    q.riv_video_mask = 0xff;
+    let wire = framing::to_vec(&(q, true));
+    let (legacy, audio): (Legacy, bool) = framing::decode_known(&wire).unwrap();
+    assert_eq!(
+        (legacy.codec, legacy.video_paused, audio),
+        (Codec::Riv, false, true)
+    );
+    let (new, _): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
+    assert_eq!(new.sanitized().riv_video_mask, 3);
+    q.codec = Codec::AV1;
+    assert_eq!(q.sanitized().riv_video_mask, 0);
+}
+
+#[test]
 fn paused_video_is_a_trailing_extension_of_the_old_quality_settings() {
     // 与旧被控端一样只解前六项，不能把暂停误读成画光标，也不能影响握手里的下一项。
     #[derive(Decode)]

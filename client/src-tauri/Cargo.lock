@@ -3906,8 +3906,8 @@ dependencies = [
 
 [[package]]
 name = "riv-core"
-version = "0.1.0"
-source = "git+https://github.com/sqlpxc/riv?tag=v0.1.0#0f7f052176c909cebd374ada0de47434a244c005"
+version = "0.1.1"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.1#b17226f9c7a1dafc3b5d068a624d0932b08d1952"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -3916,8 +3916,8 @@ dependencies = [
 
 [[package]]
 name = "riv-gpu"
-version = "0.1.0"
-source = "git+https://github.com/sqlpxc/riv?tag=v0.1.0#0f7f052176c909cebd374ada0de47434a244c005"
+version = "0.1.1"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.1#b17226f9c7a1dafc3b5d068a624d0932b08d1952"
 dependencies = [
  "anyhow",
  "libloading 0.8.9",
@@ -3928,8 +3928,8 @@ dependencies = [
 
 [[package]]
 name = "riv-hybrid"
-version = "0.1.0"
-source = "git+https://github.com/sqlpxc/riv?tag=v0.1.0#0f7f052176c909cebd374ada0de47434a244c005"
+version = "0.1.1"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.1#b17226f9c7a1dafc3b5d068a624d0932b08d1952"
 dependencies = [
  "crc32fast",
  "rayon-core",

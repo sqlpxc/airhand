@@ -10,10 +10,10 @@ import { unzipSync } from "fflate";
 const client = fileURLToPath(new URL("../", import.meta.url));
 const output = join(client, "src/lib/riv_web.wasm");
 const repo = "https://github.com/sqlpxc/riv";
-const version = "0.1.0";
-const revision = "0f7f052176c909cebd374ada0de47434a244c005";
-const zipHash = "a95ec60d891d4f55565a6b598e384fa40d480fd68ad823aa9e0e18451652dde6";
-const wasmHash = "bd799466b47b25388c7f53671baeac01d3717d6def7607977a114a2ef34aaf06";
+const version = "0.1.1";
+const revision = "b17226f9c7a1dafc3b5d068a624d0932b08d1952";
+const zipHash = "c146259329a50186ea869b1241c615427919c4748461153cf16578c2a1162b1c";
+const wasmHash = "b614eeef33ef1720d4112ebef63d6413835902fa1355b123fff859a6eea18843";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 async function download(url) {

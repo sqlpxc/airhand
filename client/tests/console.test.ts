@@ -174,6 +174,7 @@ function workerHarness() {
     setInterval: () => 0,
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
+    supportedWebDecoders: async () => ["h264", "av1"],
     AudioStream: class { push() {} reset() {} setPort() {} setExtraDelay() {} },
     // 麦克风的编码器：测试直接拿它的输出回调，当作编好了一包
     MicEncoder: class {
@@ -216,6 +217,15 @@ function packet(ch: number, kind: number, seq: number, payload = [7]) {
 }
 
 const acks = (ws: any) => ws.sent.filter((d: unknown) => d instanceof ArrayBuffer).map((d: ArrayBuffer) => [...new Uint8Array(d)]);
+
+test("Worker：按视图上报 RIV 解码能力和失败的视频层格式", async () => {
+  const w = workerHarness();
+  w.toWorker({ t: "view", id: 7, canvas: { getContext: () => ({}) } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "rivDecoders", id: 7, codecs: ["h264", "av1"] });
+  w.players[0].options.unsupported("riv", "av1");
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "undecodable", id: 7, codec: "riv", rivVideo: "av1" });
+});
 
 test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不知道时等知道了再补），光标交给主线程", async () => {
   const w = workerHarness();

@@ -1257,6 +1257,7 @@ mod tests {
                 codec: Codec::AV1,
                 draw_cursor: false,
                 video_paused: false,
+                riv_video_mask: 0,
             }
         );
         assert!(opts.audio);

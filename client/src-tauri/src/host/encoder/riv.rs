@@ -17,46 +17,62 @@ pub(super) fn open(
     fps: u8,
     kbps: u32,
     gpu: Option<&GpuFrame>,
+    video_mask: u8,
 ) -> Result<Box<dyn VideoEncoder>> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if let Some(frame) = gpu {
-        match gpu::GpuEncoder::new(frame, size, fps, kbps) {
+        match gpu::GpuEncoder::new(frame, size, fps, kbps, video_mask) {
             Ok(enc) => return Ok(Box::new(enc)),
             Err(e) => tracing::info!("RIV GPU unavailable, using CPU: {e:#}"),
         }
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
-    let _ = gpu;
+    let _ = (gpu, video_mask);
     Ok(Box::new(RivEncoder::new(size, fps, kbps)?))
 }
 
 // 两种后端使用完全相同的协商和记录格式。更换后端要从新会话的独立记录开始。
-fn session((w, h): (u32, u32), fps: u8) -> Result<Session> {
+fn session((w, h): (u32, u32), fps: u8, video: Video) -> Result<Session> {
     Ok(Session::new(
         rand::random::<u64>().max(1),
         Size::new(w as usize, h as usize)?,
         fps.into(),
-        Some(Video::H264),
+        Some(video),
     )?)
 }
 
-fn encoded(frame: FramePacket) -> EncodedFrame {
-    EncodedFrame {
-        data: frame.data,
-        key: frame.key,
-        ltr: None,
-    }
+#[derive(Default)]
+struct Output {
+    started: bool,
 }
 
-// 管线在编码前已等过发送窗口，没有额外排队的记录。200 ms 用于无损刷新试编。
-fn budget(kbps: u32, session: Session) -> Budget {
-    Budget::from_link(kbps, session.fps(), 200, 0)
+impl Output {
+    fn budget(&self, kbps: u32, session: Session) -> Budget {
+        // 管线在编码前已等过发送窗口，没有额外排队的记录。
+        let mut budget = Budget::from_link(kbps, session.fps(), 200, 0);
+        if !self.started {
+            // 仅首帧放宽无损试编。单独改 refresh，避免低帧率下连带提高增量上限。
+            budget.refresh = Budget::from_link(kbps, session.fps(), 500, 0).refresh;
+        }
+        budget
+    }
+
+    fn finish(&mut self, packet: Option<FramePacket>) -> Option<EncodedFrame> {
+        let frame = packet?;
+        self.started = true;
+        Some(EncodedFrame {
+            data: frame.data,
+            key: frame.key,
+            ltr: None,
+        })
+    }
 }
 
 struct RivEncoder {
     info: EncoderInfo,
     session: Session,
     sender: Sender,
+    output: Output,
     rgb: Vec<u8>,
     crop: Vec<u8>,
     kbps: u32,
@@ -65,7 +81,7 @@ struct RivEncoder {
 
 impl RivEncoder {
     pub fn new((width, height): (u32, u32), fps: u8, kbps: u32) -> Result<Self> {
-        let session = session((width, height), fps)?;
+        let session = session((width, height), fps, Video::H264)?;
         Ok(Self {
             info: EncoderInfo {
                 codec: Codec::Riv,
@@ -77,6 +93,7 @@ impl RivEncoder {
             },
             session,
             sender: Sender::new(session),
+            output: Output::default(),
             rgb: vec![0; session.size().bytes()],
             crop: Vec::new(),
             kbps,
@@ -103,7 +120,7 @@ impl VideoEncoder for RivEncoder {
         yuvutils_rs::bgra_to_rgb(bgra, w * 4, &mut self.rgb, w * 3, w, h)?;
         let packet = self.sender.submit_framed(
             &self.rgb,
-            budget(self.kbps, self.session),
+            self.output.budget(self.kbps, self.session),
             force_key,
             &mut VideoBackend {
                 bgra,
@@ -113,7 +130,7 @@ impl VideoEncoder for RivEncoder {
                 encoder: &mut self.h264,
             },
         )?;
-        Ok(packet.map(encoded))
+        Ok(self.output.finish(packet))
     }
 }
 
@@ -181,6 +198,45 @@ mod tests {
     use super::*;
     use openh264::formats::YUVSource;
     use riv_hybrid::{HEADER, Mode, Partition, SurfaceReceiver};
+
+    #[test]
+    fn first_refresh_keeps_the_low_fps_delta_cap() -> Result<()> {
+        let session = session((320, 256), 1, Video::H264)?;
+        let mut output = Output::default();
+        assert!(output.finish(None).is_none());
+        let budget = output.budget(4000, session);
+        assert_eq!((budget.refresh, budget.delta), (250_000, 100_000));
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_first_packet_gets_a_larger_lossless_budget() -> Result<()> {
+        use rand::{RngCore, SeedableRng, rngs::StdRng};
+
+        // 一条有细节的横幅，其余是纯色桌面。无损记录能放进 500 ms，放不进 200 ms。
+        let mut bgra = vec![0; 320 * 256 * 4];
+        StdRng::seed_from_u64(42).fill_bytes(&mut bgra[..320 * 40 * 4]);
+        let mut enc = RivEncoder::new((320, 256), 30, 1000)?;
+        let first = enc.encode(&bgra, true)?.unwrap();
+        assert!(first.key);
+        let record = &first.data[HEADER..];
+        assert_eq!(enc.session.inspect(record)?.mode, Mode::Screen);
+        assert!((25_001..=62_500).contains(&record.len()));
+        let mut rx = SurfaceReceiver::<()>::new(enc.session);
+        rx.apply_with(record, |_, _| unreachable!())?;
+        assert_eq!(rx.screen_update(None).unwrap().rgb, enc.rgb);
+
+        // 同一桌面丢帧恢复时不再放宽，静止后的无损回填也仍受原预算限制。
+        let recovery = enc.encode(&bgra, true)?.unwrap();
+        assert!(recovery.key);
+        assert_eq!(
+            enc.session.inspect(&recovery.data[HEADER..])?.mode,
+            Mode::Video(Video::H264)
+        );
+        assert!(enc.request_refinement());
+        assert!(enc.encode(&bgra, false)?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn screen_hold_delta_and_idle_recovery() -> Result<()> {

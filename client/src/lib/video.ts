@@ -26,7 +26,7 @@ interface VideoOptions {
   ctx: OffscreenCanvasRenderingContext2D;
   sync: AvSync;
   requestKeyframe(): void;
-  unsupported(codec: Codec): void;
+  unsupported(codec: Codec, rivVideo?: Codec): void;
   recovered(): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
@@ -51,7 +51,8 @@ const MAX_BYTES = 32 * 1024 * 1024;
 const MAX_DECODING = 8;
 const OUTPUT_TIMEOUT_MS = 2_000;
 // 部分硬解会攒多帧才输出首张 H.264（例如旧版 NVENC 没有标注零重排）。
-// RIV 合成要等这一张，无法用后续帧填满解码器。用同一个独立单元重试软件解码。
+// RIV 合成要等这一张，无法用后续帧填满解码器。H.264 用原 IDR 重试软解，
+// HEVC / AV1 则撤回对应能力，让被控端重新选择视频层。
 const RIV_FIRST_PICTURE_MS = 250;
 export class VideoPlayer {
   decodeAvg = 0;
@@ -162,6 +163,7 @@ export class VideoPlayer {
       // 高帧率下可能在首图超时前就排满。下一次刷新直接用软件解；两条路径都
       // 不出图时回退到普通编码，避免「等首图 → 排满 → 重新要关键帧」循环。
       const stalled = this.rivPending !== null && !this.decoded;
+      if (stalled && this.codec !== "h264") { this.unsupported(this.codec); return; }
       if (stalled && this.rivSoftware) { this.unsupported("riv"); return; }
       const software = stalled || this.rivSoftware;
       this.reset();
@@ -192,15 +194,16 @@ export class VideoPlayer {
 
   private unsupported(codec: Codec) {
     const outer = this.riv ? "riv" : codec;
+    const rivVideo = this.riv && (codec === "av1" || codec === "h265") ? codec : undefined;
     const retryAvc = codec === "h264" && !this.rivSoftware && !h264NeedsAvc();
     this.reset();
     if (retryAvc) markH264NeedsAvc();
-    else this.options.unsupported(outer);
+    else this.options.unsupported(outer, rivVideo);
     this.options.requestKeyframe();
   }
 
   private decoderFailed() {
-    if (this.decoded === 0) this.unsupported(this.codec);
+    if (this.decoded === 0 || (this.riv && this.codec !== "h264")) this.unsupported(this.codec);
     else { this.reset(); this.options.requestKeyframe(); }
   }
 
@@ -217,7 +220,7 @@ export class VideoPlayer {
       if (this.decoded !== before) { this.watchOutput(); return; }
       console.warn("video decoder stopped producing frames", this.codec, this.decoded);
       // RIV 一次只提交一个访问单元，不能等第十帧。
-      if (this.riv) { this.unsupported("riv"); return; }
+      if (this.riv) { this.unsupported(this.codec === "h264" ? "riv" : this.codec); return; }
       // 一开始只有少量输入，解码器可能还在缓冲。先补关键帧，仍等至少 10 帧才判定格式不支持。
       if (this.decoded === 0 && this.pending.size < 10) { this.options.requestKeyframe(); return; }
       this.decoderFailed();
@@ -251,11 +254,13 @@ export class VideoPlayer {
         }
         if (unit.key) this.closeDecoder();
         this.rivPending = timestamp;
-        const video: PendingVideo = { ...v, ...unit, codec: "h264" };
+        const video: PendingVideo = { ...v, ...unit };
+        if (video.codec !== "h264") this.rivSoftware = false;
         this.decodeVideo(video, started);
         if (unit.key && !this.rivSoftware && this.rivPending === timestamp) {
           this.rivStartupTimer = setTimeout(() => {
             if (this.rivPending !== timestamp) return;
+            if (video.codec !== "h264") { this.unsupported(video.codec); return; }
             this.closeDecoder();
             this.rivSoftware = true;
             // 只重放视频单元，不重复提交 RIV 记录或移动无损参考图。
@@ -313,6 +318,10 @@ export class VideoPlayer {
     try {
       decoder.decode(new EncodedVideoChunk({ type: v.key ? "key" : "delta", timestamp, data }));
     } catch {
+      if (this.riv && (v.codec === "av1" || v.codec === "h265")) {
+        this.unsupported(v.codec);
+        return;
+      }
       this.reset();
       this.options.requestKeyframe();
     }
@@ -336,20 +345,7 @@ export class VideoPlayer {
           }
           const timestamp = frame.timestamp;
           let image: VideoImage = frame;
-          if (this.riv) {
-            if (this.rivPending !== timestamp) { frame.close(); return; }
-            clearTimeout(this.rivStartupTimer);
-            this.rivStartupTimer = undefined;
-            this.rivPending = null;
-            try {
-              image = this.riv.present(frame);
-            } catch (e) {
-              console.warn("can't present RIV", e);
-              this.unsupported("riv");
-              return;
-            }
-            if (this.queue.length) queueMicrotask(this.pump);
-          }
+          if (this.riv && this.rivPending !== timestamp) { frame.close(); return; }
           if (kind === "av1" && hasExposedPadding(frame, width, height)) {
             // WebKit 画 VideoFrame 时可能忽略源矩形。按 1:1 画到包头大小的画布，靠画布边界
             // 裁掉右边和底部，重画、增强和 USB 输出都使用同一块有效画面，不读回像素。
@@ -364,6 +360,19 @@ export class VideoPlayer {
               return;
             } finally { frame.close(); }
           }
+          if (this.riv) {
+            clearTimeout(this.rivStartupTimer);
+            this.rivStartupTimer = undefined;
+            this.rivPending = null;
+            try {
+              image = this.riv.present(image);
+            } catch (e) {
+              console.warn("can't present RIV", e);
+              this.unsupported(kind === "h264" ? "riv" : kind);
+              return;
+            }
+            if (this.queue.length) queueMicrotask(this.pump);
+          }
           if (this.decoded++ === 0) this.options.recovered();
           this.draw(image, timestamp);
         },
@@ -375,7 +384,8 @@ export class VideoPlayer {
       });
       this.decoder = decoder;
       decoder.configure({ codec, codedWidth: width, codedHeight: height, optimizeForLatency: true,
-        hardwareAcceleration: kind === "av1High" || (this.riv && this.rivSoftware) ? "prefer-software" : "no-preference",
+        hardwareAcceleration: kind === "av1High" || (this.riv && this.rivSoftware) ? "prefer-software"
+          : this.riv && kind !== "h264" ? "prefer-hardware" : "no-preference",
         ...(description ? { description } : {}) });
       this.configKey = key;
       this.waitKey = false;

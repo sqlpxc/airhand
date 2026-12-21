@@ -18,6 +18,7 @@ import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
 import { VideoPlayer } from "./video";
 import { installRiv } from "./riv";
+import { supportedWebDecoders } from "./codec";
 import type { RivBackend } from "./riv-module";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -71,7 +72,8 @@ export type FromWorker =
   | { t: "cursor"; id: number; pkt: Uint8Array }
   /** 第 stream 路画面的大小变了 */
   | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
-  | { t: "undecodable"; id: number; codec: Codec }
+  | { t: "rivDecoders"; id: number; codecs: Codec[] }
+  | { t: "undecodable"; id: number; codec: Codec; rivVideo?: Codec }
   | { t: "recovered"; id: number }
   | { t: "screenOutput"; id: number; generation: number; state: CameraState }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
@@ -157,7 +159,7 @@ class View {
       ctx: canvas.getContext("2d", { alpha: false, desynchronized: true })!,
       sync: this.sync,
       requestKeyframe: () => this.requestKeyframe(stream),
-      unsupported: (codec) => post({ t: "undecodable", id, codec }),
+      unsupported: (codec, rivVideo) => post({ t: "undecodable", id, codec, rivVideo }),
       recovered: () => post({ t: "recovered", id }),
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
       presented: () => {
@@ -363,6 +365,10 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       return;
     case "view":
       views.set(m.id, new View(m.id, m.canvas));
+      // 在实际解码的 Worker 内确认硬解能力，不能用 Metal 或主线程的探测结果代替。
+      void supportedWebDecoders().then((codecs) => {
+        if (views.has(m.id)) post({ t: "rivDecoders", id: m.id, codecs });
+      });
       return;
     case "bind":
       bind(m.ch, m.id);

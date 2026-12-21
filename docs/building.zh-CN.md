@@ -108,7 +108,7 @@ riv-gpu = { path = "../../riv/gpu" }
 
 执行 `cargo check --manifest-path src-tauri/Cargo.toml` 更新锁文件。使用本地覆盖时，网页构建和前端测试改从本地源码编译 `riv-web`，需先执行 `rustup target add wasm32-unknown-unknown`。提交或构建 Docker 镜像前，移除覆盖并再执行一次上述 Cargo 命令，确认锁文件恢复为 Git 版本。
 
-用 `cargo test --manifest-path src-tauri/Cargo.toml --lib riv` 测原生路径，`npm test` 测浏览器解码。有 NVENC 的 Windows x64 机器可单独跑硬件测试：`cargo test --manifest-path src-tauri/Cargo.toml --lib host::encoder::riv::gpu::tests -- --ignored --test-threads=1`。实际连接时看画质面板的编码器名称，`D3D11 + NVENC H.264` 表示硬件路径，`OpenH264` 表示软件路径。双显卡电脑以采集显示器所在的显卡为准。
+用 `cargo test --manifest-path src-tauri/Cargo.toml --lib ::riv` 测原生路径，`npm test` 测浏览器解码。支持 AV1、HEVC 和 H.264 NVENC 的 Windows x64 机器可单独跑硬件测试：`cargo test --manifest-path src-tauri/Cargo.toml --lib host::encoder::riv::gpu::tests -- --ignored --test-threads=1`。实际连接时看画质面板的编码器名称，`D3D11 + NVENC` 后面是协商的视频格式，`OpenH264` 表示软件路径。双显卡电脑以采集显示器所在的显卡为准。
 
 ### Windows 说明
 

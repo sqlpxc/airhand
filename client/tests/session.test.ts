@@ -254,7 +254,7 @@ test("已保存的 RIV 偏好等被控端确认支持，失败时只停用 RIV",
   const { session: s, store, sandbox, calls } = sessionHarness();
   Object.assign(sandbox, { bestCodec, codecUsable, CODEC_LABEL: { riv: "RIV", av1: "AV1" } });
   Object.assign(store, decoderSupport(["av1", "riv"], []));
-  Object.assign(s, { sid: 7, settings: { codec: "riv" }, hostCodecs: ["h264"] });
+  Object.assign(s, { sid: 7, settings: { codec: "riv" }, hostCodecs: ["h264"], rivDecoders: ["av1"] });
   s.requestedCodec = s.effectiveSettings().codec;
   assert.equal(s.requestedCodec, "h264");
   s.hostCodecs = ["h264", "av1", "riv"];
@@ -263,6 +263,25 @@ test("已保存的 RIV 偏好等被控端确认支持，失败时只停用 RIV",
   s.onUndecodable("riv");
   assert.equal(calls.at(-1)[2].codec, "av1");
   assert.deepEqual(store.webDecoders, ["av1", "h264"]);
+});
+
+test("RIV 视频层按 Worker 能力协商，逐级回退不禁用其他连接的解码器", () => {
+  const { session: s, store, calls } = sessionHarness();
+  Object.assign(store, decoderSupport(["av1", "h265", "riv"], ["av1"]));
+  Object.assign(s, { sid: 7, settings: { codec: "riv", rivVideoMask: 255 }, hostCodecs: ["riv"], rivDecoders: ["h265"] });
+  assert.equal(s.effectiveSettings().rivVideoMask, 1);
+  s.rivDecoders = ["av1", "h265"];
+  s.pushSettings();
+  assert.equal(calls.at(-1)[2].rivVideoMask, 3);
+  s.onUndecodable("riv", "av1");
+  assert.equal(calls.at(-1)[2].rivVideoMask, 1);
+  const count = calls.length;
+  s.onUndecodable("riv", "av1");
+  assert.equal(calls.length, count);
+  s.onUndecodable("riv", "h265");
+  assert.equal(calls.at(-1)[2].rivVideoMask, undefined);
+  assert.equal(calls.at(-1)[2].codec, "riv");
+  assert.deepEqual(store.webDecoders, ["av1", "h265", "h264", "riv"]);
 });
 
 test("已保存的真彩偏好等被控端确认支持；High 解码失败仍能用 Main", () => {

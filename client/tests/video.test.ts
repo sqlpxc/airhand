@@ -26,13 +26,14 @@ function playback(t: TestContext, initiallySilent = false) {
   (globalThis as any).EncodedVideoChunk = class { constructor(init: any) { Object.assign(this, init); } };
   const keys: number[] = [];
   const unsupported: number[] = [];
+  const failures: unknown[][] = [];
   const drawn = [0, 0];
   const sizes: number[][] = [], draws: any[][] = [], enhanced: any[][] = [];
   const players = [0, 1].map((i) => new VideoPlayer({
     canvas: { width: 64, height: 64 } as any,
     ctx: { drawImage(...args: any[]) { drawn[i]++; draws.push(args); } } as any,
     sync: { onVideo: (_h: number, now: number) => now } as any,
-    requestKeyframe() { keys.push(i); }, unsupported() { unsupported.push(i); },
+    requestKeyframe() { keys.push(i); }, unsupported(...args) { unsupported.push(i); failures.push(args); },
     recovered() {}, resized(w, h) { sizes.push([i, w, h]); },
     enhance(...args) { enhanced.push(args); return null; },
   }));
@@ -44,19 +45,62 @@ function playback(t: TestContext, initiallySilent = false) {
     (globalThis as any).VideoDecoder = previous;
     (globalThis as any).EncodedVideoChunk = chunks;
   });
-  return { players, push, decoders, keys, unsupported, drawn, sizes, draws, enhanced };
+  return { players, push, decoders, keys, unsupported, failures, drawn, sizes, draws, enhanced };
 }
 
 // 原生 CanvasDecoder 的全屏 H.264 更新。这里模拟 WebCodecs 的输出时机，不解码 NAL。
-function pushRiv(player: VideoPlayer, seq: number, key = false) {
+function pushRiv(player: VideoPlayer, seq: number, key = false, codec = 4) {
   const data = new Uint8Array(25);
   const h = new DataView(data.buffer);
   h.setUint16(12, 64, true);
   h.setUint16(14, 64, true);
   h.setUint32(16, Number(key), true);
   data.set([0, 0, 0, 1, key ? 0x65 : 0x41], 20);
-  player.push({ stream: 0, seq, key, codec: "riv", width: 64, height: 64, captureUs: 0 }, data);
+  const header = new Uint8Array(19);
+  header[14] = codec;
+  player.push({ stream: 0, seq, key, codec: "riv", width: 64, height: 64, captureUs: 0 },
+    key ? new Uint8Array([...header, ...data]) : data);
 }
+
+test("RIV：AV1/HEVC 视频层使用对应硬解，出错只降级视频层，旧回调不再绘制", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, failures, drawn } = playback(t, true);
+  pushRiv(player, 1, true, 2);
+  assert.match(decoders[0].config.codec, /^av01\./);
+  assert.equal(decoders[0].config.hardwareAcceleration, "prefer-hardware");
+  t.mock.timers.tick(260);
+  assert.deepEqual(failures, [["riv", "av1"]]);
+  pushRiv(player, 2, true, 3);
+  assert.match(decoders[1].config.codec, /^hvc1\./);
+  decoders[0].callbacks.output({ close() {} });
+  decoders[1].callbacks.error(new Error("HEVC unavailable"));
+  assert.deepEqual(failures[1], ["riv", "h265"]);
+  pushRiv(player, 3, true);
+  assert.match(decoders[2].config.codec, /^avc1\./);
+  assert.equal(drawn[0], 0);
+});
+
+test("RIV：AV1 暴露的填充行在合成前裁掉", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, failures, sizes } = playback(t, true);
+  const previous = globalThis.OffscreenCanvas;
+  Object.assign(globalThis, { OffscreenCanvas: class {
+    width = 64;
+    height = 64;
+    getContext() { return { canvas: this, drawImage() {} }; }
+  } });
+  t.after(() => { globalThis.OffscreenCanvas = previous; });
+  let closed = 0;
+  pushRiv(player, 1, true, 2);
+  decoders[0].callbacks.output({
+    timestamp: 1000, displayWidth: 64, displayHeight: 72, codedWidth: 64, codedHeight: 72,
+    visibleRect: { x: 0, y: 0, width: 64, height: 72 }, close() { closed++; },
+  });
+  t.mock.timers.tick(300);
+  assert.deepEqual(sizes, [[0, 64, 64]]);
+  assert.equal(closed, 1);
+  assert.deepEqual(failures, []);
+});
 
 test("RIV：硬解等下一帧时用原来的 IDR 重试软件解码，保留后续增量和静止首帧", async (t) => {
   installRiv("native");

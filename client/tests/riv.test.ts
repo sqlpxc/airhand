@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { crc32 } from "node:zlib";
 import { test } from "node:test";
 import { installRiv, RivDecoder } from "../src/lib/riv.ts";
 import { VideoPlayer } from "../src/lib/video.ts";
@@ -32,11 +33,33 @@ test("RIV 桌面控制台默认走原生路径，不实例化 Wasm，不接受�
   view.setUint16(14, 128, true);
   view.setUint32(16, 1, true);
   update.set([0, 0, 0, 1, 0x67], 20);
+  assert.throws(() => decoder.apply(false, 320, 256, update));
+  const key = new Uint8Array([...records[0].subarray(0, 19), ...update]);
+  assert.equal(decoder.apply(true, 320, 256, key)?.codec, "h264");
   assert.deepEqual(decoder.apply(false, 320, 256, update), {
-    width: 128, height: 128, key: true, data: update.subarray(20),
+    codec: "h264", width: 128, height: 128, key: true, data: update.subarray(20),
   });
   assert.throws(() => decoder.apply(false, 318, 256, update));
   assert.throws(() => decoder.apply(false, 320, 256, new Uint8Array()));
+});
+
+test("RIV Wasm：从独立桌面头选择后续视频层，切换时重新确认格式", () => {
+  installRiv(new WebAssembly.Module(readFileSync(wasm)));
+  const decoder = new RivDecoder();
+  for (const [id, codec] of [[2, "av1"], [3, "h265"], [4, "h264"]] as const) {
+    const key = records[0].slice();
+    key[14] = id;
+    const config = crc32(key.subarray(0, 15));
+    new DataView(key.buffer).setUint32(15, config);
+    // 只测分层与记录校验，不把样例里的 H.264 送入实际解码器。
+    const window = records[1].slice();
+    for (const [packet, start] of [[key, 19], [window, 0]] as const) {
+      new DataView(packet.buffer).setUint32(packet.length - 4, crc32(packet.subarray(start, -4), config));
+    }
+    assert.equal(decoder.apply(true, 320, 256, key), null);
+    assert.equal(decoder.apply(false, 320, 256, window)?.codec, codec);
+  }
+  assert.throws(() => decoder.apply(true, 320, 256, new Uint8Array(19)));
 });
 
 test("RIV Wasm：校验尺寸、依赖、校验和，不接受跨实例的增量", () => {
