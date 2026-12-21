@@ -72,6 +72,8 @@
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
+    <string name="device_online">设备在线</string>
+    <string name="device_offline">设备离线</string>
     <string name="my_devices_empty">连接成功的设备会保存在这里，下次点一下就能连</string>
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>

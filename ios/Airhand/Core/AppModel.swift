@@ -95,6 +95,10 @@ final class AppModel {
         controller = Self.makeController(initial.selectedRelay.server)
         controllers[controller.address] = controller
         hostLive = HostLive.load()
+        devices.onChange = { [weak self] list in
+            guard let self, self.foreground else { return }
+            self.controller.watchDevices(list)
+        }
         IPC.observe(IPC.hostLive) { [weak self] in
             self?.hostLive = HostLive.load()
             self?.settings.readHostTrust()
@@ -117,6 +121,7 @@ final class AppModel {
         foreground = active
         if active { settings.readHostTrust() }
         controller.setForeground(active)
+        controller.watchDevices(active ? devices.list : [])
     }
 
     func serverInUse(_ address: String) -> Bool {
@@ -135,11 +140,15 @@ final class AppModel {
         let next = controllers[address] ?? Self.makeController(address)
         guard controller !== next else { return }
         controllers[address] = next
+        controller.watchDevices([])
         controller.setForeground(false)
         controller = next
         connectError = nil
         pairingFor = nil
-        if foreground { controller.setForeground(true) }
+        if foreground {
+            controller.setForeground(true)
+            controller.watchDevices(devices.list)
+        }
     }
 
     static func deviceName(_ s: AppSettings) -> String {

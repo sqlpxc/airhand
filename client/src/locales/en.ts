@@ -360,6 +360,8 @@ const en: Record<MsgKey, Msg> = {
   "devices.title": "My devices",
   "devices.actions": "More actions for {name}",
   "devices.recent": "Recent connections",
+  "devices.online": "Online",
+  "devices.offline": "Offline",
   "devices.saveFailed": "Couldn't save devices or preferences. Check your privacy and host mute settings next time you open the console.",
   "devices.none": "No connections yet",
   "devices.hintWeb": "This list clears when you reload the page.",

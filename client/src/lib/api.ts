@@ -417,6 +417,9 @@ export interface SavedDevice {
  */
 export type ResumeToken = number[];
 
+/** 一条服务器连接上已确认的设备状态。没有条目表示未知，不是离线。 */
+export type DevicePresence = ReadonlyMap<string, boolean>;
+
 export interface SessionInfo {
   sid: number;
   code: string;
@@ -761,7 +764,7 @@ export type AppWindowAction =
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
   "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
-  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+  | "serverStatus" | "onServerStatus" | "onHostOnline" | "watchDevices">;
 
 export interface SessionTarget {
   server: string;
@@ -791,6 +794,8 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 订阅当前服务器的设备列表，返回取消函数；与等待重连的会话无关。 */
+  watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */

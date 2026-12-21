@@ -73,6 +73,8 @@
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
+    <string name="device_online">Device online</string>
+    <string name="device_offline">Device offline</string>
     <string name="my_devices_empty">Devices you connect to are saved here, so next time it\'s a single tap</string>
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>

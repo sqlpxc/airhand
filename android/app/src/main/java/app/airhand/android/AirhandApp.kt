@@ -196,7 +196,7 @@ class AirhandApp : Application() {
 
     private fun selectedController(): ControllerClient {
         val address = settings.value.selectedRelay.server
-        return controllers.getOrPut(address) { ControllerClient(settings, address) }
+        return controllers.getOrPut(address) { ControllerClient(settings, address, devices) }
     }
 
     fun serverInUse(address: String) = _session.value?.server == address || _terminals.value.any { it.server == address } ||

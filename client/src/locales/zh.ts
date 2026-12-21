@@ -368,6 +368,8 @@ export default {
   "devices.title": "我的设备",
   "devices.actions": "{name} 的更多操作",
   "devices.recent": "最近连接",
+  "devices.online": "在线",
+  "devices.offline": "离线",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
   "devices.saveFailed": "未能保存设备或偏好。重新打开控制台后，请检查自动防窥和被控端静音设置。",

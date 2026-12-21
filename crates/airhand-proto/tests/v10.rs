@@ -6,7 +6,9 @@ use airhand_proto::handshake::{
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
 use airhand_proto::session::*;
-use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::signal::{
+    ClientHello, ClientMsg, DevicePresence, ServerHello, ServerMsg, WatchedDevice,
+};
 use airhand_proto::terminal::{TermEvent, TermRequest};
 use airhand_proto::{Role, SESSION_VERSION, SessionHeader, SessionLane, framing};
 
@@ -62,6 +64,24 @@ fn signal_and_handshake_layout() {
     golden(
         ClientMsg::Rekey { secret: [7; 16] },
         "8204815007070707070707070707070707070707",
+    );
+    golden(
+        ClientMsg::WatchDevices {
+            generation: 9,
+            devices: vec![WatchedDevice {
+                code: 123456,
+                resume: [7; 16],
+            }],
+        },
+        "8205820981821a0001e2405007070707070707070707070707070707",
+    );
+    golden(
+        ServerMsg::DevicePresence(DevicePresence {
+            generation: 9,
+            online: vec![123456],
+            offline: vec![],
+        }),
+        "8206818309811a0001e24080",
     );
     golden(
         HandshakeInit {

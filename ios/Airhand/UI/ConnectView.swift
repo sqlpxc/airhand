@@ -616,6 +616,14 @@ private struct DeviceRow: View {
 
     private var connecting: Bool { session?.phase == .connecting || terminal?.phase == .connecting }
 
+    private var online: Bool? {
+        guard !connecting, !waiting else { return nil }
+        if case .reconnecting = session?.phase { return nil }
+        if case .reconnecting = terminal?.phase { return nil }
+        if case .waitingHost = terminal?.phase { return nil }
+        return app.controller.deviceWatch.presence[device.id]
+    }
+
     private func connectAction(_ mode: ConnectMode) -> some View {
         Button { connect(mode) } label: {
             Label { Text(L.t(mode == .terminal ? "terminal_open" : mode.rawValue)) } icon: { mode.icon }
@@ -658,6 +666,16 @@ private struct DeviceRow: View {
             Button { connect(device.defaultMode) } label: {
                 HStack(spacing: 10) {
                     DeviceIcon(os: device.os, size: 40)
+                        .overlay(alignment: .bottomTrailing) {
+                            if let online {
+                                Circle()
+                                    .fill(online ? Theme.good : Color.gray)
+                                    .frame(width: 13, height: 13)
+                                    .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
+                                    .accessibilityHidden(true)
+                                    .allowsHitTesting(false)
+                            }
+                        }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(device.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
                         if waiting {
@@ -678,6 +696,7 @@ private struct DeviceRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityValue(Text(verbatim: online.map { L.t($0 ? "device_online" : "device_offline") } ?? ""))
             .disabled(connecting || waiting)
             .contextMenu { if !connecting && !waiting { actions } }
             if connecting || waiting {
