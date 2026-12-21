@@ -38,7 +38,7 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
     kVTCompressionPropertyKey_YCbCrMatrix, kVTEncodeFrameOptionKey_ForceKeyFrame,
     kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
-    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+    kVTPropertyNotSupportedErr, kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
     kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
 };
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
@@ -74,6 +74,22 @@ fn hardware_spec(low_latency: bool) -> CFRetained<CFDictionary> {
 fn opaque(d: CFRetained<CFDictionary<CFString, CFType>>) -> CFRetained<CFDictionary> {
     // 带类型参数的字典和不带的是同一种对象
     unsafe { CFRetained::cast_unchecked(d) }
+}
+
+fn check_property_status(codec: Codec, key: &CFString, status: i32) -> Result<()> {
+    // 部分半虚拟化硬件编码器不支持指定 ProfileLevel，但用默认值就能编码。
+    if status == kVTPropertyNotSupportedErr
+        && key == unsafe { kVTCompressionPropertyKey_ProfileLevel }
+    {
+        tracing::debug!(
+            ?codec,
+            status,
+            "VideoToolbox ProfileLevel unsupported, using encoder default"
+        );
+    } else if status != 0 {
+        bail!("VTSessionSetProperty({key}): OSStatus {status}");
+    }
+    Ok(())
 }
 
 /// 本机是否有这种格式的硬件编码器（Apple 芯片：H.264 / HEVC）。
@@ -278,10 +294,7 @@ impl VtEncoder {
 
     fn set(&self, key: &CFString, value: &CFType) -> Result<()> {
         let status = unsafe { VTSessionSetProperty(&self.session, key, Some(value)) };
-        if status != 0 {
-            bail!("VTSessionSetProperty({key}): OSStatus {status}");
-        }
-        Ok(())
+        check_property_status(self.info.codec, key, status)
     }
 
     /// 从编码器的缓冲池取一个 NV12 缓冲，把 BGRA 转换进去。
@@ -548,6 +561,21 @@ fn length_prefixed_to_annexb(raw: &[u8], nal_len: usize) -> Result<Vec<u8>, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unsupported_profile_level_uses_encoder_default() {
+        let profile = unsafe { kVTCompressionPropertyKey_ProfileLevel };
+        let real_time = unsafe { kVTCompressionPropertyKey_RealTime };
+        for codec in [Codec::H264, Codec::H265] {
+            assert!(check_property_status(codec, profile, 0).is_ok());
+            assert!(check_property_status(codec, profile, kVTPropertyNotSupportedErr).is_ok());
+            assert!(
+                check_property_status(codec, profile, objc2_video_toolbox::kVTParameterErr)
+                    .is_err()
+            );
+            assert!(check_property_status(codec, real_time, kVTPropertyNotSupportedErr).is_err());
+        }
+    }
 
     #[test]
     fn avcc_to_annexb() {
