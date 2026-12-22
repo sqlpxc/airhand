@@ -22,9 +22,11 @@
 //! # 直连
 //!
 //! 服务器把自己看到的公网地址分别告诉会话两端（[`signal::SessionGrant::observed`]、[`signal::ServerMsg::Incoming`]）。
-//! 非仅中转会话中，若中转提供双栈，双方用同一 socket 查询另一地址族的映射（[`Role::Observe`]）。
-//! 两端通过加密控制通道交换候选地址和证书指纹（[`session::DirectOffer`]），用同一 UDP socket 双向打洞，
-//! 建立相互认证的 QUIC 连接（[`DIRECT_ALPN`]）。
+//! 非仅中转会话中，双方还通过多个 STUN 服务器和活动网卡（含 VPN）收集多组候选、分析 NAT 类型，
+//! 并可在中转提供双栈时查询另一地址族的映射（[`Role::Observe`]）。两端通过加密控制通道交换候选地址、
+//! NAT 类型和证书指纹（[`session::DirectOffer`]），用多个本地 UDP socket 双向打洞（支持 peer-reflexive、
+//! 线性对称 NAT 端口预测、随机对称 NAT 随机端口探测和 UDP 防火墙检查），建立相互认证的 QUIC 连接
+//! （[`DIRECT_ALPN`]）。
 //!
 //! 控制帧和大部分控制数据报在中转与直连上发送同一份密文，接收端按计数去重。画面、声音走被控端选择的一条路；
 //! 大块消息只走中转。探测和回声在同一条路上往返，为选路提供数据。

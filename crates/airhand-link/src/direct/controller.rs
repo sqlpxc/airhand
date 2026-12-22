@@ -6,26 +6,35 @@
 //! 好几个地址可能通到同一个被控端（同一台电脑的不同地址、局域网的 IPv4 和 IPv6……），两边都会连上好几条：
 //! 用哪一条由这边决定，选中之后马上在上面开控制通道、其余的关掉，被控端认的是先开了流的那一条（见 [`super::host`]）。
 
+use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::RoutePolicy;
-use airhand_proto::session::{DirectOffer, PathReport, PathState};
-use quinn::{Connection, Endpoint};
+use airhand_proto::session::{DIRECT_CAP_ALL, DirectOffer, NatType, PathReport, PathState};
+#[cfg(test)]
+use quinn::Endpoint;
+use quinn::{ClientConfig, Connection};
 use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
-use super::socket::Listening;
+use super::Paths;
+use super::pool::{self, DirectPool};
+use super::punch::{PunchPlan, PunchTicker};
+use super::socket::{Listening, Token};
 use super::tls::{Cert, SERVER_NAME, client_config};
-use super::{Paths, Punch, candidates, usable};
 use crate::lanes::{Feed, accept_direct, open_lane};
 
 /// 最多花这么久连被控端的直连（被控端那边也在等这么久）
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
+/// 同时最多发多少个 QUIC 直连尝试（多网卡 × 多候选时限制并发）。
+const MAX_CONCURRENT_DIALS: usize = 32;
+/// peer-reflexive 地址可以额外插队启动的 QUIC 尝试数。
+const MAX_LEARNED_DIALS: usize = 8;
 
 /// UI 只拿到地址族和测量结果，不能从诊断里取出 IP、打洞标记或证书。
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -150,8 +159,7 @@ impl Diagnostics {
 /// 控制端会话的直连任务要的东西
 pub(crate) struct Session {
     pub diagnostics: Diagnostics,
-    pub endpoint: Endpoint,
-    pub punch: Punch,
+    pub pool: Arc<DirectPool>,
     pub session_id: u64,
     /// 服务器看到的本机地址（`SessionGrant::observed`）
     pub observed: SocketAddr,
@@ -169,8 +177,7 @@ pub(crate) struct Session {
 pub(crate) async fn run(s: Session) {
     let Session {
         diagnostics,
-        endpoint,
-        punch,
+        pool,
         session_id,
         observed,
         paths,
@@ -190,9 +197,7 @@ pub(crate) async fn run(s: Session) {
             return;
         }
     };
-    // 与被控端并行观察另一地址族，避免不可达时双方各等一次超时。
-    // candidates 会复用短期缓存。仅中转已在上面返回。
-    let (_, mut next) = tokio::join!(punch.mapped(&endpoint), offers.recv());
+    let mut next = None;
     loop {
         let offer = match next.take() {
             Some(o) => o,
@@ -201,22 +206,55 @@ pub(crate) async fn run(s: Session) {
                 None => return,
             },
         };
-        let (ours, families) =
-            candidates(&endpoint, &punch, paths.relay(), observed, offer.round).await;
-        diagnostics.begin(&offer, families);
-        debug!(session_id, round = offer.round, ?ours, theirs = ?offer.addrs, "the host offers a direct path");
-        let addrs = usable(&offer.addrs, &endpoint);
+        let ours = pool
+            .gather_candidates(observed, paths.relay().remote_address(), offer.round)
+            .await;
+        diagnostics.begin(&offer, ours.families);
+        let remote = pool::usable_candidates(&pool::offer_candidates(&offer));
+        let remote_addrs: Vec<SocketAddr> = remote.iter().map(|c| c.addr).collect();
+        debug!(
+            session_id,
+            round = offer.round,
+            local_nat = ?ours.nat,
+            remote_nat = ?offer.nat,
+            remote_capabilities = ?offer.capabilities,
+            local_candidates = ours.candidates.len(),
+            remote_candidates = remote.len(),
+            local_groups = ours.groups.len(),
+            stun_successes = ours.stun_successes,
+            firewall_blocked = ours.firewall_blocked,
+            ?ours.addrs,
+            theirs = ?remote_addrs,
+            "the host offers a direct path"
+        );
+        let token: Token = rand::random();
+        let mut listening = pool.listen_with(token, &remote_addrs);
+        answer(DirectOffer {
+            round: offer.round,
+            addrs: ours.addrs.clone(),
+            cert: cert.fingerprint,
+            punch: Some(token),
+            observed: Some(ours.families),
+            nat: Some(ours.nat),
+            candidates: Some(ours.candidates.clone()),
+            capabilities: Some(DIRECT_CAP_ALL),
+        });
+        if remote_addrs.is_empty() {
+            diagnostics.failed(PathState::Unavailable);
+            continue;
+        }
+        let local_addrs: Vec<SocketAddr> = ours.candidates.iter().map(|c| c.addr).collect();
+        let plan = PunchPlan::new(
+            &remote,
+            offer.nat.unwrap_or(NatType::Unclassified),
+            ours.nat,
+            &local_addrs,
+        );
         let conn = {
-            let mut listening = punch.listen(&addrs);
-            answer(DirectOffer {
-                round: offer.round,
-                addrs: ours,
-                cert: cert.fingerprint,
-                punch: Some(listening.token),
-                observed: Some(families),
-            });
+            let connect = connect_pool(&pool, &cert, &offer, &mut listening, plan);
+            tokio::pin!(connect);
             tokio::select! {
-                c = connect(&endpoint, &cert, &offer, &addrs, &punch, &mut listening) => c,
+                c = &mut connect => c,
                 // 被控端已经开始下一轮了
                 o = offers.recv() => {
                     next = o;
@@ -276,16 +314,142 @@ pub(crate) async fn run(s: Session) {
     }
 }
 
+/// 多网卡/多候选/peer-reflexive 的 QUIC 直连竞速。
+async fn connect_pool(
+    pool: &DirectPool,
+    cert: &Cert,
+    host: &DirectOffer,
+    listening: &mut Listening,
+    plan: PunchPlan,
+) -> Result<Connection, PathState> {
+    let config = client_config(cert, host.cert).map_err(|_| PathState::Unavailable)?;
+    let initial = plan.initial_dials().to_vec();
+    // 先发一轮打洞包把本端 NAT 映射打开，再启动 QUIC 竞速；ticker 随后继续轮转。
+    for &to in &initial {
+        pool.send_all(to, host.punch);
+    }
+    let mut ticker = PunchTicker::new(plan);
+
+    // 第三项表示 peer-reflexive 插队地址：即使常规并发已满，也要优先启动它。
+    let mut pending: VecDeque<(u8, SocketAddr, bool)> = VecDeque::new();
+    let mut queued: HashSet<(u8, SocketAddr)> = HashSet::new();
+    for (i, addr) in initial.iter().copied().enumerate() {
+        for slot in pool.slots() {
+            if !family_compatible(slot.local, addr) {
+                continue;
+            }
+            if (slot.index == 0 || i < 8) && queued.insert((slot.index, addr)) {
+                pending.push_back((slot.index, addr, false));
+            }
+        }
+    }
+
+    let mut attempts: JoinSet<anyhow::Result<Connection>> = JoinSet::new();
+    let mut handshake = false;
+    let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
+    tokio::pin!(deadline);
+
+    loop {
+        fill_dials(&mut attempts, &mut pending, pool, &config);
+        enum Event {
+            Done(Option<Result<anyhow::Result<Connection>, tokio::task::JoinError>>),
+            Learned(SocketAddr),
+            Tick(Vec<SocketAddr>),
+            Deadline,
+        }
+        let event = tokio::select! {
+            done = attempts.join_next(), if !attempts.is_empty() => Event::Done(done),
+            Some(addr) = listening.learned.recv() => Event::Learned(addr),
+            targets = ticker.tick() => Event::Tick(targets),
+            _ = &mut deadline => Event::Deadline,
+        };
+        match event {
+            Event::Done(Some(Ok(Ok(conn)))) => return Ok(conn),
+            Event::Done(Some(Ok(Err(e)))) => {
+                handshake |= matches!(
+                    e.downcast_ref::<quinn::ConnectionError>(),
+                    Some(
+                        quinn::ConnectionError::TransportError(_)
+                            | quinn::ConnectionError::ConnectionClosed(_)
+                            | quinn::ConnectionError::ApplicationClosed(_)
+                            | quinn::ConnectionError::VersionMismatch
+                    )
+                );
+                debug!("direct candidate failed: {e:#}");
+            }
+            Event::Done(Some(Err(e))) => debug!("direct candidate task failed: {e}"),
+            Event::Done(None) => {}
+            Event::Learned(addr) => {
+                debug!(%addr, "learned peer-reflexive host address");
+                pool.send_all(addr, host.punch);
+                for slot in pool.slots() {
+                    if family_compatible(slot.local, addr) && queued.insert((slot.index, addr)) {
+                        pending.push_front((slot.index, addr, true));
+                    }
+                }
+            }
+            Event::Tick(targets) => {
+                for to in targets {
+                    pool.send_all(to, host.punch);
+                }
+            }
+            Event::Deadline => {
+                return Err(if handshake || listening.heard() {
+                    PathState::HandshakeFailed
+                } else {
+                    PathState::PunchFailed
+                });
+            }
+        }
+    }
+}
+
+fn fill_dials(
+    attempts: &mut JoinSet<anyhow::Result<Connection>>,
+    pending: &mut VecDeque<(u8, SocketAddr, bool)>,
+    pool: &DirectPool,
+    config: &ClientConfig,
+) {
+    loop {
+        let can_start = attempts.len() < MAX_CONCURRENT_DIALS
+            || (pending.front().is_some_and(|(_, _, learned)| *learned)
+                && attempts.len() < MAX_CONCURRENT_DIALS + MAX_LEARNED_DIALS);
+        if !can_start {
+            break;
+        }
+        let Some((slot, addr, _)) = pending.pop_front() else {
+            break;
+        };
+        let endpoint = pool.slots()[slot as usize].endpoint.clone();
+        let config = config.clone();
+        attempts.spawn(async move {
+            let conn = endpoint.connect_with(config, addr, SERVER_NAME)?.await?;
+            Ok(conn)
+        });
+    }
+}
+
+fn family_compatible(local: SocketAddr, remote: SocketAddr) -> bool {
+    if local.is_ipv4() {
+        remote.is_ipv4()
+    } else if local.ip().is_unspecified() {
+        true
+    } else {
+        remote.is_ipv6()
+    }
+}
+
 /// 先试公告的地址。打洞包来自不同端口时，立即把实际来源也加入竞速（借鉴 ICE 的 peer-reflexive
 /// candidate 和 triggered check，RFC 8445 §7.3.1.3–4）。所有候选共用一个截止时间和同一份证书校验。
 /// 先连上的胜出，其他连接随之取消（上面一条流也没开过，被控端不会选它们）。
+#[cfg(test)]
 async fn connect(
     endpoint: &Endpoint,
     cert: &Cert,
     host: &DirectOffer,
     addrs: &[SocketAddr],
-    punch: &Punch,
-    listening: &mut Listening<'_>,
+    punch: &super::Punch,
+    listening: &mut Listening,
 ) -> Result<Connection, PathState> {
     if addrs.is_empty() {
         return Err(PathState::Unavailable);
@@ -344,6 +508,7 @@ mod tests {
             cert: [0; 32],
             punch: None,
             observed: Some(3),
+            ..Default::default()
         };
         let mut report = PathReport {
             round: 1,
@@ -394,6 +559,7 @@ mod tests {
                 cert: [1; 32],
                 punch: Some([3; 16]),
                 observed: None,
+                ..Default::default()
             };
             let dial = connect(&ep, &cert, &offer, &addrs, &punch, &mut listener);
             tokio::pin!(dial);
@@ -463,6 +629,7 @@ mod tests {
             cert: host_cert.fingerprint,
             punch: Some(rand::random()),
             observed: Some(1),
+            ..Default::default()
         };
         // 被控端拿到的控制端端口也过期了。必须能从控制端回打的同一 socket 学到真实端口。
         let mut host_listener = sender.listen_with(offer.punch.unwrap(), &advertised);

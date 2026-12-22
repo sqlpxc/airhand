@@ -589,13 +589,56 @@ open_enum! {
     }
 }
 
+// STUN/中继探测得到的 NAT 行为分类。
+open_enum! {
+    pub enum NatType {
+        Unclassified = 0 => "unknown",
+        /// 没有 NAT，或者本机地址就是公网地址。
+        Open = 1 => "open",
+        /// 端点无关映射：不同目的地看到同一个公网 IP:port。
+        Cone = 2 => "cone",
+        /// 端点相关映射，但端口可预测（线性/顺序分配）。
+        LinearSymmetric = 3 => "linearSymmetric",
+        /// 端点相关映射，且 IP 或端口不可预测（含多出口 NAT）。
+        RandomSymmetric = 4 => "randomSymmetric",
+        /// UDP 出站被防火墙阻断。
+        Blocked = 5 => "blocked",
+    }
+}
+
+// 一个直连候选地址的来源（ICE 风格）。
+open_enum! {
+    pub enum CandidateKind {
+        Host = 0 => "host",
+        ServerReflexive = 1 => "srflx",
+        PeerReflexive = 2 => "prflx",
+        Relay = 3 => "relay",
+    }
+}
+
+/// 带类型和优先级的直连候选地址。
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DirectCandidate {
+    #[n(0)]
+    pub addr: SocketAddr,
+    #[n(1)]
+    pub kind: CandidateKind,
+    /// 越大越优先；相同地址取优先级最高的。
+    #[n(2)]
+    pub priority: u32,
+    /// 产生这个候选的本端 socket/候选组编号。
+    #[n(3)]
+    pub group: u8,
+}
+
 /// 一端的直连候选地址和证书（见模块说明的"直连"）
-#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Default)]
 pub struct DirectOffer {
     /// 第几轮（被控端发起，从 1 开始；控制端回答时照抄）
     #[n(0)]
     pub round: u32,
-    /// 本端的地址：服务器看到的公网地址、局域网地址……（最多 [`MAX_DIRECT_ADDRS`] 个）
+    /// 本端的地址：服务器看到的公网地址、局域网地址……（最多 [`MAX_DIRECT_ADDRS`] 个）。
+    /// 旧端只认识这个字段，新端优先使用 [`DirectOffer::candidates`]。
     #[n(1)]
     pub addrs: Vec<SocketAddr>,
     /// 本端直连用的 TLS 证书（临时生成的、自签名的）的 SHA-256：对面只认它
@@ -608,7 +651,30 @@ pub struct DirectOffer {
     /// 中转实际观察到的来源地址族：bit 0 为 IPv4，bit 1 为 IPv6。旧端不报告。
     #[n(4)]
     pub observed: Option<u8>,
+    /// 本端 NAT 类型（新端报告）。
+    #[n(5)]
+    pub nat: Option<NatType>,
+    /// 多 STUN / 多网卡 / peer-reflexive 候选（新端报告）。
+    #[n(6)]
+    pub candidates: Option<Vec<DirectCandidate>>,
+    /// 能力位，见 [`DIRECT_CAP_*`]（新端报告）。
+    #[n(7)]
+    pub capabilities: Option<u8>,
 }
+
+/// 能力位：接受 peer-reflexive 候选（来源 IP 可与公告 IP 不同）。
+pub const DIRECT_CAP_PRFLX: u8 = 1 << 0;
+/// 能力位：支持对线性对称 NAT 做端口预测。
+pub const DIRECT_CAP_PORT_PREDICTION: u8 = 1 << 1;
+/// 能力位：支持对随机对称 NAT 做随机端口探测。
+pub const DIRECT_CAP_RANDOM_PROBE: u8 = 1 << 2;
+/// 能力位：支持 UDP 防火墙探测。
+pub const DIRECT_CAP_FIREWALL_CHECK: u8 = 1 << 3;
+/// 本端实现的支持能力集合。
+pub const DIRECT_CAP_ALL: u8 = DIRECT_CAP_PRFLX
+    | DIRECT_CAP_PORT_PREDICTION
+    | DIRECT_CAP_RANDOM_PROBE
+    | DIRECT_CAP_FIREWALL_CHECK;
 
 open_enum! {
     /// 本轮直连进度和选路原因，不传本机的错误文字或地址。
@@ -640,8 +706,11 @@ pub struct PathReport {
     pub direct_us: Option<u32>,
 }
 
-/// [`DirectOffer`] 里最多这么多个地址（多出来的不用）
+/// [`DirectOffer::addrs`] 里最多这么多个地址（旧端兼容字段）。
 pub const MAX_DIRECT_ADDRS: usize = 8;
+
+/// [`DirectOffer::candidates`] 里最多这么多个候选（新端字段）。
+pub const MAX_DIRECT_CANDIDATES: usize = 32;
 
 impl HostMsg {
     /// 这条消息走哪条通道（见模块说明的"走哪条通道"）
@@ -2011,6 +2080,54 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
+        );
+    }
+
+    #[test]
+    fn nat_types_and_candidate_kinds_roundtrip() {
+        for nat in [
+            NatType::Unclassified,
+            NatType::Open,
+            NatType::Cone,
+            NatType::LinearSymmetric,
+            NatType::RandomSymmetric,
+            NatType::Blocked,
+        ] {
+            let wire = minicbor::to_vec(nat).unwrap();
+            assert_eq!(minicbor::decode::<NatType>(&wire).unwrap(), nat);
+            let json = serde_json::to_value(nat).unwrap();
+            assert_eq!(serde_json::from_value::<NatType>(json).unwrap(), nat);
+        }
+        for kind in [
+            CandidateKind::Host,
+            CandidateKind::ServerReflexive,
+            CandidateKind::PeerReflexive,
+            CandidateKind::Relay,
+        ] {
+            let wire = minicbor::to_vec(kind).unwrap();
+            assert_eq!(minicbor::decode::<CandidateKind>(&wire).unwrap(), kind);
+            let json = serde_json::to_value(kind).unwrap();
+            assert_eq!(serde_json::from_value::<CandidateKind>(json).unwrap(), kind);
+        }
+        assert_eq!(
+            serde_json::to_value(NatType::Unclassified).unwrap(),
+            serde_json::json!("unknown")
+        );
+        assert_eq!(
+            serde_json::to_value(NatType::LinearSymmetric).unwrap(),
+            serde_json::json!("linearSymmetric")
+        );
+        assert_eq!(
+            serde_json::to_value(CandidateKind::ServerReflexive).unwrap(),
+            serde_json::json!("srflx")
+        );
+        assert_eq!(
+            serde_json::from_str::<NatType>("99").unwrap(),
+            NatType::Unknown(99)
+        );
+        assert_eq!(
+            serde_json::from_str::<CandidateKind>("99").unwrap(),
+            CandidateKind::Unknown(99)
         );
     }
 }

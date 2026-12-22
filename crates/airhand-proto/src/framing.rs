@@ -539,6 +539,7 @@ mod tests {
             cert: [0xc5; 32],
             punch: None,
             observed: None,
+            ..Default::default()
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
@@ -553,6 +554,61 @@ mod tests {
         assert_eq!(c.lane(), SessionLane::Control);
         let back: ControllerMsg = next(&mut &encode(&c)[..]);
         assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == offer));
+
+        // 新字段：NAT 类型、带类型/优先级的候选、能力位。
+        use crate::session::{CandidateKind, DIRECT_CAP_ALL, DirectCandidate, NatType};
+        let offer = DirectOffer {
+            nat: Some(NatType::LinearSymmetric),
+            candidates: Some(vec![DirectCandidate {
+                addr: "203.0.113.9:50000".parse().unwrap(),
+                kind: CandidateKind::ServerReflexive,
+                priority: 9000,
+                group: 1,
+            }]),
+            capabilities: Some(DIRECT_CAP_ALL),
+            ..offer
+        };
+        let back: DirectOffer = minicbor::decode(&minicbor::to_vec(&offer).unwrap()).unwrap();
+        assert_eq!(back, offer);
+
+        // 旧端只认识前 5 个字段（数组长度更短）。
+        #[derive(minicbor::Encode, minicbor::Decode)]
+        struct LegacyOffer {
+            #[n(0)]
+            round: u32,
+            #[n(1)]
+            addrs: Vec<std::net::SocketAddr>,
+            #[cbor(n(2), with = "minicbor::bytes")]
+            cert: [u8; 32],
+            #[cbor(n(3), with = "minicbor::bytes")]
+            punch: Option<[u8; 16]>,
+            #[n(4)]
+            observed: Option<u8>,
+        }
+
+        // 旧端不认识后 3 个字段，也必须能跳过它们解出前 5 个字段。
+        let encoded_new = minicbor::to_vec(&offer).unwrap();
+        let old_reader: LegacyOffer = minicbor::decode(&encoded_new).unwrap();
+        assert_eq!(old_reader.round, offer.round);
+        assert_eq!(old_reader.addrs, offer.addrs);
+        assert_eq!(old_reader.cert, offer.cert);
+        assert_eq!(old_reader.punch, offer.punch);
+        assert_eq!(old_reader.observed, offer.observed);
+
+        // 旧端只发前 5 个字段（数组长度更短），新端必须把新字段当成 None。
+        let legacy = LegacyOffer {
+            round: 2,
+            addrs: vec!["203.0.113.10:5000".parse().unwrap()],
+            cert: [7; 32],
+            punch: Some([8; 16]),
+            observed: Some(1),
+        };
+        let decoded: DirectOffer = minicbor::decode(&minicbor::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(decoded.round, 2);
+        assert_eq!(decoded.addrs, legacy.addrs);
+        assert_eq!(decoded.nat, None);
+        assert_eq!(decoded.candidates, None);
+        assert_eq!(decoded.capabilities, None);
     }
 
     /// 新版本的控制端发了旧被控端不认识的输入事件：只跳过那一个，同一批里的其它照常执行

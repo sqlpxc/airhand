@@ -110,7 +110,7 @@ use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
 use bytes::Bytes;
-use quinn::{Connection, Endpoint};
+use quinn::Connection;
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -457,9 +457,8 @@ pub struct ConnectOptions {
 #[derive(Clone)]
 struct Live {
     conn: Connection,
-    /// 连服务器的 endpoint：直连也从它发起（同一个 socket，见 [`crate::direct`]）
-    endpoint: Endpoint,
-    punch: direct::Punch,
+    /// 连服务器的 endpoint 和额外网卡 socket 组成的直连池（见 [`crate::direct`]）
+    direct_pool: Arc<direct::DirectPool>,
     /// 被控端的通道、数据报按会话交给会话
     router: Arc<Router>,
     tx: mpsc::Sender<ClientMsg>,
@@ -778,8 +777,7 @@ impl ControllerService {
         let diagnostics = direct::controller::Diagnostics::new(policy);
         let direct = direct::controller::run(direct::controller::Session {
             diagnostics: diagnostics.clone(),
-            endpoint: live.endpoint.clone(),
-            punch: live.punch.clone(),
+            pool: live.direct_pool.clone(),
             session_id: grant.session_id,
             observed: grant.observed,
             paths: link.paths.clone(),
@@ -1220,14 +1218,21 @@ async fn run(inner: Arc<Inner>, report: Report) {
 
 async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
     let sig = net::connect_signal(&inner.cfg, Role::Controller, None).await?;
+    let direct_pool = Arc::new(direct::DirectPool::new(
+        sig.endpoint.clone(),
+        sig.punch.clone(),
+        None,
+        direct::StunConfig::from_env(),
+        direct::MAX_EXTRA_SOCKETS,
+        sig.conn.remote_address(),
+    )?);
     let (tx, mut rx) = mpsc::channel::<ClientMsg>(64);
     let pending: Pending = Arc::default();
     // 被控端的通道、数据报按会话 ID 交给会话（见模块说明的"通道和数据报"）
     let (router, _router): (_, OwnedTask<()>) = Router::start(&sig.conn);
     *inner.live.lock().unwrap() = Some(Live {
         conn: sig.conn.clone(),
-        endpoint: sig.endpoint.clone(),
-        punch: sig.punch.clone(),
+        direct_pool,
         router,
         tx,
         pending: pending.clone(),

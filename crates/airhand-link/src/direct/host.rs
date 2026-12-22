@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::RoutePolicy;
-use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg, PathReport, PathState};
+use airhand_proto::session::{
+    DIRECT_CAP_ALL, DirectOffer, HostDatagram, HostMsg, NatType, PathReport, PathState,
+};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
 use tokio::sync::{Notify, Semaphore, mpsc};
@@ -22,9 +24,12 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use super::Via;
+use super::pool::{self, DirectPool, MAX_EXTRA_SOCKETS};
+use super::punch::{PunchPlan, PunchTicker};
 use super::select::{PROBE_EVERY, Selector, Switch};
+use super::stun::StunConfig;
 use super::tls::{self, Cert};
-use super::{Punch, Via, candidates, usable};
 use crate::clock::now_us;
 use crate::host::{Acks, Outbox, Request};
 use crate::lanes::{Feed, accept_direct, open_lane};
@@ -36,11 +41,18 @@ const MAX_ARRIVING: usize = 8;
 /// 发了候选地址之后最多等控制端的回答这么久
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// 一轮完整打洞（公告候选 + 端口预测 + 随机探测）最多花这么久。
+const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 /// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+const RETRY_AFTER_FAILURE: [Duration; 4] = [
+    Duration::from_secs(3),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -52,8 +64,7 @@ struct HubState {
 
 /// 被控端和服务器的一条连接上的直连（见模块说明）
 pub struct DirectHub {
-    endpoint: Endpoint,
-    punch: Punch,
+    pool: Arc<DirectPool>,
     relay: Connection,
     cert: Cert,
     state: Mutex<HubState>,
@@ -92,20 +103,36 @@ impl DirectHub {
     /// 返回的任务丢掉时停止
     pub fn start(
         endpoint: &Endpoint,
-        punch: &Punch,
+        punch: &super::Punch,
         relay: &Connection,
     ) -> Result<(Arc<Self>, OwnedTask<()>)> {
         let cert = Cert::generate()?;
-        endpoint.set_server_config(Some(tls::server_config(&cert)?));
+        let server_config = tls::server_config(&cert)?;
+        let pool = Arc::new(DirectPool::new(
+            endpoint.clone(),
+            punch.clone(),
+            Some(server_config),
+            StunConfig::from_env(),
+            MAX_EXTRA_SOCKETS,
+            relay.remote_address(),
+        )?);
         let hub = Arc::new(Self {
-            endpoint: endpoint.clone(),
-            punch: punch.clone(),
+            pool: pool.clone(),
             relay: relay.clone(),
             cert,
             state: Mutex::default(),
             expected: Notify::new(),
         });
-        let task = OwnedTask(tokio::spawn(hub.clone().accept()));
+        let accept_hub = hub.clone();
+        let task = OwnedTask(tokio::spawn(async move {
+            let mut accepts = JoinSet::new();
+            for slot in pool.slots() {
+                let hub = accept_hub.clone();
+                let endpoint = slot.endpoint.clone();
+                accepts.spawn(async move { hub.accept_on(endpoint).await });
+            }
+            while accepts.join_next().await.is_some() {}
+        }));
         Ok((hub, task))
     }
 
@@ -121,9 +148,9 @@ impl DirectHub {
         (rx, Expecting(self.clone(), controller))
     }
 
-    async fn accept(self: Arc<Self>) {
+    async fn accept_on(self: Arc<Self>, endpoint: Endpoint) {
         let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
-        while let Some(incoming) = self.endpoint.accept().await {
+        while let Some(incoming) = endpoint.accept().await {
             let wanted = self.state.lock().unwrap().offering > 0;
             let permit = arriving.clone().try_acquire_owned();
             let (true, Ok(permit)) = (wanted, permit) else {
@@ -149,6 +176,9 @@ impl DirectHub {
         let fp = tls::peer_fingerprint(&conn).context("no client certificate")?;
         loop {
             let expected = self.expected.notified();
+            tokio::pin!(expected);
+            // 先登记 waiter 再检查表，避免检查完到 await 之间新会话注册时丢掉通知。
+            expected.as_mut().enable();
             let to = self.state.lock().unwrap().expecting.get(&fp).cloned();
             if let Some(to) = to {
                 return to.send(conn).await.ok().context("the session ended");
@@ -191,18 +221,19 @@ pub(crate) async fn run(mut s: Session) {
     loop {
         round += 1;
         let hub = s.link.hub.clone();
-        let (ours, families) = candidates(
-            &hub.endpoint,
-            &hub.punch,
-            &hub.relay,
-            s.link.observed,
-            round,
-        )
-        .await;
+        let candidates = hub
+            .pool
+            .gather_candidates(s.link.observed, hub.relay.remote_address(), round)
+            .await;
         debug!(
             session_id = s.session_id,
             round,
-            ?ours,
+            candidates = candidates.candidates.len(),
+            groups = candidates.groups.len(),
+            stun_successes = candidates.stun_successes,
+            firewall_blocked = candidates.firewall_blocked,
+            nat = ?candidates.nat,
+            ?candidates.addrs,
             "offering a direct path"
         );
         // 先开始接受再发：控制端一收到就会连过来
@@ -210,15 +241,18 @@ pub(crate) async fn run(mut s: Session) {
         let token = rand::random();
         let offer = DirectOffer {
             round,
-            addrs: ours,
+            addrs: candidates.addrs.clone(),
             cert: hub.cert.fingerprint,
             punch: Some(token),
-            observed: Some(families),
+            observed: Some(candidates.families),
+            nat: Some(candidates.nat),
+            candidates: Some(candidates.candidates.clone()),
+            capabilities: Some(DIRECT_CAP_ALL),
         };
         if s.out.send(&HostMsg::Direct(offer)).is_err() {
             return;
         }
-        let conn = establish(&mut s, round, token).await;
+        let conn = establish(&mut s, round, token, &candidates).await;
         drop(offering);
         let used = match conn {
             Ok((conn, first)) => {
@@ -272,6 +306,7 @@ async fn establish(
     s: &mut Session,
     round: u32,
     token: [u8; 16],
+    local: &pool::CandidateSet,
 ) -> Result<(Connection, RecvStream), PathState> {
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
@@ -287,19 +322,46 @@ async fn establish(
     .ok_or(PathState::NoAnswer)?;
     let hub = s.link.hub.clone();
     let (mut arrived, _expecting) = hub.expect(answer.cert);
-    let addrs = usable(&answer.addrs, &hub.endpoint);
-    if addrs.is_empty() {
+    let remote = pool::usable_candidates(&pool::offer_candidates(&answer));
+    let remote_addrs: Vec<SocketAddr> = remote.iter().map(|c| c.addr).collect();
+    if remote_addrs.is_empty() {
         return Err(PathState::Unavailable);
     }
-    debug!(session_id = s.session_id, ?addrs, "punching");
-    let mut listening = hub.punch.listen_with(token, &addrs);
-    let mut shots = hub.punch.shots(&addrs, answer.punch);
+    debug!(
+        session_id = s.session_id,
+        round,
+        local_nat = ?local.nat,
+        remote_nat = ?answer.nat,
+        remote_capabilities = ?answer.capabilities,
+        ?remote_addrs,
+        "punching"
+    );
+    let mut listening = hub.pool.listen_with(token, &remote_addrs);
+    let local_addrs: Vec<SocketAddr> = local.candidates.iter().map(|c| c.addr).collect();
+    let plan = PunchPlan::new(
+        &remote,
+        answer.nat.unwrap_or(NatType::Unclassified),
+        local.nat,
+        &local_addrs,
+    );
+    for &to in plan.initial_dials() {
+        hub.pool.send_all(to, answer.punch);
+    }
+    let mut ticker = PunchTicker::new(plan);
     let pick = chosen(&mut arrived);
     tokio::pin!(pick);
-    let result = tokio::time::timeout(CONNECT_TIMEOUT, async {
+    let result = tokio::time::timeout(PUNCH_TIMEOUT, async {
         loop {
             tokio::select! {
-                addr = shots.next(&mut listening.learned) => debug!(%addr, "punching the observed controller port"),
+                targets = ticker.tick() => {
+                    for to in targets {
+                        hub.pool.send_all(to, answer.punch);
+                    }
+                }
+                Some(addr) = listening.learned.recv() => {
+                    debug!(session_id = s.session_id, %addr, "learned peer-reflexive controller address");
+                    hub.pool.send_all(addr, answer.punch);
+                }
                 c = &mut pick => return c,
             }
         }

@@ -1,24 +1,71 @@
 //! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+#[cfg(test)]
 use std::net::SocketAddr;
 
+#[cfg(test)]
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
 use tracing::debug;
 
-/// 系统枚举可能阻塞。枚举失败时照样发中转观察到的地址和路由选出的地址。
-pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32) {
+/// 一块活动网卡上的可用地址。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct InterfaceAddr {
+    pub name: String,
+    pub ip: IpAddr,
+    pub is_p2p: bool,
+}
+
+/// 枚举活动网卡地址：普通网卡优先，其次点对点/VPN；同一层 IPv4 优先。
+pub(super) async fn active() -> Vec<InterfaceAddr> {
     let interfaces = tokio::task::spawn_blocking(if_addrs::get_if_addrs)
         .await
         .map_err(std::io::Error::other)
         .and_then(|r| r);
     match interfaces {
-        Ok(interfaces) => append(out, local, round, &interfaces),
-        Err(e) => debug!(%e, "couldn't enumerate network interfaces for the direct path"),
+        Ok(interfaces) => active_from(&interfaces),
+        Err(e) => {
+            debug!(%e, "couldn't enumerate network interfaces for the direct path");
+            Vec::new()
+        }
     }
 }
 
+/// 同步枚举，用在直连池创建时（只调用一次，不在高频路径上）。
+pub(super) fn active_blocking() -> Vec<InterfaceAddr> {
+    match if_addrs::get_if_addrs() {
+        Ok(interfaces) => active_from(&interfaces),
+        Err(e) => {
+            debug!(%e, "couldn't enumerate network interfaces for the direct path");
+            Vec::new()
+        }
+    }
+}
+
+fn active_from(interfaces: &[Interface]) -> Vec<InterfaceAddr> {
+    let mut out = Vec::new();
+    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+        let ip = iface.ip().to_canonical();
+        if ip.is_loopback() || !super::usable_ip(ip) {
+            continue;
+        }
+        out.push(InterfaceAddr {
+            name: iface.name.clone(),
+            ip,
+            is_p2p: iface.is_p2p(),
+        });
+    }
+    out.sort_by_key(|a| (a.is_p2p, a.ip.is_ipv6(), a.name.clone(), a.ip));
+    let mut seen = BTreeSet::new();
+    out.retain(|a| seen.insert(a.ip));
+    out
+}
+
+#[cfg(test)]
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {

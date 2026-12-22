@@ -2384,8 +2384,9 @@ async fn route_policy_controls_candidate_exchange_and_dual_stack_observations() 
         .await
         .unwrap();
         if route == RoutePolicy::RelayOnly {
-            // 只有测试和 accept 循环持有 hub，握手后未启动直连任务。
-            assert_eq!(Arc::strong_count(&hub), 2);
+            // 多网卡直连池会为每个本地 socket 启动 accept 循环；RelayOnly 时没有会话直连任务，
+            // 下面用一个陷阱地址确认控制端不会回打或发起 QUIC。
+            assert!(Arc::strong_count(&hub) >= 2);
             // 即使旧端仍发送一个提议，控制端也绝不能回打或发起 QUIC。
             let trap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
             io.out
@@ -2395,6 +2396,7 @@ async fn route_policy_controls_candidate_exchange_and_dual_stack_observations() 
                     cert: [1; 32],
                     punch: Some([2; 16]),
                     observed: None,
+                    ..Default::default()
                 }))
                 .unwrap();
             let mut buf = [0; 1500];
