@@ -31,7 +31,7 @@ const RANDOM_CONE_FALLBACK_EXTRA_PORTS: usize = 300;
 const BASE_BATCH: usize = 6;
 const EXTRA_BATCH: usize = 6;
 const MAX_INITIAL_DIALS: usize = 32;
-const RANDOM_BATCH: usize = 25;
+const RANDOM_BATCH: usize = 50;
 const EXTRA_PORT_BATCH: usize = 50;
 
 /// `RandomCone` 整个会话累计打洞时间上限，超过后退回中转。
@@ -40,7 +40,7 @@ pub(super) const RANDOM_CONE_TOTAL_BUDGET: Duration = Duration::from_secs(180);
 /// 各模式的窗口时长。只从这里取常量，不能由环境变量修改，保证两端一致。
 const DIRECT_WINDOW: Duration = Duration::from_secs(10);
 const LINEAR_WINDOW: Duration = Duration::from_secs(12);
-const RANDOM_CONE_WINDOW: Duration = Duration::from_secs(20);
+const RANDOM_CONE_WINDOW: Duration = Duration::from_secs(6);
 const RANDOM_LINEAR_WINDOW: Duration = Duration::from_secs(8);
 const BOTH_RANDOM_WINDOW: Duration = Duration::from_secs(8);
 const FALLBACK_WINDOW: Duration = Duration::from_secs(10);
@@ -1244,7 +1244,7 @@ mod tests {
             fallback_round: false,
             resources,
         });
-        assert_eq!(plan.budget().duration(), Duration::from_secs(20));
+        assert_eq!(plan.budget().duration(), Duration::from_secs(6));
         assert_eq!(plan.budget().extra_ports, 10);
         assert_eq!(plan.budget().total_budget, Some(RANDOM_CONE_TOTAL_BUDGET));
         let cone = PunchPlan::new(PunchInputs {
@@ -1260,7 +1260,7 @@ mod tests {
             fallback_round: false,
             resources,
         });
-        assert_eq!(cone.budget().duration(), Duration::from_secs(20));
+        assert_eq!(cone.budget().duration(), Duration::from_secs(6));
         assert_eq!(cone.budget().random_targets, 50);
         assert_eq!(cone.budget().random_batch, 4);
     }
@@ -1319,13 +1319,13 @@ mod tests {
             simple_plan(NatType::RandomSymmetric, NatType::Cone, false)
                 .budget()
                 .duration(),
-            Duration::from_secs(20)
+            Duration::from_secs(6)
         );
         assert_eq!(
             simple_plan(NatType::Cone, NatType::RandomSymmetric, false)
                 .budget()
                 .duration(),
-            Duration::from_secs(20)
+            Duration::from_secs(6)
         );
         let rl1 = simple_plan(NatType::RandomSymmetric, NatType::LinearSymmetric, false);
         let rl2 = simple_plan(NatType::LinearSymmetric, NatType::RandomSymmetric, false);

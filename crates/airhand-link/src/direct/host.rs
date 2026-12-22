@@ -51,11 +51,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 /// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试。
 /// 长窗口模式（RandomCone 60s）失败后的间隔已收紧，避免总等待过长。
-const RETRY_AFTER_FAILURE: [Duration; 4] = [
+const RETRY_AFTER_FAILURE: [Duration; 5] = [
+    Duration::from_secs(1),
     Duration::from_secs(2),
+    Duration::from_secs(3),
     Duration::from_secs(5),
-    Duration::from_secs(10),
-    Duration::from_secs(20),
+    Duration::from_secs(8),
 ];
 
 /// 到达的直连连接，以及它落在哪个动态额外端口上（若落在额外端口上，需要把 slot 留给连接）。
