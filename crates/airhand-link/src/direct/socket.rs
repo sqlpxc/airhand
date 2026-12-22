@@ -732,6 +732,8 @@ pub(crate) mod test_net {
         ConeAddressRestricted,
         /// 端点相关映射：每个目的地分配一个新的公网端口。
         RandomSymmetric,
+        /// 端点相关映射 + 地址受限过滤：每个目的地分配新公网端口，只按来源 IP 过滤。
+        RandomSymmetricAddressRestricted,
     }
 
     #[derive(Clone)]
@@ -816,7 +818,7 @@ pub(crate) mod test_net {
                     );
                     return public;
                 }
-                NatMode::RandomSymmetric => {
+                NatMode::RandomSymmetric | NatMode::RandomSymmetricAddressRestricted => {
                     let port = preferred_port.unwrap_or_else(|| alloc_port(&mut net, None));
                     SocketAddr::new(public_ips[0], port)
                 }
@@ -849,7 +851,9 @@ pub(crate) mod test_net {
                     NatMode::Open
                     | NatMode::ConePortRestricted
                     | NatMode::ConeAddressRestricted => node.single,
-                    NatMode::RandomSymmetric => node.mappings.get(&dest).copied(),
+                    NatMode::RandomSymmetric | NatMode::RandomSymmetricAddressRestricted => {
+                        node.mappings.get(&dest).copied()
+                    }
                 };
                 (node.mode, node.public_ips.clone(), existing)
             };
@@ -873,7 +877,7 @@ pub(crate) mod test_net {
                             node.single = Some(source_public);
                         }
                     }
-                    NatMode::RandomSymmetric => {
+                    NatMode::RandomSymmetric | NatMode::RandomSymmetricAddressRestricted => {
                         node.mappings.insert(dest, source_public);
                     }
                 }
@@ -894,7 +898,8 @@ pub(crate) mod test_net {
                             .allowed
                             .get(&dest)
                             .is_some_and(|set| set.contains(&source_public)),
-                        NatMode::ConeAddressRestricted => target
+                        NatMode::ConeAddressRestricted
+                        | NatMode::RandomSymmetricAddressRestricted => target
                             .allowed
                             .get(&dest)
                             .is_some_and(|set| set.iter().any(|a| a.ip() == source_public.ip())),

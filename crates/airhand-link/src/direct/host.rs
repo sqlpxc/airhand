@@ -50,7 +50,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 /// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试。
-/// 长窗口模式（RandomCone 60s）失败后的间隔已收紧，避免总等待过长。
+/// 随机类窗口（RandomCone/BothRandom 6s）失败后的间隔已收紧，避免总等待过长。
 const RETRY_AFTER_FAILURE: [Duration; 5] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -311,7 +311,7 @@ pub(crate) async fn run(mut s: Session) {
                 if random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
                     info!(
                         session_id = s.session_id,
-                        "random-cone punch budget exhausted, staying on the relay"
+                        "punch budget exhausted, staying on the relay"
                     );
                     return;
                 }
@@ -373,7 +373,9 @@ async fn establish(
     let plan = plan_for_offer(local, &answer, fallback_round);
     let mode = plan.mode();
     let budget = plan.budget();
-    if mode == PunchMode::RandomCone && *random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
+    if matches!(mode, PunchMode::RandomCone | PunchMode::BothRandom)
+        && *random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET
+    {
         return Err(PathState::Unavailable);
     }
     debug!(
@@ -472,7 +474,7 @@ async fn establish(
         }
     }).await.ok().flatten();
     extra_accepts.abort_all();
-    if mode == PunchMode::RandomCone {
+    if matches!(mode, PunchMode::RandomCone | PunchMode::BothRandom) {
         *random_cone_spent += started.elapsed();
     }
     result.ok_or_else(|| {

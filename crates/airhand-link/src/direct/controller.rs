@@ -274,11 +274,13 @@ pub(crate) async fn run(s: Session) {
             diagnostics.failed(PathState::Unavailable);
             continue;
         }
-        if mode == PunchMode::RandomCone && random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
+        if matches!(mode, PunchMode::RandomCone | PunchMode::BothRandom)
+            && random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET
+        {
             info!(
                 session_id,
                 round = offer.round,
-                "random-cone punch budget exhausted, staying on the relay"
+                "punch budget exhausted, staying on the relay"
             );
             diagnostics.failed(PathState::Unavailable);
             continue;
@@ -300,7 +302,7 @@ pub(crate) async fn run(s: Session) {
         let (conn, keep) = match conn {
             Ok(c) => c,
             Err(state) => {
-                if mode == PunchMode::RandomCone {
+                if matches!(mode, PunchMode::RandomCone | PunchMode::BothRandom) {
                     random_cone_spent += started.elapsed();
                 }
                 failures = failures.saturating_add(1);

@@ -42,7 +42,10 @@ const DIRECT_WINDOW: Duration = Duration::from_secs(10);
 const LINEAR_WINDOW: Duration = Duration::from_secs(12);
 const RANDOM_CONE_WINDOW: Duration = Duration::from_secs(6);
 const RANDOM_LINEAR_WINDOW: Duration = Duration::from_secs(8);
-const BOTH_RANDOM_WINDOW: Duration = Duration::from_secs(8);
+const BOTH_RANDOM_WINDOW: Duration = Duration::from_secs(6);
+/// BothRandom 两端都是随机映射，每个探测包都会新建一条 NAT 映射；
+/// 限制每批随机探测数量，避免短时间内在路由器上堆积大量映射。
+const BOTH_RANDOM_RANDOM_BATCH: usize = 20;
 const FALLBACK_WINDOW: Duration = Duration::from_secs(10);
 const BLOCKED_FALLBACK_WINDOW: Duration = Duration::from_secs(8);
 const LEGACY_WINDOW: Duration = Duration::from_secs(12);
@@ -207,8 +210,10 @@ fn budget_for(
         PunchMode::RandomLinear => b.predicted_targets = MAX_PREDICTED_TARGETS,
         PunchMode::BothRandom => {
             b.predicted_targets = 16;
-            b.random_targets = resources.random_probes(false).min(16);
-            b.random_batch = resources.random_batch();
+            b.extra_ports = resources.extra_ports(fallback_round);
+            b.random_targets = resources.random_probes(remote_multi_socket);
+            b.random_batch = resources.random_batch().min(BOTH_RANDOM_RANDOM_BATCH);
+            b.total_budget = Some(RANDOM_CONE_TOTAL_BUDGET);
         }
         PunchMode::Fallback => {
             b.predicted_targets = 16;
@@ -255,6 +260,7 @@ pub(super) struct SelectedPairInfo {
 }
 
 pub(super) struct PunchInputs<'a> {
+    pub round: u32,
     pub local_candidates: &'a [DirectCandidate],
     pub local_group_nats: &'a [CandidateGroupNat],
     pub local_nat: NatType,
@@ -334,9 +340,17 @@ impl PunchPlan {
 
         let local_nat = pair.a_nat;
         let remote_nat = pair.b_nat;
-        let mode = mode_for(local_nat, remote_nat);
+        let selected_mode = mode_for(local_nat, remote_nat);
+        // Direct 第一轮失败后，后续轮次升级为组合计划：保留 base 候选，同时两端
+        // 开额外端口并做随机探测。round 来自双方同一轮提议，保证两端计划一致。
+        let mode = if selected_mode == PunchMode::Direct && inputs.round >= 2 {
+            PunchMode::BothRandom
+        } else {
+            selected_mode
+        };
         let random_side = mode == PunchMode::RandomCone && local_nat == NatType::RandomSymmetric;
         let cone_side = mode == PunchMode::RandomCone && local_nat == NatType::Cone;
+        let both_random = mode == PunchMode::BothRandom;
         let remote_multi = inputs.remote_capabilities & DIRECT_CAP_MULTI_SOCKET != 0;
         let mut budget = budget_for(
             mode,
@@ -371,15 +385,7 @@ impl PunchPlan {
             if pair.b.kind == CandidateKind::Host
                 || super::is_private_host_ip(remote_selected.ip())
             {
-                let public: Vec<SocketAddr> = remote
-                    .iter()
-                    .filter(|c| {
-                        c.group == pair.b.group
-                            && c.kind != CandidateKind::Relay
-                            && !super::is_private_host_ip(c.addr.ip())
-                    })
-                    .map(|c| canonical(c.addr))
-                    .collect();
+                let public = public_targets_in_group(&remote, pair.b.group);
                 if public.is_empty() {
                     vec![remote_selected]
                 } else {
@@ -402,6 +408,21 @@ impl PunchPlan {
         targets.dedup();
         targets.truncate(budget.base_targets);
         let base = targets;
+
+        let both_random_extra_targets = if both_random {
+            if super::is_private_host_ip(remote_selected.ip()) {
+                let public = public_targets_in_group(&remote, pair.b.group);
+                if public.is_empty() {
+                    None
+                } else {
+                    Some(public)
+                }
+            } else {
+                Some(vec![remote_selected])
+            }
+        } else {
+            None
+        };
 
         let srflx = srflx_ports_by_ip(&remote);
         let cone_groups = if cone_side {
@@ -481,13 +502,21 @@ impl PunchPlan {
             }
         }
 
-        let (extra_bind, extra_targets) = if random_side {
-            if let Some(bind) = group_bind {
-                budget.extra_ports = budget.extra_ports.min(usize::from(u16::MAX));
-                (Some(bind), base.clone())
-            } else {
-                budget.extra_ports = 0;
-                (None, Vec::new())
+        let extra_targets_for_mode = if random_side {
+            Some(base.clone())
+        } else {
+            both_random_extra_targets
+        };
+        let (extra_bind, extra_targets) = if random_side || both_random {
+            match (group_bind, extra_targets_for_mode) {
+                (Some(bind), Some(targets)) if !targets.is_empty() => {
+                    budget.extra_ports = budget.extra_ports.min(usize::from(u16::MAX));
+                    (Some(bind), targets)
+                }
+                _ => {
+                    budget.extra_ports = 0;
+                    (None, Vec::new())
+                }
             }
         } else {
             budget.extra_ports = 0;
@@ -639,6 +668,7 @@ pub(super) fn plan_for_offer(
     let local_bind = local.group_bind_map();
     let remote_group_nats = pool::offer_group_nats(offer);
     PunchPlan::new(PunchInputs {
+        round: offer.round,
         local_candidates: &local.candidates,
         local_group_nats: &local_group_nats,
         local_nat: local.nat,
@@ -832,6 +862,18 @@ fn pair_score(
         + (a.priority as i64 + b.priority as i64) * 10
         + counts * 100
         + (nat_bonus(a_nat) + nat_bonus(b_nat)) * 1_000
+}
+
+fn public_targets_in_group(remote: &[DirectCandidate], group: u8) -> Vec<SocketAddr> {
+    remote
+        .iter()
+        .filter(|c| {
+            c.group == group
+                && c.kind != CandidateKind::Relay
+                && !super::is_private_host_ip(c.addr.ip())
+        })
+        .map(|c| canonical(c.addr))
+        .collect()
 }
 
 fn usable(candidates: &[DirectCandidate]) -> Vec<DirectCandidate> {
@@ -1180,6 +1222,26 @@ mod tests {
         local: &[DirectCandidate],
         remote: &[DirectCandidate],
     ) -> PunchPlan {
+        plan_with_round(
+            local_nat,
+            remote_nat,
+            remote_caps,
+            fallback_round,
+            1,
+            local,
+            remote,
+        )
+    }
+
+    fn plan_with_round(
+        local_nat: NatType,
+        remote_nat: NatType,
+        remote_caps: u8,
+        fallback_round: bool,
+        round: u32,
+        local: &[DirectCandidate],
+        remote: &[DirectCandidate],
+    ) -> PunchPlan {
         let local_group_nats = vec![group_nat(0, local_nat)];
         let remote_group_nats = if remote_caps & DIRECT_CAP_GROUP_NATS != 0 {
             vec![group_nat(0, remote_nat)]
@@ -1193,6 +1255,7 @@ mod tests {
         let mut group_bind = HashMap::new();
         group_bind.insert(0u8, "127.0.0.1:0".parse().unwrap());
         PunchPlan::new(PunchInputs {
+            round,
             local_candidates: local,
             local_group_nats: &local_group_nats,
             local_nat,
@@ -1216,6 +1279,121 @@ mod tests {
         plan_with(local_nat, remote_nat, DIRECT_CAP_ALL, fallback, &local, &remote)
     }
 
+    fn both_random_plan(fallback_round: bool) -> PunchPlan {
+        let local = vec![candidate("192.168.1.2:5000", CandidateKind::Host)];
+        let remote = vec![candidate("203.0.113.9:5000", CandidateKind::ServerReflexive)];
+        plan_with(
+            NatType::RandomSymmetric,
+            NatType::RandomSymmetric,
+            DIRECT_CAP_ALL,
+            fallback_round,
+            &local,
+            &remote,
+        )
+    }
+
+    #[test]
+    fn both_random_uses_joint_budget() {
+        let plan = both_random_plan(false);
+        assert_eq!(plan.mode(), PunchMode::BothRandom);
+        assert_eq!(plan.budget().duration(), Duration::from_secs(6));
+        assert_eq!(plan.budget().random_targets, 500);
+        assert_eq!(plan.budget().random_batch, 20);
+        assert_eq!(plan.budget().total_budget, Some(RANDOM_CONE_TOTAL_BUDGET));
+
+        let fallback = both_random_plan(true);
+        assert_eq!(fallback.mode(), PunchMode::BothRandom);
+        assert_eq!(fallback.budget().duration(), Duration::from_secs(6));
+        assert_eq!(fallback.budget().random_targets, 500);
+        assert_eq!(fallback.budget().random_batch, 20);
+        assert_eq!(fallback.budget().total_budget, Some(RANDOM_CONE_TOTAL_BUDGET));
+    }
+
+    #[test]
+    fn both_random_plan_opens_extra_sockets_and_probes_random_ports() {
+        let plan = both_random_plan(false);
+        assert_eq!(plan.budget().extra_ports, 150);
+        assert_eq!(plan.extra_bind(), Some("127.0.0.1:0".parse().unwrap()));
+        assert_eq!(
+            plan.extra_targets(),
+            &["203.0.113.9:5000".parse().unwrap()]
+        );
+        assert_eq!(plan.random().len(), 500);
+        assert!(plan.initial_dials().contains(&"203.0.113.9:5000".parse().unwrap()));
+
+        let fallback = both_random_plan(true);
+        assert_eq!(fallback.budget().extra_ports, 300);
+    }
+
+    #[tokio::test]
+    async fn both_random_ticker_emits_extra_and_random_batches() {
+        let plan = both_random_plan(false);
+        let mut ticker = PunchTicker::new(plan);
+        let _ = ticker.tick().await;
+        let batch = ticker.tick().await;
+        assert!(batch.extra_step.is_some());
+        assert_eq!(batch.random.len(), 20);
+    }
+
+    #[test]
+    fn direct_failure_escalates_to_combined_plan_from_round_two() {
+        let local = vec![candidate("192.168.1.2:5000", CandidateKind::Host)];
+        let remote = vec![
+            candidate("203.0.113.9:5000", CandidateKind::ServerReflexive),
+            candidate("192.168.1.20:5000", CandidateKind::Host),
+        ];
+
+        let first = plan_with_round(
+            NatType::Cone,
+            NatType::Cone,
+            DIRECT_CAP_ALL,
+            false,
+            1,
+            &local,
+            &remote,
+        );
+        assert_eq!(first.mode(), PunchMode::Direct);
+        assert_eq!(first.budget().duration(), Duration::from_secs(10));
+        assert_eq!(first.budget().extra_ports, 0);
+        assert!(first.random().is_empty());
+        assert!(first.extra_bind().is_none());
+
+        let second = plan_with_round(
+            NatType::Cone,
+            NatType::Cone,
+            DIRECT_CAP_ALL,
+            false,
+            2,
+            &local,
+            &remote,
+        );
+        assert_eq!(second.mode(), PunchMode::BothRandom);
+        assert_eq!(second.budget().duration(), Duration::from_secs(6));
+        assert_eq!(second.budget().extra_ports, 150);
+        assert_eq!(second.budget().random_targets, 500);
+        assert_eq!(second.budget().random_batch, 20);
+        assert_eq!(second.budget().total_budget, Some(RANDOM_CONE_TOTAL_BUDGET));
+        assert_eq!(second.extra_bind(), Some("127.0.0.1:0".parse().unwrap()));
+        assert_eq!(
+            second.extra_targets(),
+            &["203.0.113.9:5000".parse().unwrap()]
+        );
+        assert_eq!(second.random().len(), 500);
+        assert!(second.base().contains(&"203.0.113.9:5000".parse().unwrap()));
+        assert!(second.base().contains(&"192.168.1.20:5000".parse().unwrap()));
+
+        let fallback = plan_with_round(
+            NatType::Cone,
+            NatType::Cone,
+            DIRECT_CAP_ALL,
+            true,
+            2,
+            &local,
+            &remote,
+        );
+        assert_eq!(fallback.budget().extra_ports, 300);
+    }
+
     #[test]
     fn resource_overrides_do_not_change_punch_window() {
         let local = vec![candidate("192.168.1.2:5000", CandidateKind::Host)];
@@ -1232,6 +1410,7 @@ mod tests {
             batch: Some(4),
         };
         let plan = PunchPlan::new(PunchInputs {
+            round: 1,
             local_candidates: &local,
             local_group_nats: &local_group_nats,
             local_nat: NatType::RandomSymmetric,
@@ -1248,6 +1427,7 @@ mod tests {
         assert_eq!(plan.budget().extra_ports, 10);
         assert_eq!(plan.budget().total_budget, Some(RANDOM_CONE_TOTAL_BUDGET));
         let cone = PunchPlan::new(PunchInputs {
+            round: 1,
             local_candidates: &local,
             local_group_nats: &remote_group_nats,
             local_nat: NatType::Cone,
