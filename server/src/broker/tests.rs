@@ -26,6 +26,7 @@ use super::registry::MAX_WAITING;
 use super::tokens::{ct_eq, hmac_sha256};
 use super::*;
 
+mod device_presence;
 mod relay_bench;
 
 /// 认得所有控制端的被控端（测试用：省掉配对）
@@ -313,6 +314,7 @@ async fn the_client_reports_the_servers_signal_version() {
             &ServerHello {
                 version,
                 file_limit: None,
+                observed: None,
             },
         )
         .await
@@ -634,11 +636,38 @@ async fn controller_service_waits_for_the_host() {
             r => break r,
         }
     };
-    let token = Some(first.unwrap().resume);
+    let device = airhand_proto::signal::WatchedDevice {
+        code: id.code,
+        resume: first.unwrap().resume,
+    };
+    let token = Some(device.resume);
+    // 同一条信令连接上，设备列表和等待重连各收各的通知，列表不占用重连名额。
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel();
+    svc.watch_devices(1, vec![device], move |s| {
+        let _ = status_tx.send(s.clone());
+    })
+    .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .online,
+        [id.code]
+    );
 
     host_conn.close(VarInt::from_u32(0), b"");
     wait_until("the host is gone", || broker.stats().hosts == 0).await;
     host.abort();
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .offline,
+        [id.code]
+    );
+    assert_eq!(waiter_count(&broker), 0);
     for _ in 0..FAIL_LIMIT {
         broker.record_failure(ip);
     }
@@ -653,7 +682,64 @@ async fn controller_service_waits_for_the_host() {
         .expect("host_online wasn't called")
         .unwrap();
     assert_eq!(code, id.code);
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .online,
+        [id.code]
+    );
     assert!(connect(token).await.is_ok());
+}
+
+/// 设备操作走正常的加密中转，控制端等待明确的回执而不是把握手成功当作操作成功。
+#[tokio::test]
+async fn device_action_waits_for_the_host_result() {
+    use airhand_proto::handshake::{DeviceAction, SessionMode};
+    use airhand_proto::session::{DeviceActionStatus, HostMsg};
+
+    let (broker, cfg) = start().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let (router, _router) = Router::start(&host.conn);
+    let gate = KnownGate(Identity::generate());
+    let key = secure::hex(gate.0.public());
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let connected = ready.clone();
+    let svc = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(move |s| {
+            if matches!(s, airhand_link::ServerState::Connected) {
+                connected.notify_one();
+            }
+        }),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    timeout(Duration::from_secs(5), ready.notified())
+        .await
+        .unwrap();
+    let code = id.code.to_string();
+    let request = svc.device_action(&code, &key, None, DeviceAction::LockScreen);
+    let reply = async {
+        let msg = next(&mut host).await;
+        let (inc, _kick) = incoming(&host, &router, id.code, msg);
+        let (mut io, admitted) = HostStreams::open(&inc, 1, 1, &gate).await.unwrap();
+        assert_eq!(
+            admitted.mode,
+            SessionMode::DeviceAction(DeviceAction::LockScreen)
+        );
+        assert!(io.files.is_none());
+        io.incoming.confirmation().await.unwrap();
+        io.out
+            .send(&HostMsg::DeviceAction(DeviceActionStatus::Unavailable))
+            .unwrap();
+        io.close(inc.session_id, Ok(())).await.unwrap();
+    };
+    let (result, ()) = tokio::join!(request, reply);
+    assert_eq!(result, Ok(DeviceActionStatus::Unavailable));
+    wait_until("one-shot session closed", || broker.stats().sessions == 0).await;
 }
 
 /// 未知视频编码仍经过真实控制端会话转发给界面并确认；后面的已知帧继续接收。
@@ -2190,6 +2276,160 @@ async fn released_codes_cannot_be_reclaimed() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// 两个地址族同端口、同证书的真实中转。系统禁用 IPv6 时仍验证仅中转和单栈回退。
+async fn local_relay() -> (LinkConfig, bool) {
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let key = PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der()).into();
+    let config = crate::server_config(vec![ck.cert.der().clone()], key).unwrap();
+    let socket = crate::bind_relay("", 0).unwrap();
+    let addr = socket.local_addr().unwrap();
+    let port = addr.port();
+    let name = format!("localhost:{port}");
+    let local: Vec<_> = tokio::net::lookup_host(&name).await.unwrap().collect();
+    let dual = addr.is_ipv6()
+        && local.iter().any(SocketAddr::is_ipv6)
+        && local.iter().any(SocketAddr::is_ipv4);
+    let ep = quinn::Endpoint::new(
+        Default::default(),
+        Some(config),
+        socket,
+        quinn::default_runtime().unwrap(),
+    )
+    .unwrap();
+    let broker = Broker::new(test_config(None)).unwrap();
+    tokio::spawn(async move {
+        while let Some(c) = ep.accept().await {
+            if c.remote_address().ip().to_canonical().is_loopback() {
+                tokio::spawn(broker.clone().handle_incoming(c));
+            } else {
+                c.ignore();
+            }
+        }
+    });
+    let server = if dual {
+        name
+    } else {
+        format!("127.0.0.1:{port}")
+    };
+    (LinkConfig::new(server, "", "test", "test").unwrap(), dual)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn route_policy_controls_candidate_exchange_and_dual_stack_observations() {
+    use airhand_link::direct::{DirectHub, HostLink, controller::RouteStats};
+    use airhand_proto::handshake::RoutePolicy;
+    use airhand_proto::session::{DirectOffer, HostMsg, PathState};
+
+    struct Ui(watch::Sender<Option<RouteStats>>);
+    impl SessionUi for Ui {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, e: SessionEvent) -> Result<(), UiClosed> {
+            if let SessionEvent::Stats { route, .. } = e {
+                self.0.send_replace(Some(route));
+            }
+            Ok(())
+        }
+    }
+    let (cfg, dual) = local_relay().await;
+    let (mut host, id) = register(&cfg, None).await;
+    let (hub, _hub) = DirectHub::start(&host.endpoint, &host.punch, &host.conn).unwrap();
+    let (router, _router) = Router::start(&host.conn);
+    let gate = KnownGate(Identity::generate());
+    let svc = ControllerService::start(
+        Arc::new(cfg),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    for route in [RoutePolicy::RelayOnly, RoutePolicy::PreferDirect] {
+        let (tx, mut stats) = watch::channel(None);
+        let ui = Arc::new(Ui(tx));
+        let connect = async {
+            loop {
+                let opts = ConnectOptions {
+                    route,
+                    ..Default::default()
+                };
+                match svc
+                    .connect(&id.code.to_string(), opts, ui.clone(), Frontend::Browser)
+                    .await
+                {
+                    Err(Problem::NotConnected) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await
+                    }
+                    r => break r.unwrap(),
+                }
+            }
+        };
+        let accept = async {
+            let msg = next(&mut host).await;
+            let ServerMsg::Incoming { observed, .. } = msg else {
+                panic!("expected Incoming")
+            };
+            let (mut inc, kick) = incoming(&host, &router, id.code, msg);
+            inc.direct = Some(HostLink {
+                hub: hub.clone(),
+                observed,
+            });
+            let (io, _) = HostStreams::open(&inc, 2, 16, &gate).await.unwrap();
+            io.started().notify_one();
+            (io, kick)
+        };
+        let (_, (io, _kick)) = timeout(Duration::from_secs(10), async {
+            tokio::join!(connect, accept)
+        })
+        .await
+        .unwrap();
+        if route == RoutePolicy::RelayOnly {
+            // 只有测试和 accept 循环持有 hub，握手后未启动直连任务。
+            assert_eq!(Arc::strong_count(&hub), 2);
+            // 即使旧端仍发送一个提议，控制端也绝不能回打或发起 QUIC。
+            let trap = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            io.out
+                .send(&HostMsg::Direct(DirectOffer {
+                    round: 1,
+                    addrs: vec![trap.local_addr().unwrap()],
+                    cert: [1; 32],
+                    punch: Some([2; 16]),
+                    observed: None,
+                }))
+                .unwrap();
+            let mut buf = [0; 1500];
+            assert!(
+                timeout(Duration::from_millis(1200), trap.recv_from(&mut buf))
+                    .await
+                    .is_err()
+            );
+            let s = stats.borrow().unwrap();
+            assert_eq!(s.state, PathState::RelayOnly);
+            assert_eq!(s.local_observed, None);
+        } else {
+            let ready = timeout(
+                Duration::from_secs(8),
+                stats.wait_for(|s| {
+                    s.is_some_and(|s| {
+                        s.state == PathState::Direct
+                            && s.direct_ms.is_some()
+                            && s.relay_ms.is_some()
+                    })
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert_eq!(ready.policy, route);
+            assert!(matches!(ready.family, Some(4 | 6)));
+            let families = Some(if dual { 3 } else { 1 });
+            assert_eq!(ready.local_observed, families);
+            assert_eq!(ready.peer_observed, families);
+        }
+    }
+}
+
 /// 直连：两端在服务器之外打通一条路，画面换到直连上（控制端的统计里 direct 为 true），控制消息照常；
 /// 直连突然断了（被控端的 socket 只往服务器发）：画面马上改回中转、要一个关键帧，控制端不再等断在直连上的帧，
 /// 画面接着来；直连恢复之后再换回去。整个过程中画面的序号只增不减，跳过了帧的地方界面拿到的是关键帧
@@ -2298,14 +2538,14 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     assert_eq!((st.sessions, st.starting), (1, 0));
     let paths = Arc::new(Paths::default());
     io.incoming.set_acks(paths.clone());
-    // 会话开始了（发了 Hello）：开始建直连
-    io.started().notify_one();
-
-    // 被控端：每 20 ms 一帧，控制端要关键帧时下一帧是关键帧；每 200 ms 发一条提示（控制消息）
+    // 先在中转上发一帧静止画面。直连通了、选路改变时不会有新帧来刷新统计。
+    let started = io.started();
+    let moving = Arc::new(AtomicBool::new(false));
+    // 画面动起来之后每 20 ms 一帧，控制端要关键帧时下一帧是关键帧；每 200 ms 发一条提示（控制消息）
     let keyframes = Arc::new(AtomicU32::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let pump = {
-        let (keyframes, stop) = (keyframes.clone(), stop.clone());
+        let (keyframes, stop, moving) = (keyframes.clone(), stop.clone(), moving.clone());
         tokio::spawn(async move {
             let mut seq = 0u32;
             let mut key = true;
@@ -2321,6 +2561,9 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
                         None => break,
                     },
                     _ = tick.tick() => {
+                        if seq > 0 && !moving.load(Ordering::Relaxed) {
+                            continue;
+                        }
                         seq += 1;
                         let header = VideoHeader {
                             seq,
@@ -2352,9 +2595,9 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     };
     // 控制端：每一帧都确认，序号只增不减
     let svc = Arc::new(svc);
-    let frames = Arc::new(AtomicU32::new(0));
+    let (received_frames, mut frames) = watch::channel(0u32);
     let checker = {
-        let (svc, frames, sid) = (svc.clone(), frames.clone(), info.sid);
+        let (svc, sid) = (svc.clone(), info.sid);
         tokio::spawn(async move {
             let mut last = 0u32;
             while let Some(p) = received.recv().await {
@@ -2369,7 +2612,7 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
                     h.seq
                 );
                 last = h.seq;
-                frames.fetch_add(1, Ordering::Relaxed);
+                received_frames.send_modify(|n| *n += 1);
                 let _ = svc.ack(sid, 0, h.seq);
             }
         })
@@ -2384,10 +2627,14 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
         .unwrap();
     };
 
-    // 本机上直连比中转快：画面换到直连上
+    wait_for(&mut direct, false, 5).await;
+    started.notify_one();
+    // 本机上直连比中转快：即便最后一帧还来自中转，下一帧和声音也已经改走直连。
     wait_for(&mut direct, true, 10).await;
+    assert_eq!(*frames.borrow(), 1);
     assert_eq!(paths.lost.load(Ordering::Relaxed), 0);
     assert!(paths.changed.load(Ordering::Relaxed) >= 1);
+    moving.store(true, Ordering::Relaxed);
     // 控制消息（经两条路合并）照常到
     let before = notice_rx.len();
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -2396,14 +2643,12 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     // 直连断了：被控端只往服务器发包
     host.punch.only_to(Some(relay));
     wait_for(&mut direct, false, 6).await;
-    assert_eq!(paths.lost.load(Ordering::Relaxed), 1);
-    assert!(
-        keyframes.load(Ordering::Relaxed) >= 1,
-        "no keyframe after losing the direct path"
-    );
-    // 画面在中转上接着来
-    let at = keyframes.load(Ordering::Relaxed);
+    // 选路通知和编码线程收到关键帧请求的顺序不固定。
     tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(paths.lost.load(Ordering::Relaxed), 1);
+    let at = keyframes.load(Ordering::Relaxed);
+    assert!(at >= 1, "no keyframe after losing the direct path");
+    // 画面在中转上接着来
     while notice_rx.try_recv().is_ok() {}
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(notice_rx.try_recv().is_ok(), "control messages stopped");
@@ -2414,6 +2659,16 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     wait_for(&mut direct, true, 15).await;
     assert!(keyframes.load(Ordering::Relaxed) >= at);
 
+    // 确认直连恢复后收到了新帧，再静止下来。即使不响应关键帧请求，标签也要能改回中转。
+    let before = *frames.borrow();
+    timeout(Duration::from_secs(3), frames.wait_for(|n| *n > before + 3))
+        .await
+        .expect("no video after returning to the direct path")
+        .unwrap();
+    moving.store(false, Ordering::Relaxed);
+    host.punch.only_to(Some(relay));
+    wait_for(&mut direct, false, 6).await;
+
     stop.store(true, Ordering::Relaxed);
     pump.await.unwrap().unwrap();
     // 检查的任务只在出错（序号倒退）时才会结束
@@ -2422,7 +2677,7 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
     } else {
         checker.abort();
     }
-    let frames = frames.load(Ordering::Relaxed);
+    let frames = *frames.borrow();
     assert!(frames > 100, "{frames}");
     drop(svc);
 }

@@ -307,15 +307,18 @@ where
                 kick_tx.send_modify(|reason| *reason = cmd.reason());
                 if cmd == HostCmd::KickAll {
                     // Let sessions send Bye, then force down anything that is still stuck.
+                    let had_sessions = !sessions.is_empty();
                     let _ = tokio::time::timeout(Duration::from_millis(800), async {
                         while sessions.join_next().await.is_some() {}
                     })
                     .await;
                     sessions.abort_all();
-                    // Closing the host's relay connection makes the server tear down every session
-                    // stream immediately. The host reconnects and reclaims its code with a new secret.
-                    sig.conn.close(quinn::VarInt::from_u32(0), b"all controllers disconnected");
-                    return Ok(());
+                    if had_sessions {
+                        // Closing the host's relay connection makes the server tear down every session
+                        // stream immediately. The host reconnects and reclaims its code with a new secret.
+                        sig.conn.close(quinn::VarInt::from_u32(0), b"all controllers disconnected");
+                        return Ok(());
+                    }
                 }
                 if cmd == HostCmd::NewCode {
                     // 给会话一点时间把 Bye 发出去，然后放弃旧控制码重新注册

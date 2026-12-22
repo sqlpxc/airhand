@@ -1,5 +1,6 @@
-// WebCodecs 解码配置：根据码流生成 codec 字符串，并探测本机支持的硬件解码格式。
+// WebCodecs 解码配置：根据码流生成 codec 字符串，并探测本机支持的解码格式。
 import type { Codec } from "./api";
+import { rivBackend } from "./riv-module.ts";
 
 /** 在 Annex-B 码流中找到第一个指定类型的 NAL，返回 NAL 头之后的字节 */
 function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Array | null {
@@ -21,19 +22,23 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
     case "h264": {
       const sps = findNal(keyframe, (h) => (h & 0x1f) === 7);
       if (sps && sps.length >= 4) return `avc1.${hex2(sps[1])}${hex2(sps[2])}${hex2(sps[3])}`;
-      return "avc1.640033"; // High@5.1
+      return PROBE.h264; // High@5.1
     }
     case "h265":
-      return "hvc1.1.6.L153.B0"; // Main@5.1
     case "av1":
-      return "av01.0.13M.08"; // Main@5.1, 8bit
+    case "av1High":
+      return PROBE[codec];
+    case "riv":
+      throw new Error("unwrap RIV before configuring WebCodecs");
   }
 }
 
-const PROBE: Record<Codec, string> = {
+const PROBE: Record<Exclude<Codec, "riv">, string> = {
   h264: "avc1.640033",
   h265: "hvc1.1.6.L153.B0",
   av1: "av01.0.13M.08",
+  // High@5.1、8 位，非单色、色度不抽样（000），BT.709 有限范围。
+  av1High: "av01.1.13M.08.0.000.01.01.01.0",
 };
 
 // ───────────────────── Annex-B → AVC（长度前缀）─────────────────────
@@ -115,26 +120,30 @@ export function markH264NeedsAvc() {
   needsAvc = true;
 }
 
-/** 编码格式的优先级：同画质下压缩率从高到低（界面上也按这个顺序列出） */
+/** 常规格式按压缩率排序。都不可用时，RIV 仍然可以只传无损桌面。 */
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High", "riv"];
 
 /**
- * 这种格式能不能用：本机能解码，并且被控端能编码。H.264 双方都一定支持。
- * `hostCodecs` 为 undefined 表示还不知道被控端支持什么（还没连上），这时只看本机。
+ * 这种格式能不能用：本机能解码，并且被控端能编码。
+ * 还没收到被控端的能力列表时，常规格式只看本机；手动格式必须对方明确支持。
  */
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
-  return c === "h264" || (decoders.includes(c) && (hostCodecs?.includes(c) ?? true));
+  if (!decoders.includes(c)) return false;
+  return hostCodecs ? hostCodecs.includes(c) : CODEC_PRIORITY.includes(c);
 }
 
 /** 按 {@link CODEC_PRIORITY} 选出能用的格式里压缩率最高的一个 */
-export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
-  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
+export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec | null {
+  return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs))
+    ?? (decoders.includes("riv") && (!hostCodecs || hostCodecs.includes("riv")) ? "riv" : null);
 }
 
-const MEDIA_CAPABILITY: Record<Codec, string> = {
-  h264: 'video/mp4; codecs="avc1.640033"',
-  h265: 'video/mp4; codecs="hvc1.1.6.L153.B0"',
-  av1: 'video/mp4; codecs="av01.0.13M.08"',
+const MEDIA_CAPABILITY: Record<Exclude<Codec, "riv">, string> = {
+  h264: `video/mp4; codecs="${PROBE.h264}"`,
+  h265: `video/mp4; codecs="${PROBE.h265}"`,
+  av1: `video/mp4; codecs="${PROBE.av1}"`,
+  av1High: `video/mp4; codecs="${PROBE.av1High}"`,
 };
 
 /**
@@ -142,7 +151,7 @@ const MEDIA_CAPABILITY: Record<Codec, string> = {
  * 2K/4K 60fps 下很容易把解码队列堆满，最终表现为只有十几到二十帧。
  * 对可选格式再问 MediaCapabilities：只有 supported + powerEfficient 才算硬件可用。
  */
-async function hardwareDecodeSupported(codec: Codec): Promise<boolean> {
+async function hardwareDecodeSupported(codec: Exclude<Codec, "riv">): Promise<boolean> {
   const caps = typeof navigator === "undefined" ? undefined : navigator.mediaCapabilities;
   if (!caps?.decodingInfo) return true;
   try {
@@ -162,30 +171,40 @@ async function hardwareDecodeSupported(codec: Codec): Promise<boolean> {
   }
 }
 
+/** 选择偏好时看两条路径的并集，实际送帧时只看当前播放器。某一条路径失败不影响另一条。 */
+export function decoderSupport(web: Codec[], native: unknown) {
+  const webDecoders = CODEC_CHOICES.filter((c) => web.includes(c));
+  // 目前 Metal 播放器固定输出 NV12，只支持常规格式。
+  const nativeDecoders = CODEC_PRIORITY.filter((c) => Array.isArray(native) && native.includes(c));
+  const decoders = CODEC_CHOICES.filter((c) => webDecoders.includes(c) || nativeDecoders.includes(c));
+  return { webDecoders, nativeDecoders, decoders };
+}
+
 let probeCache: Promise<Codec[]> | null = null;
 
-/** 探测本机能硬件解码的格式；H.264 必定可用，作为最终兜底 */
-export function supportedDecoders(): Promise<Codec[]> {
+/** 只探测 Worker 的 WebCodecs 路径，VideoToolbox 能力由桌面版在建窗时注入。 */
+export function supportedWebDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
-    for (const c of ["h264", "h265", "av1"] as Codec[]) {
+    for (const c of CODEC_CHOICES) {
+      if (c === "riv") continue;
       try {
         const r = await VideoDecoder.isConfigSupported({
           codec: PROBE[c],
           codedWidth: 1920,
           codedHeight: 1080,
-          hardwareAcceleration: "prefer-hardware",
+          hardwareAcceleration: c === "av1High" ? "prefer-software" : c === "h264" ? "no-preference" : "prefer-hardware",
           optimizeForLatency: true,
         });
         if (!r.supported) continue;
         // H.264 软件解码通常仍能满足桌面帧率；HEVC/AV1 只接受硬件解码。
-        if (c !== "h264" && !(await hardwareDecodeSupported(c))) continue;
+        if (c !== "h264" && c !== "av1High" && !(await hardwareDecodeSupported(c))) continue;
         out.push(c);
       } catch {
         /* 不支持 */
       }
     }
-    if (!out.includes("h264")) out.unshift("h264");
+    if (await rivBackend) out.push("riv");
     return out;
   })();
   return probeCache;

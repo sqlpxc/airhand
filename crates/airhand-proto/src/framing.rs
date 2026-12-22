@@ -361,6 +361,13 @@ mod tests {
                 init: vec![],
             },
             ClientMsg::Rekey { secret: [6; 16] },
+            ClientMsg::WatchDevices {
+                generation: 7,
+                devices: vec![WatchedDevice {
+                    code: 123_456,
+                    resume: token,
+                }],
+            },
             ClientMsg::Release,
             ClientMsg::Register {
                 reclaim: Some(reclaim),
@@ -405,6 +412,11 @@ mod tests {
                 init: vec![],
             },
             ServerMsg::HostOnline { code: 123_456 },
+            ServerMsg::DevicePresence(DevicePresence {
+                generation: 7,
+                online: vec![123_456],
+                offline: vec![654_321],
+            }),
             ServerMsg::Rekeyed { secret: [3; 16] },
             ServerMsg::Registered {
                 code: 123_456,
@@ -459,6 +471,7 @@ mod tests {
             InputEvent::Key {
                 code: "KeyA".into(),
                 down: true,
+                caps_lock: Some(true),
             },
             InputEvent::Wheel { dx: 0, dy: -120 },
             InputEvent::ReleaseAll,
@@ -524,11 +537,18 @@ mod tests {
                 "[2001:db8::7]:4433".parse().unwrap(),
             ],
             cert: [0xc5; 32],
+            punch: None,
+            observed: None,
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
         let back: HostMsg = next(&mut &encode(&h)[..]);
         assert!(matches!(back, HostMsg::Direct(ref o) if *o == offer));
+        let offer = DirectOffer {
+            punch: Some([0x42; 16]),
+            observed: Some(3),
+            ..offer
+        };
         let c = ControllerMsg::Direct(offer.clone());
         assert_eq!(c.lane(), SessionLane::Control);
         let back: ControllerMsg = next(&mut &encode(&c)[..]);

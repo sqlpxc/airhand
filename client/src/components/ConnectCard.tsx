@@ -1,46 +1,166 @@
 // 一个表单、一个提交入口。切换标签时保留草稿，切换目标时绝不复用上一台设备的配对码。
 import { useEffect, useRef, useState } from "react";
 import { cancelConnect, openSession, openTerminal, resetDraft } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
 import { api } from "../lib/api";
 import { CODEC_PRIORITY, bestCodec } from "../lib/codec";
-import { codeDigits, pasteCodes, requestsPairing, validControlCode, validPairing } from "../lib/connection-form";
+import {
+  codeDigits, extensionResolution, followsScreen, ORIENTATIONS, oriented, pasteCodes, requestsPairing,
+  resolutionPresets, screenResolution, validControlCode, validPairing, type Orientation, type ResolutionDraft,
+} from "../lib/connection-form";
 import { deviceTitle } from "../lib/devices";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, codecHint, presetDesc, presetName, presetSettings } from "../lib/presets";
-import { store, useStore } from "../lib/store";
-import { IconArrowRight, IconClipboard, IconClose, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { selectedRelay, store, useStore } from "../lib/store";
+import { IconAppWindow, IconArrowRight, IconChevron, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconServer, IconTerminal, IconWarn } from "./Icons";
+import { GlassSelect, LiquidChoices } from "./LiquidGlass";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
+import crystal from "./crystal.svg";
+
+const MODES = [
+  ["desktop", IconMonitor], ["viewOnly", IconEye], ["extension", IconExtension], ["application", IconAppWindow], ["terminal", IconTerminal],
+] as const;
+
+function ResolutionFields() {
+  const t = useT();
+  const { resolution, resolutionError, busy } = useStore((s) => s.draft);
+  const [screen, setScreen] = useState(screenResolution);
+  const fields = useRef<HTMLDetailsElement>(null);
+  useEffect(() => watchLocalScreen(setScreen), []);
+  useEffect(() => {
+    const root = fields.current;
+    if (!root || !resolutionError) return;
+    root.open = true;
+    const target = root.querySelector<HTMLInputElement>("input:invalid")
+      ?? root.querySelector<HTMLInputElement>("input[type=number]")
+      ?? root.querySelector<HTMLInputElement>("input[value=custom]");
+    target?.focus();
+  }, [resolutionError]);
+  const change = (patch: Partial<ResolutionDraft>) =>
+    store.patchDraft({ resolution: { ...resolution, ...patch }, resolutionError: false });
+  const presets = resolutionPresets(screen);
+  const size = extensionResolution(resolution, screen);
+  const follow = followsScreen(resolution);
+  const orientation = follow ? "follow" : size && (size.width > size.height ? "landscape" : "portrait");
+  const custom = (s: typeof screen) => ({ width: String(s.width), height: String(s.height) });
+  const values = follow && size ? custom(size) : resolution;
+  const chooseOrientation = (mode: Orientation) => {
+    if (resolution.local) change({ landscape: mode === "follow" ? undefined : mode === "landscape" });
+    else if (mode === "follow") change({ followCustom: true });
+    else if (size) change({ followCustom: false, ...custom(oriented(size, mode === "landscape")) });
+  };
+  return (
+    <details className="resolution-field" ref={fields} onToggle={(e) => {
+      if (!e.currentTarget.open && resolutionError) store.patchDraft({ resolutionError: false });
+    }}>
+      <summary>
+        <span>{t("extension.resolution")}</span>
+        <span className="codec-hint">
+          {size ? `${follow ? `${t("extension.follow")} · ` : ""}${size.width} × ${size.height} px` : t("extension.custom")}
+        </span>
+        <IconChevron size={19} />
+      </summary>
+      <div className="resolution-options">
+        <LiquidChoices count={2} index={resolution.local ? 0 : 1} disabled={busy} aria-describedby={resolutionError ? "resolution-error" : undefined}>
+          <legend className="visually-hidden">{t("extension.resolution")}</legend>
+          {(["local", "custom"] as const).map((value) => (
+            <label key={value}>
+              <input type="radio" name="resolution" value={value} checked={resolution.local === (value === "local")}
+                onChange={() => change({
+                  local: value === "local",
+                  ...(value === "custom" && !resolution.width && !resolution.height && custom(size ?? presets[0] ?? screen)),
+                })} />
+              <span>{t(`extension.${value}`)}</span>
+            </label>
+          ))}
+        </LiquidChoices>
+        {size && size.width !== size.height && (
+          <LiquidChoices count={ORIENTATIONS.length} index={ORIENTATIONS.findIndex((o) => o === orientation)} disabled={busy}>
+            <legend className="visually-hidden">{t("extension.orientation")}</legend>
+            {ORIENTATIONS.map((mode) => (
+              <label key={mode}>
+                <input type="radio" name="orientation" value={mode} checked={orientation === mode}
+                  onChange={() => chooseOrientation(mode)} />
+                <span>{t(`extension.${mode}`)}</span>
+              </label>
+            ))}
+          </LiquidChoices>
+        )}
+      </div>
+      {!resolution.local && (
+        <div className="resolution-size">
+          {presets.length > 0 && (
+            <label htmlFor="extension-preset">
+              {t("extension.presets")}
+              <GlassSelect id="extension-preset" name="extension-preset" disabled={busy}
+                value={presets.findIndex((p) => p.width === size?.width && p.height === size.height)}
+                onChange={(e) => change({ ...custom(presets[Number(e.currentTarget.value)]), followCustom: false })}>
+                <option value={-1} disabled hidden>{t("extension.custom")}</option>
+                {presets.map((p, i) => (
+                  <option key={`${p.width}x${p.height}`} value={i}>
+                    {p.width} × {p.height}
+                    {p.width !== p.height && ` · ${t(p.width > p.height ? "extension.landscape" : "extension.portrait")}`}
+                    {Math.max(p.width, p.height) === Math.max(screen.width, screen.height) && ` · ${t("extension.native")}`}
+                  </option>
+                ))}
+              </GlassSelect>
+            </label>
+          )}
+          {(["width", "height"] as const).map((key) => (
+            <label key={key} htmlFor={`extension-${key}`}>
+              {t(`extension.${key}`)}
+              <input id={`extension-${key}`} name={key} type="number" inputMode="numeric" min={320} max={8192} step={1}
+                disabled={busy} required value={values[key]} aria-invalid={resolutionError}
+                aria-describedby={resolutionError ? "resolution-error" : undefined}
+                onChange={(e) => change({ width: values.width, height: values.height, [key]: e.currentTarget.value, followCustom: false })} />
+            </label>
+          ))}
+        </div>
+      )}
+      {resolutionError
+        ? <p className="field-error" id="resolution-error" role="alert">{t("extension.invalid")}</p>
+        : <p className="field-hint">{t("extension.off")}</p>}
+    </details>
+  );
+}
 
 export function ConnectCard() {
   const t = useT();
-  const { code, preset, terminal, pairing, busy, error } = useStore((s) => s.draft);
+  const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
+  const terminal = mode === "terminal";
+  const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
-  const online = useStore((s) => s.server.state === "connected");
-  const serverProblem = useStore((s) => s.serverProblem);
+  const servers = useStore((s) => s.servers);
+  const saving = useStore((s) => s.savingServers);
+  const relay = useStore(selectedRelay);
+  const online = !!relay.server && relay.status.state === "connected";
+  const serverProblem = relay.problem;
+  const networkMode = useStore((s) => s.draft.networkMode);
+  const offline = networkMode === "offline";
+  const devices = useStore((s) => s.devices);
   const decoders = useStore((s) => s.decoders);
   const preferredCodec = useStore((s) => s.draft.codec);
   const codec = preferredCodec && decoders.includes(preferredCodec) ? preferredCodec : bestCodec(decoders);
-  const known = useStore((s) => s.devices.find((d) => d.code === code));
+  const known = devices.find((d) => d.code === code && (offline || d.server === relay.server));
   const codeInput = useRef<HTMLInputElement>(null);
   const pairingInput = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState<MsgKey | null>(null);
   const [pairingError, setPairingError] = useState(false);
   const [editingPairing, setEditingPairing] = useState(false);
-  const networkMode = useStore((s) => s.draft.networkMode);
-  const offline = networkMode === "offline";
   const pairingProblem = requestsPairing(error?.kind);
   const showPairing = offline || pairingProblem || !!pairing || editingPairing;
-  const invalidCode = feedback === "connect.invalid" || error?.kind === "invalidCode";
+  const invalidCode = feedback === "connect.invalid" || feedback === "connect.offlineInvalid" || error?.kind === "invalidCode";
   const showError = error && error.kind !== "pairingRequired" && !(error.kind === "pairingFailed" && pairing);
 
   // 只在进入主页、取消或连接失败时聚焦。编辑控制码导致配对栏收起时，不能再选中刚输入的数字。
   useEffect(() => {
-    if (busy) {
-      setFeedback(null);
-      setPairingError(false);
-      setEditingPairing(false);
-      return;
-    }
+    setFeedback(null);
+    setPairingError(false);
+    setEditingPairing(false);
+    if (busy) return;
+    // 触屏首屏不主动弹出数字键盘，给模式选择和设备列表留出空间。
+    if (homeFocus === 0 && !store.get().draft.error && matchMedia("(pointer: coarse)").matches) return;
     const input = pairingInput.current ?? codeInput.current;
     input?.focus();
     input?.select();
@@ -62,6 +182,7 @@ export function ConnectCard() {
   const paste = (text: string, start: number, end: number) => {
     if (offline) {
       changeCode(text.trim());
+      codeInput.current?.focus();
       return;
     }
     const next = pasteCodes(text, code, start, end);
@@ -84,7 +205,7 @@ export function ConnectCard() {
   };
 
   const connect = () => {
-    if (busy || (!offline && !online)) return;
+    if (busy || (!offline && (saving || !online))) return;
     if (feedback === "connect.pasteInvalid") {
       codeInput.current?.select();
       return;
@@ -100,46 +221,74 @@ export function ConnectCard() {
       return;
     }
     setFeedback(null);
-    const options = { pairing: pairing || null, mode: networkMode };
+    const options = { pairing: pairing || null, networkMode };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), options);
+    else if (codec) void openSession(code, presetSettings(preset, codec), { ...options, mode });
   };
 
   return (
     <section className="card connect-card" aria-labelledby="connect-title">
-      <h1 className="card-title" id="connect-title">{t("connect.title")}</h1>
+      <div className="connect-heading">
+        <h1 className="card-title" id="connect-title">{t("connect.title")}</h1>
+        <div className={`crystal-mark ${busy ? "busy" : ""}`} aria-hidden>
+          <img src={crystal} alt="" draggable={false} />
+          <img src={crystal} alt="" draggable={false} />
+        </div>
+      </div>
       <form className="connect-form" method="post" noValidate onSubmit={(e) => {
         e.preventDefault();
         connect();
       }}>
-        <fieldset className="choices modes" disabled={busy}>
+        {!offline && servers.length > 1 && (
+          <div className="field">
+            <div className="field-label">
+              <label htmlFor="connect-relay">{t("server.title")}</label>
+              <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("server.manage")}</button>
+            </div>
+            <GlassSelect icon={IconServer} id="connect-relay" name="relay" disabled={busy || saving}
+              value={relay.server} onChange={(e) => {
+                store.selectServer(e.currentTarget.value);
+                setFeedback(null);
+                setPairingError(false);
+                setEditingPairing(false);
+              }}>
+              {servers.map((r, i) => (
+                <option key={r.server} value={r.server}>
+                  {[i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
+                </option>
+              ))}
+            </GlassSelect>
+          </div>
+        )}
+        <LiquidChoices className="modes network-modes" count={2} index={offline ? 1 : 0} disabled={busy}>
           <legend className="visually-hidden">{t("connect.networkMode")}</legend>
-          {(["online", "offline"] as const).map((mode) => (
-            <label key={mode} title={mode === "offline" ? t("connect.offlineTip") : undefined}>
-              <input type="radio" name="network-mode" value={mode} checked={networkMode === mode}
+          {(["online", "offline"] as const).map((value) => (
+            <label key={value} title={value === "offline" ? t("connect.offlineTip") : undefined}>
+              <input type="radio" name="network-mode" value={value} checked={networkMode === value}
+                aria-label={t(value === "offline" ? "connect.offline" : "connect.online")}
                 onChange={() => {
-                  store.patchDraft({ networkMode: mode });
+                  store.patchDraft({ networkMode: value });
                   changeCode("", "");
                 }} />
-              <span>{t(mode === "offline" ? "connect.offline" : "connect.online")}</span>
+              <span>{t(value === "offline" ? "connect.offline" : "connect.online")}</span>
             </label>
           ))}
-        </fieldset>
-        <fieldset className="choices modes" disabled={busy}>
+        </LiquidChoices>
+        <LiquidChoices className="modes" count={MODES.length} index={MODES.findIndex(([id]) => id === mode)} disabled={busy}>
           <legend className="visually-hidden">{t("connect.mode")}</legend>
-          {[false, true].map((term) => (
-            <label key={String(term)} title={term ? t("connect.terminalTip") : undefined}>
-              <input type="radio" name="mode" value={term ? "terminal" : "desktop"} checked={terminal === term}
-                onChange={() => store.patchDraft({ terminal: term })} />
-              <span>{term ? <IconTerminal size={18} /> : <IconMonitor size={18} />}
-                {t(term ? "connect.terminal" : "connect.desktop")}</span>
+          {MODES.map(([value, Icon]) => (
+            <label key={value} title={t(`connect.${value}`)}>
+              <input type="radio" name="mode" value={value} checked={mode === value} aria-label={t(`connect.${value}`)}
+                onChange={() => store.patchDraft({ mode: value, resolutionError: false, ...(!pairingProblem && { error: null }) })} />
+              <span><Icon size={24} /><span className="mode-long">{t(`connect.${value}`)}</span>
+                <span className="mode-short">{t(`connect.short.${value}`)}</span></span>
             </label>
           ))}
-        </fieldset>
+        </LiquidChoices>
 
         <div className="field">
           <div className="field-label">
-            <label htmlFor="connect-code">{t(offline ? "connect.offlineAddress" : "connect.code")}</label>
+            <label htmlFor="connect-code">{t("connect.code")}</label>
             {known && <span className="field-known ellipsis">{t("devices.known", { name: deviceTitle(known) })}</span>}
           </div>
           <div className={`code-entry ${invalidCode ? "invalid" : ""}`}>
@@ -175,7 +324,7 @@ export function ConnectCard() {
         </div>
 
         {showPairing && (
-          <div className="field">
+          <div className="field pairing-field">
             <label className="field-label" htmlFor="connect-pairing">{t(offline ? "connect.authCode" : "connect.pairing")}</label>
             <input id="connect-pairing" name="pairing" className="pairing-input" ref={pairingInput} value={pairing}
               required={offline || pairingProblem} inputMode="numeric" autoComplete="off" placeholder="000 000" disabled={busy} enterKeyHint="go"
@@ -199,22 +348,21 @@ export function ConnectCard() {
           </div>
         )}
 
+        {mode === "extension" && <>
+          <ResolutionFields />
+          <ExtensionPositionPicker value={resolution.position} disabled={busy}
+            onChange={(position) => store.patchDraft({ resolution: { ...resolution, position } })} />
+        </>}
         {terminal ? (
-          <div className="terminal-explainer"><IconInfo size={17} /><p>{t("connect.terminalTip")}</p></div>
+          <div className="terminal-explainer"><IconInfo size={20} /><p>{t("connect.terminalTip")}</p></div>
         ) : (
-          <div className="field">
+          <div className="field quality-field">
             <div className="field-label">
               <span id="quality-title">{t("connect.quality")}</span>
-              <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>
+              {codec && <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>}
             </div>
-            <select className="compact-presets" value={preset} disabled={busy} aria-labelledby="quality-title"
-              onChange={(e) => {
-                const choice = PRESETS.find((p) => p.id === e.currentTarget.value);
-                if (choice) store.patchDraft({ preset: choice.id });
-              }}>
-              {PRESETS.map(({ id }) => <option key={id} value={id}>{presetName(id)}</option>)}
-            </select>
-            <fieldset className="choices presets" disabled={busy} aria-labelledby="quality-title">
+            <LiquidChoices className="presets" count={PRESETS.length} index={PRESETS.findIndex((p) => p.id === preset)}
+              disabled={busy} aria-labelledby="quality-title">
               {PRESETS.map(({ id }) => (
                 <label key={id} title={presetDesc(id)}>
                   <input type="radio" name="quality" value={id} checked={preset === id}
@@ -222,8 +370,10 @@ export function ConnectCard() {
                   <span>{presetName(id)}</span>
                 </label>
               ))}
-            </fieldset>
-            <p className="field-hint">{presetDesc(preset)}</p>
+            </LiquidChoices>
+            <p className="field-hint" aria-live="polite"><span key={mode + preset}>
+              {application ? t("connect.applicationTip") : mode === "viewOnly" ? t("connect.viewOnlyTip") : presetDesc(preset)}
+            </span></p>
             <div className="field-label codec-preference-label">
               <span id="codec-preference-title">{t("connect.codecPreference")}</span>
             </div>
@@ -246,10 +396,10 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large" disabled={busy || (!offline && !online)}>
+          <button type="submit" className="connect-button" aria-busy={busy} disabled={busy || (!terminal && !codec) || (!offline && (saving || !online))}>
             {busy && <span className="spinner" />}
-            <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : "connect.go")}</span>
-            {!busy && <IconArrowRight size={18} />}
+            <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
+            {!busy && <IconArrowRight size={20} strokeWidth={2} />}
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}
         </div>

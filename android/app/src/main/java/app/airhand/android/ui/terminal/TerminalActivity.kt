@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -17,11 +16,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -36,7 +32,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.padding
@@ -44,6 +39,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +54,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -78,66 +78,68 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.controller.TerminalCommands
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.data.Settings
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
-import app.airhand.android.ui.session.KeyboardController.Sticky
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /**
- * 远程终端（全屏）：上面一条标题栏（连的是哪台、延迟、菜单），中间是终端（[TerminalWebView]），
- * 下面是快捷键栏（Esc、Tab、Ctrl、Alt、方向键……），弹出软键盘时终端缩到键盘上面（对方跟着改终端的大小）。
+ * 远程终端（全屏）：上面是标题栏和标签，中间是终端（[TerminalCanvas]），
+ * 下面是快捷键栏或本机编辑器。弹出输入法时只移动视口，不反复改变对方的终端大小。
  *
  * 会话本身在 [TerminalSession] 里（属于整个应用），这个界面只是显示它：返回键回到首页、终端保持打开
- * （首页上点一下回来），菜单里"关闭终端"才结束它（里面的程序随之结束）。
+ * （首页上点一下回来），菜单里"结束终端"才结束它（里面的程序随之结束）。
  */
-class TerminalActivity : ComponentActivity() {
+class TerminalActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
-    private var session: TerminalSession? = null
+    private var tab: TerminalSession.Tab? = null
     private var keys: TerminalKeys? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -147,21 +149,34 @@ class TerminalActivity : ComponentActivity() {
             finish()
             return
         }
-        session = s
-        val k = TerminalKeys(s)
-        keys = k
-        val input = TerminalInputView(this, k)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         setContent {
             AirhandTheme(dark = true) {
-                TerminalScreen(s, k, input, onLeave = ::finish)
+                Surface(color = BG, contentColor = MaterialTheme.colorScheme.onSurface) {
+                    val current by s.active.collectAsState()
+                    val strip = rememberLazyListState()
+                    val keyboard = remember { mutableStateOf(app.settings.value.terminalAutoKeyboard) }
+                    key(current) {
+                        val k = remember { TerminalKeys(current) }
+                        val input = remember { TerminalInputView(this@TerminalActivity, k) }
+                        DisposableEffect(current) {
+                            tab = current
+                            keys = k
+                            input.post { if (!k.editing) input.requestFocus() }
+                            onDispose {
+                                tab = null
+                                keys = null
+                                input.yieldKeyboard()
+                            }
+                        }
+                        TerminalScreen(current, k, input, strip, keyboard, onLeave = ::finish)
+                    }
+                }
             }
         }
-        // 焦点放在接键盘的视图上（还不弹出软键盘）：外接键盘按键时界面上的按钮不会出现焦点框
-        input.post { input.requestFocus() }
     }
 
     /**
@@ -173,11 +188,16 @@ class TerminalActivity : ComponentActivity() {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val s = session
+        val s = tab
         val k = keys
-        val st = s?.termState?.value
-        if (s != null && k != null && s.phase.value == RemoteSession.Phase.Live &&
-            st != TerminalSession.TermState.EXITED && st != TerminalSession.TermState.FAILED &&
+        if (s != null && event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_TAB) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val tabs = s.session.tabs.value
+                s.session.select(tabs[(tabs.indexOf(s) + if (event.isShiftPressed) -1 else 1).mod(tabs.size)])
+            }
+            return true
+        }
+        if (s != null && k != null && s.acceptsInput && !k.editing &&
             event.keyCode !in TerminalInputView.LOCAL_KEYS && k.hardKey(event)
         ) {
             return true
@@ -187,39 +207,72 @@ class TerminalActivity : ComponentActivity() {
 }
 
 private val BG = Color(0xFF0B0D14)
-private val BAR = Color(0xFF151925)
-private val KEY = Color(0xFF2C3244)
-private val KEY_DOWN = Color(0xFF474A53)
+private val topHeight = 48.dp
+private val stripHeight = 42.dp
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: TerminalInputView, onLeave: () -> Unit) {
+private fun TerminalScreen(
+    s: TerminalSession.Tab,
+    keys: TerminalKeys,
+    input: TerminalInputView,
+    strip: LazyListState,
+    keyboardState: MutableState<Boolean>,
+    onLeave: () -> Unit,
+) {
     val app = AirhandApp.instance
+    val session = s.session
     val ctx = LocalContext.current
     val view = LocalView.current
-    val phase by s.phase.collectAsState()
+    val phase by session.phase.collectAsState()
     val termState by s.termState.collectAsState()
-    val name by s.hostName.collectAsState()
-    val rtt by s.rttMs.collectAsState()
-    val web by s.webView.collectAsState()
-    val who = name.ifBlank { Code.format(s.code) }
+    val name by session.hostName.collectAsState()
+    val rtt by session.rttMs.collectAsState()
+    val font by session.fontSize.collectAsState()
+    val label by s.label.collectAsState()
+    val settings by app.settings.flow.collectAsState()
+    val scrolledBack by s.scrolledBack.collectAsState()
+    val who = name.ifBlank { Code.format(session.code) }
     val live = phase == RemoteSession.Phase.Live
+    val ready = live && termState == TerminalSession.TermState.OPEN
 
     var menu by remember { mutableStateOf(false) }
     var copying by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
-    var keyboard by remember { mutableStateOf(false) }
+    var keyboard by keyboardState
+    var rename by remember { mutableStateOf<TerminalSession.Tab?>(null) }
+    var expanded by remember { mutableStateOf(false) }
+    var review by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    val editing = keys.editing
+    val ime = LocalSoftwareKeyboardController.current
+    var draft by remember(s) { mutableStateOf(TextFieldValue(s.commands.draft, TextRange(s.commands.draft.length))) }
+    fun updateDraft(value: TextFieldValue) {
+        draft = value
+        s.commands.draft = value.text
+    }
 
     LaunchedEffect(phase) { if (phase is RemoteSession.Phase.Closed) onLeave() }
 
     // 键盘：点一下终端、快捷键栏上的按钮打开；用系统的返回收起时同步状态
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(keyboard, live) { if (keyboard && live) input.showKeyboard() else input.hideKeyboard() }
-    // 程序退出了、开不了：收起键盘（不然挡着卡片上的按钮）
-    LaunchedEffect(termState) {
-        if (termState == TerminalSession.TermState.EXITED || termState == TerminalSession.TermState.FAILED) keyboard = false
+    LaunchedEffect(keyboard, live, termState, editing) {
+        when {
+            !ready && live && termState == TerminalSession.TermState.OPENING && keyboard -> input.showKeyboard()
+            !ready -> input.hideKeyboard()
+            editing -> input.yieldKeyboard()
+            keyboard -> input.showKeyboard()
+            else -> input.hideKeyboard()
+        }
+    }
+    LaunchedEffect(ready) {
+        if (!ready) {
+            expanded = false
+            review = null
+            // 断线重连后继续编辑草稿，不能悄悄把后续输入切成发给远端的按键。
+            keys.resetInput()
+        }
     }
     LaunchedEffect(imeVisible) {
         if (imeWasVisible && !imeVisible) keyboard = false
@@ -227,33 +280,69 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     }
 
     fun openCopy() = s.copyText { copying = it }
-    fun paste() {
-        val text = app.clipboard.read()
-        if (text.isNullOrEmpty()) {
-            Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
-        } else {
-            s.paste(text)
+    fun send(text: String, enter: Boolean, confirmed: Boolean = false) {
+        if (!s.acceptsInput) return
+        if (text.length > TerminalSession.MAX_PASTE) {
+            Toast.makeText(ctx, R.string.terminal_too_long, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!confirmed && TerminalCommands.needsReview(text)) {
+            review = text to enter
+            return
+        }
+        if (s.paste(text, enter)) {
+            if (keys.editing) {
+                if (enter) s.commands.submitted(text)
+                updateDraft(TextFieldValue())
+                keyboard = true
+            }
+            keys.edit(false)
+            s.scrollToBottom()
+        }
+    }
+    fun paste(value: String? = null) {
+        val text = value ?: app.clipboard.read()
+        when {
+            text.isNullOrEmpty() -> Toast.makeText(ctx, R.string.problem_no_clipboard_text, Toast.LENGTH_SHORT).show()
+            !keys.editing -> send(text, false)
+            else -> {
+                val selection = draft.selection
+                val edited = draft.text.replaceRange(selection.min, selection.max, text)
+                if (edited.length > TerminalSession.MAX_PASTE) {
+                    Toast.makeText(ctx, R.string.terminal_too_long, Toast.LENGTH_SHORT).show()
+                } else {
+                    updateDraft(TextFieldValue(edited, TextRange(selection.min + text.length)))
+                }
+            }
+        }
+    }
+    DisposableEffect(keys) {
+        keys.onCopy = ::openCopy
+        keys.onPaste = ::paste
+        onDispose {
+            keys.onCopy = null
+            keys.onPaste = null
         }
     }
 
-    // 页面上的手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
+    // 画布手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
     LaunchedEffect(s) {
         var lastBell = 0L
         s.gestures.collect { g ->
             when (g) {
                 TerminalSession.Gesture.TAP -> {
-                    val st = s.termState.value
-                    if (s.phase.value == RemoteSession.Phase.Live && (st == TerminalSession.TermState.OPEN || st == TerminalSession.TermState.OPENING)) {
+                    if (s.acceptsInput && !keys.editing) {
+                        expanded = false
                         keyboard = true
                     }
                 }
                 TerminalSession.Gesture.LONG_PRESS -> {
-                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    if (app.settings.value.terminalHaptics) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                     openCopy()
                 }
                 TerminalSession.Gesture.BELL -> {
                     val now = SystemClock.uptimeMillis()
-                    if (now - lastBell > 1000) {
+                    if (app.settings.value.terminalHaptics && now - lastBell > 1000) {
                         lastBell = now
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     }
@@ -263,14 +352,28 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     }
 
     // 返回键：回到首页，终端保持打开（软键盘开着时是系统先收起键盘）
-    BackHandler { onLeave() }
+    BackHandler {
+        when {
+            ready && editing -> keys.edit(false)
+            expanded -> expanded = false
+            else -> onLeave()
+        }
+    }
 
-    // 软键盘盖在终端上、终端不改大小（不然每开关一次键盘对方就重排一次，见 terminal.js）：快捷键栏挪到键盘上面，
-    // 盖住终端底下这么高（键盘比导航栏高出的部分），页面把光标所在的行挪到它上面
+    // 软键盘只平移画布，不触发远端重排。
     val density = LocalDensity.current
     val lift = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
     val liftDp = with(density) { lift.toDp() }
-    LaunchedEffect(lift) { s.setInset(liftDp.value.roundToInt()) }
+    val config = LocalConfiguration.current
+    val wide = config.screenWidthDp >= 620
+    // 横屏时 Gboard 有时只留下 120dp。隐藏标题栏，把相同高度留在底部，PTY 行数不变。
+    val compact = ready && config.screenHeightDp.dp - liftDp < 260.dp && liftDp > topHeight
+    val reclaimed = if (compact) topHeight + stripHeight else 0.dp
+    val baseHeight = keyHeight * if (wide) 1 else 2
+    var barHeight by remember(wide) { mutableIntStateOf(0) }
+    val inset = liftDp + (with(density) { barHeight.toDp() } - baseHeight).coerceAtLeast(0.dp)
+    val covered = if (ready) with(density) { (inset - reclaimed).roundToPx().coerceAtLeast(0) } else 0
+    LaunchedEffect(compact) { if (compact) expanded = false }
 
     Column(
         Modifier
@@ -278,14 +381,21 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             .background(BG)
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
     ) {
-        TopBar(
-            s = s,
+        if (!compact) TopBar(
+            s = session,
             who = who,
             live = live,
+            ready = ready,
+            keyboard = if (editing) imeVisible else keyboard,
+            onKeyboard = {
+                expanded = false
+                if (!editing) keyboard = !keyboard else if (imeVisible) ime?.hide() else ime?.show()
+            },
             rtt = rtt,
             menu = menu,
             onMenu = { menu = it },
             onBack = onLeave,
+            onDisconnect = { app.endTerminal(session) },
             onCopy = {
                 menu = false
                 openCopy()
@@ -294,32 +404,30 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
                 menu = false
                 paste()
             },
-            onBottom = {
-                menu = false
-                s.scrollToBottom()
-            },
             onHelp = {
                 menu = false
                 help = true
+            },
+            onRename = {
+                menu = false
+                rename = s
             },
             onClose = {
                 menu = false
                 confirmClose = true
             },
         )
+        if (!compact) TabStrip(session, s, strip, live) { rename = it }
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // 页面换了（页面的进程没了，会话换了一个新的）时换上新的
-            key(web) {
-                AndroidView(
-                    factory = { c -> web.also { it.attach(c) } },
-                    modifier = Modifier.fillMaxSize(),
-                    onRelease = { it.detach() },
-                )
-            }
+            AndroidView(
+                factory = { c -> TerminalCanvas(c, s) },
+                modifier = Modifier.fillMaxSize().padding(bottom = baseHeight + reclaimed),
+                update = { it.configure(font, covered) },
+            )
             AndroidView(factory = { input }, modifier = Modifier.size(1.dp).align(Alignment.BottomStart))
 
             if (live && termState == TerminalSession.TermState.OPENING) {
@@ -339,33 +447,67 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             }
 
             if (live && (termState == TerminalSession.TermState.EXITED || termState == TerminalSession.TermState.FAILED)) {
-                TermDone(s, termState, onClose = { app.endTerminal(s) })
+                TermDone(s, termState, onClose = { session.closeTab(s) })
             }
 
-            ConnectionStatus(s, phase, who, onClose = { app.endTerminal(s) })
+            ConnectionStatus(session, phase, who, onClose = { session.closeTab(s) })
 
-            // 组字中的文字（拼音等），显示在快捷键栏上方
-            if (keys.composing.isNotEmpty()) {
+            if (ready && scrolledBack) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.85f),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = liftDp + 8.dp),
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = baseHeight + inset + 10.dp),
                 ) {
-                    Text(keys.composing, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 18.sp)
+                    IconButton(onClick = s::scrollToBottom) {
+                        Icon(Icons.Outlined.KeyboardDoubleArrowDown, stringResource(R.string.terminal_bottom))
+                    }
+                }
+            }
+            if (ready) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = liftDp).onSizeChanged { barHeight = it.height },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (keys.composing.isNotEmpty()) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color.Black.copy(alpha = 0.85f)) {
+                            Text(keys.composing, color = Color.White, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 18.sp)
+                        }
+                    }
+                    if (editing) {
+                        TerminalEditor(s.commands, draft, ::updateDraft, compact = wide, onClose = {
+                            keyboard = imeVisible
+                            keys.edit(false)
+                        }, onSend = { text, enter -> send(text, enter) })
+                    } else {
+                        TerminalKeyboard(
+                            keys = keys,
+                            wide = wide,
+                            expanded = expanded,
+                            haptics = settings.terminalHaptics,
+                            onExpand = {
+                                if (compact) keyboard = false
+                                expanded = !expanded
+                            },
+                            onHide = if (compact) ({ keyboard = false }) else null,
+                            onEdit = {
+                                expanded = false
+                                keys.edit(true)
+                            },
+                        )
+                    }
                 }
             }
         }
-        KeyBar(
-            keys = keys,
-            keyboardOpen = keyboard,
-            onPaste = ::paste,
-            onKeyboard = { keyboard = !keyboard },
-            modifier = Modifier.offset { IntOffset(0, -lift) },
-        )
     }
 
+    review?.let { (text, enter) ->
+        PasteReview(text, enter, onCancel = { review = null }) {
+            review = null
+            send(text, enter, confirmed = true)
+        }
+    }
     copying?.let { text ->
         CopySheet(text, onCopy = { t ->
             app.clipboard.write(t)
@@ -381,18 +523,82 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             confirmButton = { TextButton(onClick = { help = false }) { Text(stringResource(R.string.close)) } },
         )
     }
+    rename?.let { tab ->
+        EditTextDialog(
+            title = stringResource(R.string.terminal_rename),
+            initial = tab.label.value,
+            onDismiss = { rename = null },
+            onSave = {
+                val name = it.trim()
+                tab.label.value = name.take(TerminalSession.cut(name, 24)).ifBlank { "#${tab.number}" }
+                rename = null
+            },
+        )
+    }
     if (confirmClose) {
         ConfirmDialog(
             title = stringResource(R.string.terminal_close_title),
-            text = stringResource(R.string.terminal_close_text, who),
+            text = stringResource(R.string.terminal_close_text, "$who · $label"),
             confirm = stringResource(R.string.terminal_close),
             destructive = true,
             onDismiss = { confirmClose = false },
             onConfirm = {
                 confirmClose = false
-                app.endTerminal(s)
+                session.closeTab(s)
             },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabStrip(
+    session: TerminalSession, active: TerminalSession.Tab, strip: LazyListState, live: Boolean,
+    rename: (TerminalSession.Tab) -> Unit,
+) {
+    val tabs by session.tabs.collectAsState()
+    LaunchedEffect(active, tabs) {
+        val index = tabs.indexOf(active)
+        val info = strip.layoutInfo
+        val item = info.visibleItemsInfo.find { it.index == index }
+        if (index >= 0 && (item == null || item.offset < 0 || item.offset + item.size > info.viewportEndOffset)) {
+            strip.scrollToItem(index)
+        }
+    }
+    Row(Modifier.fillMaxWidth().height(stripHeight).background(terminalBar), verticalAlignment = Alignment.CenterVertically) {
+        LazyRow(Modifier.weight(1f).padding(start = 8.dp), state = strip) {
+            items(tabs, key = { it.number }) { t ->
+                val selected = active === t
+                val name by t.label.collectAsState()
+                val state by t.termState.collectAsState()
+                val unread by t.unread.collectAsState()
+                val dot = when (state) {
+                    TerminalSession.TermState.FAILED -> Brand.bad
+                    TerminalSession.TermState.EXITED -> Color.Gray
+                    TerminalSession.TermState.OPENING -> Brand.warn
+                    TerminalSession.TermState.OPEN -> if (unread) Brand.good else null
+                }
+                Row(
+                    Modifier.padding(end = 5.dp).height(38.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Color(0xff394670) else Color.White.copy(alpha = 0.06f))
+                        .semantics { this.selected = selected }
+                        .combinedClickable(onClick = { session.select(t) }, onLongClick = { rename(t) })
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dot != null) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(name, Modifier.widthIn(min = 28.dp, max = 144.dp), textAlign = TextAlign.Center, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = if (selected) Color.White else Color(0xffbfc6da),
+                        style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        IconButton(onClick = session::addTab, enabled = live && tabs.size < TerminalSession.MAX_TABS) {
+            Icon(Icons.Outlined.Add, stringResource(R.string.terminal_new_tab))
+        }
     }
 }
 
@@ -401,14 +607,18 @@ private fun TopBar(
     s: TerminalSession,
     who: String,
     live: Boolean,
+    ready: Boolean,
+    keyboard: Boolean,
+    onKeyboard: () -> Unit,
     rtt: Float?,
     menu: Boolean,
     onMenu: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onDisconnect: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
-    onBottom: () -> Unit,
     onHelp: () -> Unit,
+    onRename: () -> Unit,
     onClose: () -> Unit,
 ) {
     val font by s.fontSize.collectAsState()
@@ -421,8 +631,8 @@ private fun TopBar(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(BAR)
-            .height(48.dp)
+            .background(terminalBar)
+            .height(topHeight)
             .padding(end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -436,51 +646,34 @@ private fun TopBar(
                 .background(dot),
         )
         Spacer(Modifier.width(8.dp))
-        Icon(Icons.Outlined.Terminal, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(
-            who,
-            color = Color.White,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        if (live) {
-            Spacer(Modifier.width(8.dp))
-            val ms = rtt?.toInt()
+        Column(Modifier.weight(1f)) {
             Text(
-                if (ms != null) "$ms ms" else "— ms",
-                color = when {
-                    ms == null -> Color.White.copy(alpha = 0.5f)
-                    ms < 60 -> Brand.good
-                    ms < 150 -> Brand.warn
-                    else -> Brand.bad
-                },
-                style = MaterialTheme.typography.bodySmall,
+                who, color = Color.White, style = MaterialTheme.typography.titleSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (live && rtt != null) Text("${rtt.toInt()} ms", color = when {
+                rtt < 60 -> Brand.good
+                rtt < 150 -> Brand.warn
+                else -> Brand.bad
+            }, style = MaterialTheme.typography.labelSmall)
+        }
+        IconButton(onClick = onCopy) {
+            Icon(Icons.Outlined.ContentCopy, stringResource(R.string.terminal_copy))
+        }
+        IconButton(onClick = onPaste, enabled = ready) {
+            Icon(Icons.Outlined.ContentPaste, stringResource(R.string.terminal_paste))
+        }
+        IconButton(onClick = onKeyboard, enabled = ready) {
+            Icon(
+                if (keyboard) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                stringResource(if (keyboard) R.string.hide_keyboard else R.string.menu_keyboard),
             )
         }
-        Spacer(Modifier.weight(1f))
         Box {
             IconButton(onClick = { onMenu(true) }) {
                 Icon(Icons.Outlined.MoreVert, stringResource(R.string.more), tint = Color.White)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { onMenu(false) }) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.terminal_copy)) },
-                    leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
-                    onClick = onCopy,
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.terminal_paste)) },
-                    leadingIcon = { Icon(Icons.Outlined.ContentPaste, null) },
-                    onClick = onPaste,
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.terminal_bottom)) },
-                    leadingIcon = { Icon(Icons.Outlined.KeyboardDoubleArrowDown, null) },
-                    onClick = onBottom,
-                )
                 // 字号：− 13 +
                 Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { s.setFont(font - 1) }, enabled = font > Settings.TERMINAL_FONT_MIN) {
@@ -497,13 +690,23 @@ private fun TopBar(
                     }
                 }
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.terminal_rename)) },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                    onClick = onRename,
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_help)) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.HelpOutline, null) },
                     onClick = onHelp,
                 )
                 HorizontalDivider()
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.terminal_disconnect)) },
+                    onClick = onDisconnect,
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.terminal_close), color = MaterialTheme.colorScheme.error) },
+                    enabled = live && ready,
                     leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
                     onClick = onClose,
                 )
@@ -511,10 +714,9 @@ private fun TopBar(
         }
     }
 }
-
 /** 终端里的程序退出了 / 开不了终端：重新打开一个，或者关掉 */
 @Composable
-private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClose: () -> Unit) {
+private fun TermDone(s: TerminalSession.Tab, state: TerminalSession.TermState, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val code by s.exitCode.collectAsState()
     val err by s.termError.collectAsState()
@@ -561,7 +763,7 @@ private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClo
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.terminal_restart))
                 }
-                TextButton(onClick = onClose) { Text(stringResource(R.string.terminal_close)) }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
             }
         }
     }
@@ -617,133 +819,10 @@ private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who
                         OutlinedButton(onClick = { s.retryNow() }) { Text(stringResource(R.string.retry)) }
                         Spacer(Modifier.height(8.dp))
                     }
-                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.terminal_close), color = Color.White) }
+                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.close), color = Color.White) }
                 }
             }
         }
-    }
-}
-
-/** 快捷键栏：终端里常用、软键盘上没有的键；最右边是粘贴和键盘的开关 */
-@Composable
-private fun KeyBar(keys: TerminalKeys, keyboardOpen: Boolean, onPaste: () -> Unit, onKeyboard: () -> Unit, modifier: Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .background(BAR),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(
-            Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Key("Esc") { keys.key("Escape") }
-            Key("Tab") { keys.key("Tab") }
-            // Shift + Tab：反向（claude code 用它切换模式）
-            Key("⇧Tab") { keys.key("Tab", shift = true) }
-            ModKey("Ctrl", keys.ctrl) { keys.toggleCtrl() }
-            ModKey("Alt", keys.alt) { keys.toggleAlt() }
-            Key("←", repeat = true) { keys.key("ArrowLeft") }
-            Key("↑", repeat = true) { keys.key("ArrowUp") }
-            Key("↓", repeat = true) { keys.key("ArrowDown") }
-            Key("→", repeat = true) { keys.key("ArrowRight") }
-            Key("↵") { keys.key("Enter") }
-            Key("^C") { keys.text("c", ctrl = true) }
-            Key("Home") { keys.key("Home") }
-            Key("End") { keys.key("End") }
-            Key("PgUp", repeat = true) { keys.key("PageUp") }
-            Key("PgDn", repeat = true) { keys.key("PageDown") }
-            for (c in listOf("~", "|", "/", "-", "`")) Key(c) { keys.text(c) }
-            for (i in 1..12) Key("F$i") { keys.key("F$i") }
-        }
-        IconButton(onClick = onPaste, modifier = Modifier.size(44.dp)) {
-            Icon(Icons.Outlined.ContentPaste, stringResource(R.string.terminal_paste), tint = Color.White)
-        }
-        IconButton(onClick = onKeyboard, modifier = Modifier.size(44.dp)) {
-            Icon(
-                if (keyboardOpen) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
-                stringResource(if (keyboardOpen) R.string.hide_keyboard else R.string.menu_keyboard),
-                tint = Color.White,
-            )
-        }
-    }
-}
-
-/**
- * 快捷键栏上的一个键：松手时按一下（在键上开始横着滑是滚动快捷键栏，不算按）；`repeat` 的按住不放一会儿之后连着按
- */
-@Composable
-private fun Key(label: String, repeat: Boolean = false, onClick: () -> Unit) {
-    val click by rememberUpdatedState(onClick)
-    val view = LocalView.current
-    val scope = rememberCoroutineScope()
-    var pressed by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .padding(horizontal = 2.dp, vertical = 4.dp)
-            .widthIn(min = 44.dp)
-            .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (pressed) KEY_DOWN else KEY)
-            .semantics { role = Role.Button }
-            .pointerInput(repeat) {
-                detectTapGestures(onPress = {
-                    pressed = true
-                    var repeated = false
-                    val job = if (repeat) {
-                        scope.launch {
-                            delay(REPEAT_DELAY_MS)
-                            repeated = true
-                            while (true) {
-                                click()
-                                delay(REPEAT_EVERY_MS)
-                            }
-                        }
-                    } else {
-                        null
-                    }
-                    val released = tryAwaitRelease()
-                    job?.cancel()
-                    pressed = false
-                    if (released && !repeated) {
-                        click()
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
-                })
-            }
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = Color.White, fontSize = 14.sp)
-    }
-}
-
-/** Ctrl / Alt：点一下对下一个键有效，再点锁定，再点取消（和远程画面的快捷键栏一样） */
-@Composable
-private fun ModKey(label: String, state: Sticky, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .padding(horizontal = 2.dp, vertical = 4.dp)
-            .widthIn(min = 48.dp)
-            .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                when (state) {
-                    Sticky.LOCK -> Brand.accent
-                    Sticky.ONCE -> Brand.accent.copy(alpha = 0.45f)
-                    Sticky.OFF -> KEY
-                },
-            )
-            .then(if (state == Sticky.LOCK) Modifier.border(2.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(8.dp)) else Modifier)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(label, color = Color.White, fontSize = 14.sp, fontWeight = if (state != Sticky.OFF) FontWeight.Bold else FontWeight.Normal)
     }
 }
 
@@ -753,6 +832,10 @@ private fun ModKey(label: String, state: Sticky, onClick: () -> Unit) {
 private fun CopySheet(text: String, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.65f).dp
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(text, query) {
+        if (query.isEmpty()) text else text.lineSequence().filter { it.contains(query, ignoreCase = true) }.joinToString("\n")
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Column(
             Modifier
@@ -768,22 +851,29 @@ private fun CopySheet(text: String, onCopy: (String) -> Unit, onDismiss: () -> U
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (text.isNotEmpty()) {
-                    TextButton(onClick = { onCopy(text) }) { Text(stringResource(R.string.terminal_copy_all)) }
+                if (filtered.isNotEmpty()) {
+                    TextButton(onClick = { onCopy(filtered) }) { Text(stringResource(R.string.terminal_copy_all)) }
                 }
             }
             Spacer(Modifier.height(12.dp))
             if (text.isEmpty()) {
                 Text(stringResource(R.string.terminal_copy_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                // 一打开就在最后（最新的输出）
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    label = { Text(stringResource(R.string.terminal_search)) },
+                    singleLine = true,
+                )
+                if (filtered.isEmpty()) {
+                    Text(stringResource(R.string.terminal_no_match))
+                    return@Column
+                }
+                // 查看原文从末尾开始；筛选后从第一条结果开始。
                 val scroll = rememberScrollState()
-                var atEnd by remember { mutableStateOf(false) }
-                LaunchedEffect(scroll.maxValue) {
-                    if (!atEnd && scroll.maxValue > 0) {
-                        scroll.scrollTo(scroll.maxValue)
-                        atEnd = true
-                    }
+                LaunchedEffect(query) {
+                    scroll.scrollTo(if (query.isEmpty()) scroll.maxValue else 0)
                 }
                 Box(
                     Modifier
@@ -795,13 +885,10 @@ private fun CopySheet(text: String, onCopy: (String) -> Unit, onDismiss: () -> U
                         .padding(10.dp),
                 ) {
                     SelectionContainer {
-                        Text(text, color = Color(0xFFE3E6EF), fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp)
+                        Text(filtered, color = Color(0xFFE3E6EF), fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp)
                     }
                 }
             }
         }
     }
 }
-
-private const val REPEAT_DELAY_MS = 400L
-private const val REPEAT_EVERY_MS = 60L

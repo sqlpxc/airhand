@@ -11,7 +11,8 @@
 use airhand_link::controller::{Command, ConnectOptions, TerminalResume};
 use airhand_proto::media::{self, AudioHeader, CursorSlot, CursorState, VideoHeader};
 use airhand_proto::session::{
-    Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, PrivacyScreen, QualitySettings,
+    Annotation, Codec, CursorShape, CursorVisibility, InputEvent, MouseButton, PrivacyScreen,
+    QualitySettings,
     StreamView, SystemAction, TouchPhase,
 };
 use airhand_proto::terminal::TermSize;
@@ -43,6 +44,7 @@ fn inputs() -> Vec<InputEvent> {
         InputEvent::Key {
             code: "KeyA".into(),
             down: false,
+            caps_lock: None,
         },
         InputEvent::Text {
             text: "你好".into(),
@@ -81,6 +83,8 @@ fn settings() -> QualitySettings {
         codec: Codec::H265,
         // 不带时不把光标画进画面（Android 不带）
         draw_cursor: false,
+        video_paused: false,
+        riv_video_mask: 0,
     }
 }
 
@@ -109,6 +113,14 @@ fn commands() -> Vec<(Value, Command)> {
             json!({ "cmd": "display", "sid": 3, "index": 1 }),
             Command::Display { sid: 3, index: 1 },
         ),
+        (
+            json!({ "cmd": "application", "sid": 3, "window": 7 }),
+            Command::Application {
+                sid: 3,
+                window: Some(7),
+                size: None,
+            },
+        ),
         // 多屏同时显示：第 i 项是第 i 路画面（Android 只看一个显示器，不用它）
         (
             json!({ "cmd": "view", "sid": 3, "streams": [{ "display": 1, "maxShort": 720 }, { "display": 0, "maxShort": 0 }] }),
@@ -131,16 +143,80 @@ fn commands() -> Vec<(Value, Command)> {
             },
         ),
         (
+            json!({ "cmd": "hostMute", "sid": 3, "on": true }),
+            Command::HostMute { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "annotate", "sid": 3, "generation": 7, "action": {
+                "type": "stroke", "display": 1, "color": 16711680, "width": 4, "points": [[0, 0], [65535, 32768]]
+            }}),
+            Command::Annotate {
+                sid: 3,
+                generation: 7,
+                action: Annotation::Stroke {
+                    display: 1,
+                    color: 0xff0000,
+                    width: 4,
+                    points: vec![(0, 0), (65535, 32768)],
+                },
+            },
+        ),
+        (
+            json!({ "cmd": "viewOnly", "sid": 3, "on": true }),
+            Command::ViewOnly { sid: 3, on: true },
+        ),
+        (
             json!({ "cmd": "mic", "sid": 3, "enabled": true }),
             Command::Mic {
                 sid: 3,
                 enabled: true,
             },
         ),
+        (
+            json!({ "cmd": "camera", "sid": 3, "generation": 7 }),
+            Command::Camera {
+                sid: 3,
+                generation: 7,
+            },
+        ),
         // 防窥模式（装了虚拟显示器驱动的 Windows 被控端、允许了辅助功能的 macOS 被控端支持）
         (
             json!({ "cmd": "privacy", "sid": 3, "on": true }),
             Command::Privacy { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "extend", "sid": 3, "on": true }),
+            Command::Extend { sid: 3, on: true },
+        ),
+        (
+            json!({ "cmd": "orientExtension", "sid": 3, "landscape": false }),
+            Command::OrientExtension {
+                sid: 3,
+                landscape: false,
+            },
+        ),
+        (
+            json!({ "cmd": "positionExtension", "sid": 3, "position": "above" }),
+            Command::PositionExtension {
+                sid: 3,
+                position: airhand_proto::handshake::ExtensionPosition::Above,
+            },
+        ),
+        (
+            json!({ "cmd": "virtualDisplay", "sid": 3, "settings": { "width": 1600, "height": 2560, "scale": 150, "follow": true } }),
+            Command::VirtualDisplay {
+                sid: 3,
+                settings: airhand_proto::session::VirtualDisplaySettings {
+                    width: 1600,
+                    height: 2560,
+                    scale: 150,
+                    follow: true,
+                },
+            },
+        ),
+        (
+            json!({ "cmd": "virtualScreen", "sid": 3, "on": true }),
+            Command::VirtualScreen { sid: 3, on: true },
         ),
         (
             json!({ "cmd": "privacyScreen", "sid": 3, "screen": { "width": 2560, "height": 1440, "hz": 120 } }),
@@ -244,6 +320,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             "privacy": true
         }),
         ConnectOptions {
+            route: Default::default(),
             resume: Some([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
             host_key: Some("ab".repeat(32)),
             pairing: Some("482913".into()),
@@ -252,6 +329,10 @@ fn connect_options() -> (Value, ConnectOptions) {
             view: Vec::new(),
             privacy: true,
             terminal: false,
+            application: false,
+            view_only: false,
+            extension: None,
+            extension_position: None,
         },
     )
 }
@@ -445,6 +526,17 @@ fn fixture_matches_the_implementation() {
 
 #[test]
 fn json_shapes_roundtrip() {
+    assert_eq!(
+        serde_json::from_value::<Command>(
+            json!({"cmd":"application","sid":3,"window":7,"size":[800,600]})
+        )
+        .unwrap(),
+        Command::Application {
+            sid: 3,
+            window: Some(7),
+            size: Some([800, 600])
+        }
+    );
     let f = fixture();
     let events: Vec<InputEvent> = serde_json::from_value(f["input"].clone()).unwrap();
     assert_eq!(events, inputs());
@@ -454,6 +546,18 @@ fn json_shapes_roundtrip() {
         assert_eq!(parsed, cmd);
         assert_eq!(parsed.sid(), 3);
     }
+    // 同一个临时开关可经初始握手或实时画质命令传递，不要求客户端额外提供 drawCursor。
+    let paused = json!({"fps":5, "bitrateKbps":417, "maxShort":0, "adaptive":true, "codec":"h265", "videoPaused":true});
+    let opts: ConnectOptions = serde_json::from_value(json!({"settings":paused})).unwrap();
+    assert!(opts.settings.video_paused);
+    assert_eq!(
+        serde_json::from_value::<Command>(json!({"cmd":"settings", "sid":3, "settings":paused}))
+            .unwrap(),
+        Command::Settings {
+            sid: 3,
+            settings: opts.settings
+        }
+    );
     // 认不出的命令是错误（界面会收到 failed）
     assert!(serde_json::from_value::<Command>(json!({ "cmd": "nope", "sid": 1 })).is_err());
     let (json, opts) = connect_options();
@@ -461,6 +565,30 @@ fn json_shapes_roundtrip() {
         serde_json::from_value::<ConnectOptions>(json).unwrap(),
         opts
     );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({"viewOnly":true}))
+            .unwrap()
+            .view_only
+    );
+    let ext = serde_json::from_value::<ConnectOptions>(
+        json!({"extension": {"width": 1080, "height": 2400}}),
+    )
+    .unwrap();
+    let size = ext.extension.unwrap();
+    assert_eq!((size.width, size.height), (1080, 2400));
+    assert_eq!(ext.extension_position, None);
+    let placed: ConnectOptions = serde_json::from_value(json!({
+        "extension": {"width": 1080, "height": 2400}, "extensionPosition": "left"
+    }))
+    .unwrap();
+    assert_eq!(
+        placed.extension_position,
+        Some(airhand_proto::handshake::ExtensionPosition::Left)
+    );
+    assert!(
+        serde_json::from_value::<ConnectOptions>(json!({"extensionPosition": "diagonal"})).is_err()
+    );
+    assert!(!ext.view_only && !ext.terminal && !ext.application);
     // 都可以不带（第一次连、默认画质、不要声音）
     assert_eq!(
         serde_json::from_value::<ConnectOptions>(json!({})).unwrap(),

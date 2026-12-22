@@ -9,6 +9,10 @@
 //! last_used = 2026-11-08T10:20:30Z
 //! quality = { fps = 30, bitrate_kbps = 4000, max_short = 1080, adaptive = true, codec = "h264" }
 //! mouse = "game"
+//! auto_privacy = true
+//! auto_host_mute = true
+//! view_style = { mode = "native", percent = 150 }
+//! virtual_display = { width = 2560, height = 1440, follow = false, scale = 125 }
 //! resume = "q83vEjRWeJCrze8SNFZ4kA=="
 //! host_key = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
 //! ```
@@ -28,7 +32,7 @@
 //!
 //! 手动添加时 `code` 写 6 位数字在所有平台上都可以。
 
-use airhand_proto::session::{Codec, QualitySettings};
+use airhand_proto::session::{Codec, QualitySettings, VirtualDisplaySettings};
 use airhand_proto::signal::ResumeToken;
 use anyhow::Result;
 use base64::Engine;
@@ -50,6 +54,9 @@ const MAX_CODE: usize = 1024;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
+    /// 控制码、重连凭证和主机公钥只属于这个中转服务器。旧记录属于主服务器。
+    #[serde(default)]
+    pub server: String,
     pub code: String,
     /// 用户起的名字（为空时显示对方的设备名）
     #[serde(default)]
@@ -79,6 +86,40 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 新建远程桌面时请求防窥，不保存会话中临时切换的状态。
+    #[serde(default)]
+    pub auto_privacy: bool,
+    /// 新建远程桌面时请求静音对方的默认输出，与本机播放无关。
+    #[serde(default)]
+    pub auto_host_mute: bool,
+    #[serde(default)]
+    pub view_style: Option<ViewStyle>,
+    /// 普通桌面的虚拟屏请求。Windows 读回的实际值、扩展屏的握手尺寸都不保存在这里。
+    #[serde(default)]
+    pub virtual_display: Option<VirtualDisplaySettings>,
+}
+
+/// 本地显示方式，默认的适应窗口不写。固定倍率只接受显示方式菜单中的档位。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum ViewStyle {
+    LocalFit,
+    Native { percent: u16 },
+}
+
+impl ViewStyle {
+    fn valid(&self) -> bool {
+        match self {
+            Self::LocalFit => true,
+            Self::Native { percent } => {
+                matches!(percent, 50 | 75 | 100 | 150 | 200 | 250 | 300 | 350 | 400)
+            }
+        }
+    }
+}
+
+fn custom_display(settings: &VirtualDisplaySettings) -> bool {
+    settings.valid() && *settings != VirtualDisplaySettings::default()
 }
 
 /// 认识的鼠标模式（自动是默认，不记）
@@ -109,7 +150,7 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
     list.retain(|d| valid_code(&d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     let mut seen = std::collections::HashSet::new();
-    list.retain(|d| seen.insert(d.code.clone()));
+    list.retain(|d| seen.insert((d.server.clone(), d.code.clone())));
     list.truncate(MAX);
     for d in &mut list {
         d.name = clip(&d.name);
@@ -123,6 +164,8 @@ pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
             .filter(|a| airhand_proto::parse_pairing(a).is_some())
             .map(str::to_string);
         d.mouse = d.mouse.as_deref().and_then(mouse_mode).map(Into::into);
+        d.view_style = d.view_style.filter(ViewStyle::valid);
+        d.virtual_display = d.virtual_display.filter(custom_display);
     }
     list
 }
@@ -144,7 +187,13 @@ pub fn load() -> Vec<Device> {
         warn!("config.toml isn't valid TOML, can't read the saved devices");
         return Vec::new();
     };
-    let list = entries(&doc).into_iter().filter_map(open).collect();
+    let mut list: Vec<_> = entries(&doc).into_iter().filter_map(open).collect();
+    let primary = crate::config::configured_server(&doc);
+    for d in &mut list {
+        if d.server.is_empty() {
+            d.server = primary.to_owned();
+        }
+    }
     normalize(list)
 }
 
@@ -172,6 +221,10 @@ fn from_table(t: &Table) -> Option<Device> {
     }
     let alias = str_of("alias");
     Some(Device {
+        server: match t.get("server") {
+            Some(item) => item.as_str()?.trim().to_owned(),
+            None => String::new(),
+        },
         code,
         alias: (!alias.is_empty()).then_some(alias),
         name: str_of("name"),
@@ -193,6 +246,10 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
+        auto_host_mute: t.get("auto_host_mute").and_then(Item::as_bool) == Some(true),
+        view_style: t.get("view_style").and_then(view_style_from),
+        virtual_display: t.get("virtual_display").and_then(virtual_display_from),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
         auth_code: t
             .get("auth_code")
@@ -203,11 +260,35 @@ fn from_table(t: &Table) -> Option<Device> {
     })
 }
 
+fn view_style_from(item: &Item) -> Option<ViewStyle> {
+    let t = item.as_table_like()?;
+    match t.get("mode")?.as_str()? {
+        "localFit" => Some(ViewStyle::LocalFit),
+        "native" => Some(ViewStyle::Native {
+            percent: u16::try_from(t.get("percent")?.as_integer()?).ok()?,
+        })
+        .filter(ViewStyle::valid),
+        _ => None,
+    }
+}
+
+fn virtual_display_from(item: &Item) -> Option<VirtualDisplaySettings> {
+    let t = item.as_table_like()?;
+    Some(VirtualDisplaySettings {
+        width: u32::try_from(t.get("width")?.as_integer()?).ok()?,
+        height: u32::try_from(t.get("height")?.as_integer()?).ok()?,
+        follow: t.get("follow")?.as_bool()?,
+        scale: u16::try_from(t.get("scale")?.as_integer()?).ok()?,
+    })
+    .filter(custom_display)
+}
+
 fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
     // 和界面的 JSON 一样的名字（"h264"）；之前的版本写的是 "H264"，也认
-    let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
+    let name = t.get("codec")?.as_str()?;
+    let codec = Codec::from_name(name).or_else(|| Codec::from_name(&name.to_ascii_lowercase()))?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
             .ok()
@@ -218,6 +299,8 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
         codec,
         // 画不画光标跟着鼠标模式走（上面的 `mouse`），不算画质
         draw_cursor: false,
+        video_paused: false,
+        riv_video_mask: 0,
     })
 }
 
@@ -283,6 +366,12 @@ pub fn to_table(d: &Device) -> Option<Table> {
         return None;
     }
     let mut t = Table::new();
+    if !d.server.is_empty() {
+        if d.server.len() > 512 || d.server.chars().any(char::is_control) {
+            return None;
+        }
+        t["server"] = toml_edit::value(&d.server);
+    }
     t["code"] = toml_edit::value(code);
     t["name"] = toml_edit::value(clip(&d.name));
     if let Some(a) = d.alias.as_deref().map(clip).filter(|a| !a.is_empty()) {
@@ -308,6 +397,33 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
+    }
+    if d.auto_privacy {
+        t["auto_privacy"] = toml_edit::value(true);
+    }
+    if d.auto_host_mute {
+        t["auto_host_mute"] = toml_edit::value(true);
+    }
+    if let Some(style) = d.view_style.filter(ViewStyle::valid) {
+        let mut it = InlineTable::new();
+        match style {
+            ViewStyle::LocalFit => {
+                it.insert("mode", "localFit".into());
+            }
+            ViewStyle::Native { percent } => {
+                it.insert("mode", "native".into());
+                it.insert("percent", i64::from(percent).into());
+            }
+        }
+        t["view_style"] = toml_edit::value(it);
+    }
+    if let Some(s) = d.virtual_display.filter(custom_display) {
+        let mut it = InlineTable::new();
+        it.insert("width", i64::from(s.width).into());
+        it.insert("height", i64::from(s.height).into());
+        it.insert("follow", s.follow.into());
+        it.insert("scale", i64::from(s.scale).into());
+        t["virtual_display"] = toml_edit::value(it);
     }
     if let Some(r) = &d.resume {
         t["resume"] = toml_edit::value(STANDARD.encode(r));
@@ -391,6 +507,7 @@ mod tests {
 
     fn device(code: &str, last_used: i64) -> Device {
         Device {
+            server: "a:4433".into(),
             code: code.into(),
             alias: None,
             name: format!("PC-{code}"),
@@ -404,12 +521,34 @@ mod tests {
                 adaptive: true,
                 codec: Codec::H265,
                 draw_cursor: false,
+                video_paused: false,
+                riv_video_mask: 0,
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            auto_privacy: true,
+            auto_host_mute: true,
+            view_style: Some(ViewStyle::Native { percent: 150 }),
+            virtual_display: Some(VirtualDisplaySettings {
+                width: 2560,
+                height: 1440,
+                follow: false,
+                scale: 125,
+            }),
             host_key: Some("ab".repeat(32)),
             auth_code: None,
         }
+    }
+
+    #[test]
+    fn same_code_on_two_servers_keeps_both_devices() {
+        let a = device("123456", 1);
+        let b = Device {
+            server: "b:4433".into(),
+            last_used: 2,
+            ..a.clone()
+        };
+        assert_eq!(normalize(vec![a.clone(), b.clone(), a.clone()]), vec![b, a]);
     }
 
     #[test]
@@ -432,6 +571,7 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.quality.as_mut().unwrap().codec = Codec::AV1High;
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行
@@ -442,6 +582,10 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: false,
+            auto_host_mute: false,
+            view_style: None,
+            virtual_display: None,
             last_used: 0,
             host_key: None,
             auth_code: None,
@@ -449,7 +593,11 @@ mod tests {
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("auto_privacy"));
+        assert!(!bare_table.contains_key("auto_host_mute"));
         assert_eq!(from_table(&bare_table), Some(bare));
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoHostMute"], true);
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
@@ -465,6 +613,45 @@ mod tests {
     }
 
     #[test]
+    fn display_preferences_roundtrip_and_ignore_bad_or_default_settings() {
+        let mut d = device("123456", 0);
+        d.view_style = Some(ViewStyle::LocalFit);
+        let follow = VirtualDisplaySettings {
+            width: 1440,
+            height: 2560,
+            follow: true,
+            scale: 1,
+        };
+        d.virtual_display = Some(follow);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["viewStyle"]["mode"], "localFit");
+        assert_eq!(json["virtualDisplay"]["scale"], 1);
+        assert_eq!(serde_json::from_value::<Device>(json).unwrap(), d);
+        assert_eq!(from_table(&to_table(&d).unwrap()), Some(d.clone()));
+
+        // 只设置 Windows 缩放也要保留；两项都跟随主屏才是默认。
+        d.virtual_display = Some(VirtualDisplaySettings {
+            scale: 150,
+            ..Default::default()
+        });
+        assert_eq!(from_table(&to_table(&d).unwrap()), Some(d.clone()));
+        d.virtual_display = Some(VirtualDisplaySettings::default());
+        assert!(!to_table(&d).unwrap().contains_key("virtual_display"));
+
+        d.virtual_display = Some(VirtualDisplaySettings {
+            scale: 120,
+            ..follow
+        });
+        d.view_style = Some(ViewStyle::Native { percent: 999 });
+        let table = to_table(&d).unwrap();
+        assert!(!table.contains_key("view_style"));
+        assert!(!table.contains_key("virtual_display"));
+        let list = normalize(vec![d]);
+        assert_eq!(list[0].virtual_display, None);
+        assert_eq!(list[0].view_style, None);
+    }
+
+    #[test]
     fn hand_written_entries() {
         let doc: toml_edit::DocumentMut = r#"
 [[device]]
@@ -473,12 +660,18 @@ code = "123456"
 [[device]]
 code = "654321"
 name = "Mac"
+auto_privacy = "true"
+auto_host_mute = "true"
 last_used = 2026-01-02T03:04:05Z
 quality = { fps = 999, bitrate_kbps = 1, max_short = 0, adaptive = true, codec = "H264" }
+view_style = { mode = "native", percent = 125 }
+virtual_display = { width = 8192, height = 8192, follow = false, scale = 150 }
 
 [[device]]
 code = "777777"
 quality = { fps = 30, bitrate_kbps = 4000, max_short = 720, adaptive = false, codec = "H265" }
+view_style = { mode = "unknown" }
+virtual_display = { width = 0, height = 0, follow = true, scale = 0 }
 
 [[device]]
 code = "192.168.1.20:4433"
@@ -494,12 +687,18 @@ name = "no code"
         assert_eq!(list.len(), 4);
         assert_eq!(list[0].code, "123456");
         assert_eq!(list[1].name, "Mac");
+        assert!(list.iter().all(|d| !d.auto_privacy));
+        assert!(list.iter().all(|d| !d.auto_host_mute));
         assert!(list[1].last_used > 0);
         // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);
         assert_eq!(list[2].quality.map(|q| q.codec), Some(Codec::H265));
         assert_eq!(list[3].code, "192.168.1.20:4433");
         assert_eq!(list[3].auth_code.as_deref(), Some("482913"));
+        assert!(
+            list.iter()
+                .all(|d| d.view_style.is_none() && d.virtual_display.is_none())
+        );
         assert!(list.into_iter().all(|d| open(d).is_some()));
     }
 

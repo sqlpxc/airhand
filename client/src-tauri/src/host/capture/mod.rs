@@ -4,7 +4,7 @@
 //!
 //! * **GPU 上**（[`GpuFrame`]）：Windows 的桌面复制把画面复制进自己的纹理，macOS 的 ScreenCaptureKit 直接按编码尺寸
 //!   输出 NV12。硬件编码器直接用（见 `encoder` 的"GPU 零拷贝"），画面不离开显卡；
-//! * **内存里**：X11 的 BGRA，以及 GPU 上的画面第一次要用像素时读回来的（CPU 缩放、软件编码，
+//! * **内存里**：Linux 的 BGRA，以及 GPU 上的画面第一次要用像素时读回来的（CPU 缩放、软件编码，
 //!   见 [`Frame::pixels`]）。读回的结果留在这一帧里，几个会话共用。
 //!
 //! # 带光标的画面
@@ -17,19 +17,26 @@
 //!   最新的原始画面上）。光标隐藏着、不在这块显示器上时和原始的是同一帧。
 //!
 //! Windows、X11 自己画（[`overlay`]）。macOS 由系统画（ScreenCaptureKit 的 `showsCursor`），一路采集只能有一种：
-//! 要不要光标也算进"同一种画面"里，各开一路。
+//! 要不要光标也算进"同一种画面"里，各开一路。Wayland 由合成器画，两种订阅读同一帧。
 
 #[cfg(windows)]
 mod dxgi;
 #[cfg(windows)]
+#[cfg(windows)]
 mod gdi;
 #[cfg(windows)]
 mod wgc;
+#[cfg(windows)]
+pub(crate) mod window;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
 #[cfg(target_os = "macos")]
 mod sck;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+mod wlr;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -46,8 +53,8 @@ use super::pace::Pacer;
 
 #[cfg(windows)]
 pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
-#[cfg(all(windows, test))]
-pub(crate) use dxgi::{Rotation, create_device};
+#[cfg(windows)]
+pub(crate) use dxgi::{Rotation, adapter_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
 
@@ -409,6 +416,9 @@ impl FramePool {
         reuse: impl Fn(&GpuFrame) -> bool,
     ) -> Arc<Frame> {
         let free = |f: &Arc<Frame>| Arc::strong_count(f) == 1 && Arc::weak_count(f) == 0;
+        // 取到唯一的 Frame 后还要复查纹理租约：RIV 的参考图不一定持有外层 Arc<Frame>。
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let reuse = |g: &GpuFrame| !g.leased() && reuse(g);
         let reusable = |f: &Arc<Frame>| f.gpu.as_ref().is_some_and(&reuse);
         let found = self
             .frames
@@ -628,8 +638,18 @@ trait Capturer {
     fn set_fps(&mut self, _fps: u8) {}
 }
 
-/// 哪个显示器、采集时的短边上限、系统画不画光标。后两项只影响 macOS，其余平台同一显示器共用一路采集
-type Key = (u8, u16, bool);
+/// 系统显示器，或这次门户授权选中的屏幕。不能在不同授权之间复用采集或缓存的最后一帧。
+#[derive(Clone)]
+pub(super) enum Source {
+    Display(u8),
+    #[cfg(windows)]
+    Window(Arc<window::Target>),
+    #[cfg(target_os = "linux")]
+    Wayland(super::wayland::Share, u8),
+}
+
+/// 哪个显示器、采集时的短边上限、系统画不画光标（后两项只影响 macOS）、门户会话编号。
+type Key = (u8, u16, bool, u64);
 
 /// 一个订阅者要什么
 #[derive(Clone, Copy)]
@@ -673,6 +693,10 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    pub(super) fn index(&self) -> u8 {
+        self.shared.key.0
+    }
+
     pub fn slot(&self) -> &FrameSlot {
         &self.shared.slot
     }
@@ -713,35 +737,68 @@ static NEXT_SUB: AtomicU64 = AtomicU64::new(1);
 /// `max_short`：macOS 让系统按这个短边上限直接交付 NV12；其余平台由编码器缩放。
 /// `draw`：要带光标的画面（见模块说明，读的时候给 [`FrameSlot::wait_change`] 和 [`FrameSlot::try_newer`] 也带上它）
 pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription {
-    let key = if cfg!(target_os = "macos") {
-        (index, max_short, draw)
-    } else {
-        (index, 0, false)
-    };
-    let want = Want { fps, draw };
-    let mut hub = HUB.lock().unwrap();
-    let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
-    if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
-        && !shared.stop.load(Ordering::Acquire)
-    {
-        shared.subs.lock().unwrap().insert(id, want);
-        return Subscription { shared, id };
+    Source::Display(index).subscribe(fps, max_short, draw)
+}
+
+impl Source {
+    fn key(&self, max_short: u16, draw: bool) -> Key {
+        match self {
+            Self::Display(i) if cfg!(target_os = "macos") => (*i, max_short, draw, 0),
+            Self::Display(i) => (*i, 0, false, 0),
+            #[cfg(windows)]
+            Self::Window(target) => (0, 0, false, target.source),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Portal(s), i) => (*i, 0, false, s.id),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(s), i) => (*i, 0, false, s.id),
+        }
     }
-    let shared = Arc::new(CaptureShared {
-        key,
-        slot: FrameSlot::new(),
-        stop: AtomicBool::new(false),
-        backend: Mutex::new("pending"),
-        display_hz: AtomicU32::new(0),
-        subs: Mutex::new(HashMap::from([(id, want)])),
-    });
-    hub.insert(key, Arc::downgrade(&shared));
-    let thread_shared = shared.clone();
-    std::thread::Builder::new()
-        .name(format!("airhand-capture-{index}"))
-        .spawn(move || capture_loop(thread_shared))
-        .expect("spawn capture thread");
-    Subscription { shared, id }
+
+    fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
+        match self {
+            Self::Display(i) => open(*i, fps, max_short, draw),
+            #[cfg(windows)]
+            Self::Window(target) => window::open(target.clone()),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Portal(session), i) => {
+                Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(desktop), i) => {
+                Ok(Box::new(wlr::Capture::open(desktop, *i)?))
+            }
+        }
+    }
+
+    pub(super) fn subscribe(&self, fps: u8, max_short: u16, draw: bool) -> Subscription {
+        let key = self.key(max_short, draw);
+        let index = key.0;
+        let want = Want { fps, draw };
+        let mut hub = HUB.lock().unwrap();
+        let id = NEXT_SUB.fetch_add(1, Ordering::Relaxed);
+        if let Some(shared) = hub.get(&key).and_then(Weak::upgrade)
+            && !shared.stop.load(Ordering::Acquire)
+        {
+            shared.subs.lock().unwrap().insert(id, want);
+            return Subscription { shared, id };
+        }
+        let shared = Arc::new(CaptureShared {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            backend: Mutex::new("pending"),
+            display_hz: AtomicU32::new(0),
+            subs: Mutex::new(HashMap::from([(id, want)])),
+        });
+        hub.insert(key, Arc::downgrade(&shared));
+        let thread_shared = shared.clone();
+        let source = self.clone();
+        std::thread::Builder::new()
+            .name(format!("airhand-capture-{index}"))
+            .spawn(move || capture_loop(thread_shared, source))
+            .expect("spawn capture thread");
+        Subscription { shared, id }
+    }
 }
 
 /// 连续打开失败这么多次（每次间隔 250 ms）才算采集失败
@@ -890,8 +947,8 @@ fn frame_is_mostly_black(frame: &Frame) -> bool {
     lit * 1000 <= cols * rows
 }
 
-fn capture_loop(shared: Arc<CaptureShared>) {
-    let (index, max_short, system_cursor) = shared.key;
+fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
+    let (index, max_short, system_cursor, _) = shared.key;
     info!(screen = index, max_short, system_cursor, "capture started");
     raise_priority();
     // 采集线程整体使用物理像素坐标
@@ -937,7 +994,7 @@ fn capture_loop(shared: Arc<CaptureShared>) {
     let mut low_fps_frames = 0u32;
     while !shared.stop.load(Ordering::Acquire) {
         let epoch = display_epoch();
-        if epoch != observed_display_epoch {
+        if matches!(&source, Source::Display(_)) && epoch != observed_display_epoch {
             observed_display_epoch = epoch;
             cap = None;
             pool = FramePool::default();
@@ -959,8 +1016,9 @@ fn capture_loop(shared: Arc<CaptureShared>) {
             );
         }
         #[cfg(windows)]
+        let now = Instant::now();
+        #[cfg(windows)]
         {
-            let now = Instant::now();
             if now >= next_desktop_check {
                 next_desktop_check = now + DESKTOP_FOLLOW_INTERVAL;
                 let (_, changed) = crate::host::desktop::follow_changed();
@@ -980,7 +1038,6 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                         serde_json::json!({ "screen": index }),
                     );
                     info!(screen = index, "input desktop changed; reopening capture");
-                    continue;
                 }
             }
             if let Some(changed) = topology_changed_at {
@@ -999,10 +1056,15 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                     serde_json::json!({ "screen": index, "epoch": epoch }),
                 );
             }
-            if forced.is_none() && backend == WindowsBackend::Gdi && backend_retry_at.is_none() {
+            if forced.is_none()
+                && matches!(&source, Source::Display(_))
+                && backend == WindowsBackend::Gdi
+                && backend_retry_at.is_none()
+            {
                 backend_retry_at = Some(now + backend_retry_delay);
             }
             if forced.is_none()
+                && matches!(&source, Source::Display(_))
                 && backend == WindowsBackend::Gdi
                 && backend_retry_at.is_some_and(|at| now >= at)
             {
@@ -1033,10 +1095,14 @@ fn capture_loop(shared: Arc<CaptureShared>) {
             Some(c) => c,
             None => {
                 #[cfg(windows)]
-                let opened =
-                    open_windows(index, backend, shared.max_fps(), max_short, system_cursor);
+                let opened = match &source {
+                    Source::Display(_) => {
+                        open_windows(index, backend, shared.max_fps(), max_short, system_cursor)
+                    }
+                    Source::Window(_) => source.open(shared.max_fps(), max_short, system_cursor),
+                };
                 #[cfg(not(windows))]
-                let opened = open(index, shared.max_fps(), max_short, system_cursor);
+                let opened = source.open(shared.max_fps(), max_short, system_cursor);
                 match opened {
                     Ok(c) => {
                         failures = 0;
@@ -1046,8 +1112,16 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                         shared.slot.set_error(None);
                         #[cfg(windows)]
                         {
-                            *shared.backend.lock().unwrap() = backend.label();
-                            let display_hz = display_refresh_hz(index).unwrap_or(0);
+                            let label = match &source {
+                                Source::Display(_) => backend.label(),
+                                Source::Window(_) => "window",
+                            };
+                            *shared.backend.lock().unwrap() = label;
+                            let display_hz = if matches!(&source, Source::Display(_)) {
+                                display_refresh_hz(index).unwrap_or(0)
+                            } else {
+                                0
+                            };
                             shared.display_hz.store(display_hz, Ordering::Release);
                             expected_size = expected_display_size(index);
                             next_black_check = Instant::now();
@@ -1079,6 +1153,12 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                         cap.insert(c)
                     }
                     Err(e) => {
+                        #[cfg(windows)]
+                        if let Source::Window(target) = &source {
+                            warn!("can't capture the selected window: {e:#}");
+                            target.fail();
+                            break;
+                        }
                         failures += 1;
                         if failures == 1 || failures.is_multiple_of(20) {
                             warn!(screen = index, "can't open capture: {e:#}");
@@ -1364,6 +1444,13 @@ fn capture_loop(shared: Arc<CaptureShared>) {
                 }
             }
             Err(e) => {
+                #[cfg(windows)]
+                if let Source::Window(target) = &source {
+                    // 不按句柄重新打开：这个窗口可能已经销毁、句柄被另一个窗口复用了。
+                    warn!("window capture interrupted: {e:#}");
+                    target.fail();
+                    break;
+                }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置，
                 // 以及虚拟显示器驱动不提供稳定的 Desktop Duplication。
                 // 注意：不能因为中间穿插一次 WAIT_TIMEOUT（空的 Ok）就把计数清零，
@@ -1486,6 +1573,10 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 
 #[cfg(target_os = "linux")]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+    anyhow::ensure!(
+        !super::wayland::active(),
+        "Wayland capture requires a sharing session"
+    );
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
 
@@ -1503,36 +1594,42 @@ fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<
 
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
+    try_displays().unwrap_or_default()
+}
+
+/// 补屏要区分成功列出的空桌面和枚举失败；后者不能用来决定是否重启设备。
+pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
+    #[cfg(windows)]
     let displays = {
-        #[cfg(windows)]
-        {
-            super::dpi_aware(|| dxgi::displays().unwrap_or_default())
-        }
-        #[cfg(target_os = "linux")]
-        {
-            super::x11::displays().unwrap_or_else(|e| {
-                warn!("can't list displays: {e:#}");
-                Vec::new()
-            })
-        }
-        #[cfg(target_os = "macos")]
-        {
-            super::macos::display_infos()
-        }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        {
-            Vec::new()
-        }
+        super::dpi_aware(dxgi::displays)
+            .inspect_err(|e| tracing::debug!("can't list DXGI displays: {e:#}"))
+            .ok()
     };
-    publish_displays(&displays);
+    #[cfg(target_os = "linux")]
+    let displays = {
+        if super::wayland::active() {
+            // The portal only lists displays after authorization (see session::Desktop).
+            return Some(Vec::new());
+        }
+        super::x11::displays()
+            .inspect_err(|e| warn!("can't list displays: {e:#}"))
+            .ok()
+    };
+    #[cfg(target_os = "macos")]
+    let displays = Some(super::macos::display_infos());
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let displays = None;
+    if let Some(list) = &displays {
+        publish_displays(list);
+    }
     displays
 }
 
-/// 被控端运行环境需要让控制端知道的情况（例如 Linux 的 Wayland 桌面只能采集 X11 程序）。
+/// 被控端运行环境需要让控制端知道的情况（Wayland 门户未授权/不可用时提示）。
 pub fn environment_notice() -> Option<Notice> {
     #[cfg(target_os = "linux")]
     {
-        super::x11::environment_notice()
+        super::wayland::active().then_some(Notice::Wayland)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1599,6 +1696,73 @@ mod tests {
 
         h.reopened(t0 + CAPTURE_FIRST_FRAME_TIMEOUT);
         assert!(h.first_frame_timeout(t0 + CAPTURE_FIRST_FRAME_TIMEOUT * 2));
+    }
+
+    /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
+    /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。
+    #[tokio::test]
+    async fn suspending_video_releases_capture_and_resumes_with_a_keyframe() {
+        use super::super::pipeline::{Config, Pipeline};
+        use super::*;
+        use airhand_link::{flow::Flow, host::queue};
+        use airhand_proto::{media::VideoHeader, session::QualitySettings};
+        use tokio::sync::mpsc;
+
+        let settings = QualitySettings::default();
+        let source = Source::Display(u8::MAX);
+        let key = source.key(settings.max_short, false);
+        let shared = Arc::new(CaptureShared {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            backend: Mutex::new("pending"),
+            display_hz: AtomicU32::new(0),
+            subs: Mutex::default(),
+        });
+        HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
+        let _other = source.subscribe(settings.fps, settings.max_short, false);
+        let (out, _control, _bulk) = queue::channel();
+        let (video, mut rx) = mpsc::channel(4);
+        let flow = Arc::new(Flow::default());
+        let start = || {
+            Pipeline::start(Config {
+                stream: 0,
+                display: source.clone(),
+                settings,
+                video: video.clone(),
+                out: out.clone(),
+                flow: flow.clone(),
+                cursor: Arc::default(),
+            })
+        };
+        for color in [0, 255] {
+            shared.slot.publish(CaptureUpdate {
+                frame: Some(Arc::new(Frame::from_pixels(
+                    640,
+                    480,
+                    vec![color; 640 * 480 * 4],
+                    Instant::now(),
+                ))),
+                ..Default::default()
+            });
+            assert!(rx.try_recv().is_err());
+            let next = flow.next_seq();
+            let mut slot = Some(start());
+            let packet = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let header = VideoHeader::decode(&packet[4..]).unwrap();
+            assert!(header.key && header.reference.is_none());
+            assert_eq!(header.seq, next);
+            assert_eq!(shared.subs.lock().unwrap().len(), 2);
+            // 不确认最后一帧。暂停仍应退出并清空在途窗口，但不重置帧序号。
+            Pipeline::suspend(&mut slot).await;
+            assert!(slot.is_none() && flow.next_seq() > next);
+            assert!(flow.wait_room(1 << 30, &AtomicBool::new(false), Duration::ZERO));
+            assert_eq!(shared.subs.lock().unwrap().len(), 1);
+            while rx.try_recv().is_ok() {}
+        }
     }
 
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝

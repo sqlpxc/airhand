@@ -70,7 +70,7 @@ fn main() {
     let saved = Arc::new(Mutex::new(saved));
     let cfg: HostConfig = serde_json::from_value(serde_json::json!({
         "server": server, "fingerprint": "", "name": "Fake PC", "os": "Windows 11 (fake)",
-        "version": "0.4.3", "reclaim": saved.lock().unwrap().get("reclaim").cloned().unwrap_or_default(),
+        "version": "0.5.7-1", "reclaim": saved.lock().unwrap().get("reclaim").cloned().unwrap_or_default(),
         "pairing": saved.lock().unwrap().get("pairing").cloned().unwrap_or_default(),
         "identity": saved.lock().unwrap().get("identity").cloned().unwrap_or_default(),
         "displays": [{"index":0,"name":"Fake","x":0,"y":0,"width":w,"height":h,"primary":true}],
@@ -93,32 +93,46 @@ fn main() {
                 let _ = std::fs::write(f, s.to_string());
             }
         };
-        std::thread::spawn(move || loop {
-            let Some(e) = host.poll_event(Duration::from_millis(500)) else {
-                continue;
-            };
-            let v: serde_json::Value = serde_json::from_str(&e).unwrap();
-            match v["type"].as_str() {
-                Some("registered") => {
-                    println!("\n=== control code {} ===\n", v["code"].as_u64().unwrap_or(0));
-                    save("reclaim", serde_json::json!({ "code": v["code"], "secret": v["secret"] }));
-                }
-                Some("pairing") => {
-                    println!("=== pairing code {} ===", v["state"]["code"]);
-                    save("pairing", v["state"].clone());
-                }
-                Some("identity") => save("identity", v["key"].clone()),
-                Some("input") => {
-                    for ev in v["events"].as_array().unwrap() {
-                        if ev["type"] == "mouseMove" {
-                            mouse.0.store((ev["x"].as_f64().unwrap() * 10000.0) as u32, Ordering::Relaxed);
-                            mouse.1.store((ev["y"].as_f64().unwrap() * 10000.0) as u32, Ordering::Relaxed);
-                        } else {
-                            println!("input {ev}");
+        std::thread::spawn(move || {
+            loop {
+                let Some(e) = host.poll_event(Duration::from_millis(500)) else {
+                    continue;
+                };
+                let v: serde_json::Value = serde_json::from_str(&e).unwrap();
+                match v["type"].as_str() {
+                    Some("registered") => {
+                        println!(
+                            "\n=== control code {} ===\n",
+                            v["code"].as_u64().unwrap_or(0)
+                        );
+                        save(
+                            "reclaim",
+                            serde_json::json!({ "code": v["code"], "secret": v["secret"] }),
+                        );
+                    }
+                    Some("pairing") => {
+                        println!("=== pairing code {} ===", v["state"]["code"]);
+                        save("pairing", v["state"].clone());
+                    }
+                    Some("identity") => save("identity", v["key"].clone()),
+                    Some("input") => {
+                        for ev in v["events"].as_array().unwrap() {
+                            if ev["type"] == "mouseMove" {
+                                mouse.0.store(
+                                    (ev["x"].as_f64().unwrap() * 10000.0) as u32,
+                                    Ordering::Relaxed,
+                                );
+                                mouse.1.store(
+                                    (ev["y"].as_f64().unwrap() * 10000.0) as u32,
+                                    Ordering::Relaxed,
+                                );
+                            } else {
+                                println!("input {ev}");
+                            }
                         }
                     }
+                    _ => println!("event {e}"),
                 }
-                _ => println!("event {e}"),
             }
         });
     }
@@ -145,7 +159,10 @@ fn main() {
         if !host.video_hub().wait_window(Duration::from_millis(100)) {
             continue;
         }
-        if enc.as_ref().is_none_or(|(_, k)| (*k as f32 - kbps as f32).abs() / kbps as f32 > 0.2) {
+        if enc
+            .as_ref()
+            .is_none_or(|(_, k)| (*k as f32 - kbps as f32).abs() / kbps as f32 > 0.2)
+        {
             let cfg = EncoderConfig::new()
                 .usage_type(UsageType::ScreenContentRealTime)
                 .rate_control_mode(RateControlMode::Bitrate)
@@ -153,7 +170,10 @@ fn main() {
                 .max_frame_rate(FrameRate::from_hz(fps as f32))
                 .skip_frames(false)
                 .intra_frame_period(IntraFramePeriod::from_num_frames(0));
-            enc = Some((Encoder::with_api_config(OpenH264API::from_source(), cfg).unwrap(), kbps));
+            enc = Some((
+                Encoder::with_api_config(OpenH264API::from_source(), cfg).unwrap(),
+                kbps,
+            ));
             force_key = true;
         }
         draw(&mut yuv, n, &mouse);

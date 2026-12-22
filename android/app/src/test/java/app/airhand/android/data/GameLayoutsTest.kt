@@ -44,6 +44,21 @@ class GameLayoutsTest {
     }
 
     @Test
+    fun virtualMouseIsPerDeviceAndOptionalForOldLayouts() {
+        val mouse = VirtualMouse(true, 0.2f, 1f, 120, 55)
+        val data = GameData(listOf(sample), mapOf("relay/1" to DeviceGame(mouse = mouse), "relay/2" to DeviceGame(true, "abc")))
+        val json = JSONObject(data.toJson().toString())
+        json.getJSONArray("devices").getJSONObject(1).remove("mouse")
+        val back = GameData.parse(json)
+        assertEquals(data, back)
+        assertFalse(back.isOn("relay/1"))
+        assertFalse(back.mouseFor("relay/2").enabled)
+        assertFalse(back.mouseFor("other/1").enabled)
+        val broken = JSONObject("""{"enabled":true,"x":-2,"y":3,"size":0,"opacity":200}""")
+        assertEquals(VirtualMouse(true, 0f, 1f, 80, 100), VirtualMouse.parse(broken))
+    }
+
+    @Test
     fun deviceFallsBackToTheFirstLayout() {
         val d = GameData(listOf(sample, sample.copy(id = "def")), mapOf("1" to DeviceGame(true, "gone")))
         assertEquals("abc", d.layoutFor("1")?.id)
@@ -134,20 +149,22 @@ class GameLayoutsTest {
 
     /**
      * 模板在横屏手机（约 840×390 dp）上摆得下：都在屏幕里、互相不挤在一起、
-     * 不压着菜单圆钮默认的位置（右边缘、35% 高处，见 PhoneSession.MenuHandle）
+     * 不压着菜单细线的默认热区（右边缘、35% 高处，见 MenuEdgeLine）
      */
     @Test
     fun templatesFitALandscapePhone() {
         val geo = GameGeometry(1f).apply { set(0f, 0f, 840f, 390f) }
-        val handleX = 840f - 8f - 24f
-        val handleY = 0.35f * (390f - 48f) + 24f
+        val handleLeft = 840f - 24f
+        val handleTop = 0.35f * (390f - 72f)
         for (t in GameTemplate.entries) {
             val cs = t.controls()
             assertEquals("$t: id 不重复", cs.size, cs.map { it.id }.toSet().size)
             for (c in cs) {
                 val r = geo.radius(c)
                 assertTrue("$t $c 出界", geo.cx(c) - r >= 0 && geo.cx(c) + r <= 840 && geo.cy(c) - r >= 0 && geo.cy(c) + r <= 390)
-                assertTrue("$t $c 压着菜单圆钮", hypot(geo.cx(c) - handleX, geo.cy(c) - handleY) >= r + 24f)
+                val dx = (handleLeft - geo.cx(c)).coerceAtLeast(0f)
+                val dy = geo.cy(c) - geo.cy(c).coerceIn(handleTop, handleTop + 72f)
+                assertTrue("$t $c 压着菜单细线", hypot(dx, dy) >= r)
                 when (c) {
                     is GameKey -> assertTrue("$t $c", c.binds.isNotEmpty() && c.binds.all(GameBind::valid))
                     is GameStick -> assertTrue("$t $c", c.keys.size == 4 && c.keys.all(GameBind::valid))

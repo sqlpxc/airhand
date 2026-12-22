@@ -106,7 +106,7 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
 /** 桌面版的自动更新：Rust 的每一种 UpdateProblem 在两种语言里都有词条（技术信息原样附上） */
 test("Rust 的 UpdateProblem 在两种语言里都有词条", async () => {
   const kinds = await rustVariants("../src-tauri/src/update/mod.rs", "UpdateProblem");
-  assert.deepEqual(kinds, ["network", "corrupted", "declined", "noPermission", "install"]);
+  assert.deepEqual(kinds, ["network", "manifest", "corrupted", "declined", "noPermission", "install"]);
   const before = getLang();
   try {
     for (const lang of ["zh", "en"] as const) {
@@ -132,6 +132,23 @@ async function rustOpenEnumNames(file: string, enumName: string): Promise<string
   assert.ok(body, `${file} 里没有找到 enum ${enumName}`);
   return [...body.matchAll(/^\s+[A-Z]\w* = \d+ => "(\w+)",/gm)].map((m) => m[1]);
 }
+
+test("直连诊断：Rust 上报的每种状态都有中英文解释", async () => {
+  const states = await rustOpenEnumNames("../../crates/airhand-proto/src/session.rs", "PathState");
+  for (const state of ["punchFailed", "handshakeFailed", "relayFaster"]) assert.ok(states.includes(state));
+  const previous = getLang();
+  try {
+    for (const lang of ["zh", "en"] as const) {
+      setLang(lang);
+      for (const state of states) {
+        const key = `route.state.${state}` as MsgKey;
+        assert.notEqual(t(key), key);
+      }
+    }
+  } finally {
+    setLang(previous);
+  }
+});
 
 /** 系统操作（对方是手机时的快捷键菜单）：每一种在两种语言里都有词条（词条用 JSON 里的名字） */
 test("Rust 的 SystemAction 在两种语言里都有词条", async () => {

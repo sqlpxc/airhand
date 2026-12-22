@@ -11,15 +11,17 @@ use std::time::{Duration, Instant};
 
 use super::receiver::{FromHost, HostReceiver};
 use crate::audio::Bundler;
+use crate::lanes::Via;
 use crate::merge::Video;
 use crate::paths::{DatagramSender, Paths};
 use crate::secure::Sealer;
 use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
+    DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
+    PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
+    VirtualScreenState,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -33,6 +35,7 @@ use tracing::{debug, info, warn};
 use super::{CLIPBOARD_POLL, Clip, ClipboardSync, send_clipboard};
 use crate::Problem;
 use crate::clock::now_us;
+use crate::direct::controller::{Diagnostics, RouteStats};
 use crate::files::{Files, LocalFs, RemoteOffer};
 use crate::tasks::OwnedTask;
 use airhand_proto::files::{FileEntry, FileError};
@@ -218,6 +221,12 @@ impl AckState {
 ///
 /// 返回 `Err` 表示界面已经不在了（窗口关了、浏览器断开了），会话随之结束。
 pub trait SessionUi: Send + Sync + 'static {
+    /// 本进程的播放器可以直接接收已校验、排好序的视频包（不得在这里等解码）。
+    /// 接收后由会话立即确认；未接管时原封不动地退回，仍走 `packet` 和界面的确认。
+    fn native_video(&self, _header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        Err(packet)
+    }
+
     /// 画面 / 光标 / 声音包（[`airhand_proto::media`] 的格式：头 + 数据）。
     /// 界面收到画面包后确认（[`super::Command::Ack`]），被控端的在途帧控制因此把界面这一段也算进去
     fn packet(&self, packet: Vec<u8>) -> Result<(), UiClosed>;
@@ -228,6 +237,12 @@ pub trait SessionUi: Send + Sync + 'static {
 /// 控制台已经关闭
 #[derive(Debug, Clone, Copy)]
 pub struct UiClosed;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AvailableTerminal {
+    pub number: u32,
+    pub token: String,
+}
 
 /// 发往控制台的会话事件（JSON，camelCase，以 `type` 区分）。
 #[derive(Debug, Clone, Serialize)]
@@ -269,7 +284,7 @@ pub enum SessionEvent {
         current: u8,
         shown: Vec<u8>,
     },
-    /// 每秒一次。`fps`：最快的那一路的帧率；`kbps`：所有的画面和声音；`width` / `height`：第 0 路画面的大小；
+    /// 每秒一次，媒体换路时立即更新。`fps`：最快的那一路的帧率；`kbps`：所有的画面和声音；`width` / `height`：第 0 路画面的大小；
     /// `frames`：一共收到了几帧（所有的路）；`jitter_ms`：往返时延前后两次差多少（毫秒，平滑过，还没量过两次时没有）；
     /// `stall_pct`：最近收到的画面里受丢包影响的占百分之几（等重传卡住过的，或者收到了却解不了、跳过的；平滑过）
     Stats {
@@ -281,8 +296,9 @@ pub enum SessionEvent {
         width: u16,
         height: u16,
         frames: u64,
-        /// 画面是从直连来的（不经过中转，见 [`crate::direct`]）
+        /// 被控端当前选用直连传输画面、声音（不表示控制消息、文件也只走这条路）
         direct: bool,
+        route: RouteStats,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
     Notice { notice: NoticeView },
@@ -300,11 +316,41 @@ pub enum SessionEvent {
         state: MicState,
         detail: Option<String>,
     },
+    Camera {
+        generation: u32,
+        state: airhand_proto::session::CameraState,
+    },
     /// 被控端的防窥模式（见 [`super`] 的"防窥模式"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
+    },
+    /// Host independent virtual-screen state.
+    VirtualScreen {
+        state: VirtualScreenState,
+        detail: Option<String>,
+    },
+    /// 本会话请求静音被控端的状态；不支持时不发
+    HostMute { on: bool, failed: bool },
+    Annotation { generation: u32 },
+    ViewOnly { on: bool, locked: bool },
+    VirtualDisplay {
+        status: Option<VirtualDisplayStatus>,
+    },
+    /// 被控端是否支持无线扩展屏、本会话是否正在使用它
+    Extension {
+        state: ExtensionState,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        landscape: Option<bool>,
+        shared: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<airhand_proto::handshake::ExtensionPosition>,
+    },
+    Applications {
+        state: ApplicationState,
+        windows: Vec<AppWindow>,
+        first_seq: u32,
     },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
@@ -314,6 +360,8 @@ pub enum SessionEvent {
     },
     /// 第 `pad` 个手柄该怎么震（大马达、小马达，0-255），直到下一次；都是 0 是停下
     Rumble { pad: u8, large: u8, small: u8 },
+    /// 终端会话握手确认后，可接回的终端（没有时也会收到空列表）
+    TerminalAvailable { terminals: Vec<AvailableTerminal> },
     /// 终端开好了 / 接回来了（`resumed`，见 `airhand_proto::terminal`）。`token`：断线重连之后接回它用的
     /// （32 位十六进制）；`offset`：接下来的输出从第几个字节开始（接回来的比要的晚：中间丢了一段）
     TerminalOpened {
@@ -321,6 +369,8 @@ pub enum SessionEvent {
         token: String,
         offset: u64,
         resumed: bool,
+        number: Option<u32>,
+        replay: u64,
     },
     /// 终端的输出：解好的文字（一个字符被拆在两条里时，前半截留到下一条）。`bytes`：这些文字是几个字节，
     /// 界面显示了就加到收到的位置上，用来确认（[`super::Command::TerminalAck`]）、接回终端
@@ -391,6 +441,9 @@ impl From<Notice> for NoticeView {
 }
 
 struct Stats {
+    /// 上一个完整统计周期的速率。换路时只刷新界面，不提前结算这一秒。
+    fps: f32,
+    kbps: f32,
     /// 这一秒每一路收到的帧
     frames: [u32; MAX_STREAMS as usize],
     bytes: usize,
@@ -411,13 +464,13 @@ struct Stats {
     /// 受丢包影响的帧占百分之几（[`stall_share`]）
     stall_pct: f32,
     last_msg: Instant,
-    /// 最近一帧画面是从直连来的
-    direct: bool,
 }
 
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            fps: 0.0,
+            kbps: 0.0,
             frames: [0; MAX_STREAMS as usize],
             bytes: 0,
             total: 0,
@@ -431,7 +484,35 @@ impl Default for Stats {
             skipped: 0,
             stall_pct: 0.0,
             last_msg: Instant::now(),
-            direct: false,
+        }
+    }
+}
+
+impl Stats {
+    fn finish_interval(&mut self, dt: Duration) {
+        let seconds = dt.as_secs_f32().max(0.001);
+        self.fps = self.frames.iter().copied().max().unwrap_or(0) as f32 / seconds;
+        self.kbps = self.bytes as f32 * 8.0 / 1000.0 / seconds;
+        self.stall_pct = stall_share(self.stall_pct, self.reported, self.stalled + self.skipped);
+        self.frames.fill(0);
+        self.bytes = 0;
+        self.reported = 0;
+        self.stalled = 0;
+        self.skipped = 0;
+    }
+
+    fn event(&self, direct: bool, diagnostics: &Diagnostics) -> SessionEvent {
+        SessionEvent::Stats {
+            fps: self.fps,
+            kbps: self.kbps,
+            rtt_ms: self.rtt,
+            jitter_ms: self.jitter,
+            stall_pct: self.stall_pct,
+            width: self.w,
+            height: self.h,
+            frames: self.total,
+            direct,
+            route: diagnostics.snapshot(direct),
         }
     }
 }
@@ -478,6 +559,12 @@ impl Arrivals {
         self.last = seq;
     }
 
+    /// 原生接收时直接累积确认，覆盖接管前还在等界面确认的帧。请求关键帧仍然需要 last。
+    fn native_ack(&mut self, seq: u32) {
+        self.pending.clear();
+        self.last = seq;
+    }
+
     /// 界面确认了第 `seq` 帧：它的到达时刻（不是交给过界面的帧、已经确认过的为 `None`）
     pub(super) fn take(&mut self, seq: u32) -> Option<u64> {
         let at = self.pending.iter().find(|(s, _)| *s == seq)?.1;
@@ -511,6 +598,7 @@ pub(super) struct SessionIo {
     pub direct: Direct,
     /// 麦克风：会话 ID、界面交过来的声音包、声音数据报的加密端
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
+    pub camera: (crate::camera::Feed, Sealer),
     /// 剪贴板文件会话和收文件流的任务。
     pub files: (Files, OwnedTask<()>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
@@ -519,6 +607,7 @@ pub(super) struct SessionIo {
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
 pub(super) struct Direct {
+    pub diagnostics: Diagnostics,
     pub offers: mpsc::Sender<DirectOffer>,
     pub task: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
 }
@@ -550,11 +639,14 @@ pub(super) async fn run(
         arrivals,
         feedback,
         paths,
-        direct: Direct {
-            offers,
-            task: direct_task,
-        },
+        direct:
+            Direct {
+                diagnostics,
+                offers,
+                task: direct_task,
+            },
         mic: (session_id, mut mic_rx, mut mic_sealer),
+        camera: (camera, camera_sealer),
         files: (files, _files_task),
         remote,
     } = io;
@@ -572,9 +664,10 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
-    let direct_only = paths.is_direct_only();
-    // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
-    let video_direct = Arc::new(AtomicBool::new(direct_only));
+    let camera_tx = camera.clone();
+    let camera_writer = camera_tx.send(session_id, paths.clone(), camera_sealer);
+    let media_paths = paths.clone();
+    let mut media = paths.media_changes();
     info!(sid, "session started");
     let local_clip = match mode {
         Mode::Desktop { clip, enabled } => Some((clip, enabled)),
@@ -603,7 +696,7 @@ pub(super) async fn run(
     let st = stats.clone();
     let reporter_stats = stats.clone();
     let clip_in = local_clip.clone();
-    let keyframe_tx = tx.clone();
+    let control_tx = tx.clone();
     // 按着的手柄隔一会儿再告诉被控端一次：它丢掉了晚到的输入、把手柄放回原位的话，这样就又按上了（见 queue 的 Pads）
     let pads_tx = tx.clone();
     let pads = async move {
@@ -616,11 +709,13 @@ pub(super) async fn run(
         }
     };
     let acker = feedback.clone();
-    let on_direct = video_direct.clone();
     let video_stats = recv.video_stats();
     let reporter_feedback = feedback.clone();
+    let host_reports = diagnostics.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
+        // 没有选路通知的被控端只能按帧推断。收到首次通知后，旧路的在途帧（包括其他屏）不能再改选路。
+        let mut path_announced = false;
         // 每个终端被拆开的半个 UTF-8 字符（见 utf8_chunk）
         let mut partial: std::collections::HashMap<u32, Vec<u8>> = Default::default();
         loop {
@@ -652,11 +747,20 @@ pub(super) async fn run(
                             s.w = h.width;
                             s.h = h.height;
                         }
-                        s.direct = direct || direct_only;
                     }
-                    on_direct.store(direct || direct_only, Ordering::Relaxed);
-                    arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
-                    out.packet(p).map_err(|_| ui_closed())?;
+                    if !path_announced {
+                        media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
+                    }
+                    match out.native_video(&h, p) {
+                        Ok(()) => {
+                            arrivals.lock().unwrap()[stream as usize].native_ack(h.seq);
+                            acker.ack(stream, h.seq, arrived);
+                        }
+                        Err(p) => {
+                            arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
+                            out.packet(p).map_err(|_| ui_closed())?;
+                        }
+                    }
                     continue;
                 }
                 FromHost::VideoEvent(stream, v) => {
@@ -673,7 +777,7 @@ pub(super) async fn run(
                         Video::Lost { decoded } => acker.lost(stream, decoded),
                         // 被控端在这一帧之后发过关键帧就不用再编了
                         Video::Keyframe { after } => {
-                            keyframe_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
+                            control_tx.send(ControllerMsg::RequestKeyframe { after, stream })?;
                         }
                         Video::Frame(_) => unreachable!("delivered as FromHost::Video"),
                     }
@@ -734,6 +838,21 @@ pub(super) async fn run(
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
                     });
                 }
+                HostMsg::Applications {
+                    state,
+                    windows,
+                    first_seq,
+                } => {
+                    let _ = out.event(SessionEvent::Applications {
+                        state: if state.is_known() {
+                            state
+                        } else {
+                            ApplicationState::Failed
+                        },
+                        windows,
+                        first_seq,
+                    });
+                }
                 HostMsg::Displays {
                     displays,
                     current,
@@ -751,6 +870,21 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的提示：不显示
                 HostMsg::Notice(None) => debug!(sid, "skipping a notice from a newer host"),
+                HostMsg::ViewOnly { on, locked } => {
+                    let on = control_tx.set_view_only(on || locked);
+                    if (on || files_in.paused())
+                        && let Some((clip, _)) = &clip_in
+                    {
+                        clip.lock().unwrap().reset();
+                    }
+                    files_in.set_paused(on);
+                    if on {
+                        remote.lock().unwrap().take();
+                        camera.request(0);
+                    }
+                    let _ = out.event(SessionEvent::ViewOnly { on, locked });
+                }
+                HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {
                     // 文字取代被控端之前公告的文件
                     files_in.remote_cleared();
@@ -789,6 +923,8 @@ pub(super) async fn run(
                 }
                 // 对方版本新增的文件消息：跳过
                 HostMsg::Files(None) => {}
+                // 只有独立的设备操作会话才接收结果，普通会话不处理。
+                HostMsg::DeviceAction(_) => {}
                 HostMsg::Bye(reason) => {
                     if let ByeReason::Unknown(n) = reason {
                         info!(
@@ -824,6 +960,18 @@ pub(super) async fn run(
                 HostMsg::Direct(offer) => {
                     let _ = offers.try_send(offer);
                 }
+                HostMsg::MediaPath { direct } => {
+                    debug!(sid, direct, "host selected the media path");
+                    path_announced = true;
+                    media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
+                }
+                HostMsg::PathReport(report) => host_reports.report(report),
+                HostMsg::Camera { generation, state } => {
+                    if !control_tx.view_only() && state.is_known() {
+                        camera.status(generation, state);
+                        let _ = out.event(SessionEvent::Camera { generation, state });
+                    }
+                }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -833,6 +981,18 @@ pub(super) async fn run(
                     };
                     let _ = out.event(SessionEvent::Mic { state, detail });
                 }
+                HostMsg::HostMute { on, failed } => {
+                    let _ = out.event(SessionEvent::HostMute { on, failed });
+                }
+                HostMsg::Annotation { generation } => {
+                    if !control_tx.view_only() {
+                        let _ = out.event(SessionEvent::Annotation { generation });
+                    }
+                }
+                HostMsg::VirtualDisplay(status) => {
+                    let status = status.filter(|s| s.state.is_known() && s.settings.valid());
+                    let _ = out.event(SessionEvent::VirtualDisplay { status });
+                }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）
                     let state = if state.is_known() {
@@ -841,6 +1001,32 @@ pub(super) async fn run(
                         PrivacyState::Unavailable
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
+                }
+                HostMsg::VirtualScreen { state, detail } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        VirtualScreenState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::VirtualScreen { state, detail });
+                }
+                HostMsg::Extension {
+                    state,
+                    landscape,
+                    shared,
+                    position,
+                } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        ExtensionState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::Extension {
+                        state,
+                        landscape,
+                        shared,
+                        position,
+                    });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -859,11 +1045,22 @@ pub(super) async fn run(
                 }
                 HostMsg::Terminal(Some(e)) => {
                     let event = match e {
+                        TermEvent::Available { terminals } => SessionEvent::TerminalAvailable {
+                            terminals: terminals
+                                .into_iter()
+                                .map(|t| AvailableTerminal {
+                                    number: t.number,
+                                    token: crate::secure::hex(&t.token),
+                                })
+                                .collect(),
+                        },
                         TermEvent::Opened {
                             id,
                             token,
                             offset,
                             resumed,
+                            number,
+                            replay,
                         } => {
                             partial.remove(&id);
                             SessionEvent::TerminalOpened {
@@ -871,6 +1068,8 @@ pub(super) async fn run(
                                 token: crate::secure::hex(&token),
                                 offset,
                                 resumed,
+                                number,
+                                replay: replay.unwrap_or(0),
                             }
                         }
                         TermEvent::Output { id, data } => {
@@ -921,38 +1120,30 @@ pub(super) async fn run(
     let ticker = async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last = Instant::now();
+        let mut last = None;
         loop {
-            tick.tick().await;
-            let dt = last.elapsed().as_secs_f32().max(0.001);
-            last = Instant::now();
+            let periodic = tokio::select! {
+                _ = tick.tick() => true,
+                Ok(()) = media.changed() => false,
+            };
             let event = {
                 let mut s = stats.lock().unwrap();
                 if s.last_msg.elapsed() > HOST_TIMEOUT {
                     return Err(Problem::HostUnresponsive.into());
                 }
-                s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
-                let e = SessionEvent::Stats {
-                    fps: s.frames.iter().copied().max().unwrap_or(0) as f32 / dt,
-                    kbps: s.bytes as f32 * 8.0 / 1000.0 / dt,
-                    rtt_ms: s.rtt,
-                    jitter_ms: s.jitter,
-                    stall_pct: s.stall_pct,
-                    width: s.w,
-                    height: s.h,
-                    frames: s.total,
-                    direct: s.direct,
-                };
-                s.frames = [0; MAX_STREAMS as usize];
-                s.bytes = 0;
-                s.reported = 0;
-                s.stalled = 0;
-                s.skipped = 0;
-                e
+                if periodic {
+                    let now = Instant::now();
+                    if let Some(prev) = last.replace(now) {
+                        s.finish_interval(now.duration_since(prev));
+                    }
+                }
+                s.event(media.borrow_and_update().is_some(), &diagnostics)
             };
             out.event(event).map_err(|_| ui_closed())?;
-            // 也是保活：被控端很久收不到控制端的消息就会结束会话
-            pinger.ping();
+            if periodic {
+                // 也是保活：被控端很久收不到控制端的消息就会结束会话
+                pinger.ping();
+            }
         }
         #[allow(unreachable_code)]
         anyhow::Ok(())
@@ -988,11 +1179,14 @@ pub(super) async fn run(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
+            if files_out.paused() {
+                continue;
+            }
             // poll 只取后台读任务已完成的结果，锁内不执行或等待剪贴板 IO。
             let got = clip.lock().unwrap().poll();
             // 关闭同步时也要消费变化，否则重新打开时会把旧内容发过去
             let Some(got) = got else { continue };
-            if !enabled.load(Ordering::Relaxed) {
+            if files_out.paused() || !enabled.load(Ordering::Relaxed) {
                 continue;
             }
             match got {
@@ -1036,10 +1230,7 @@ pub(super) async fn run(
                     continue;
                 }
             };
-            let direct = video_direct
-                .load(Ordering::Relaxed)
-                .then(|| mic_paths.direct())
-                .flatten();
+            let direct = mic_paths.media();
             let conn = direct.as_ref().unwrap_or(mic_paths.relay());
             if let Err(e) = conn.send_datagram(d) {
                 debug!(sid, "dropped a microphone packet: {e}");
@@ -1055,6 +1246,7 @@ pub(super) async fn run(
         () = clipper => Ok(()),
         () = direct => Ok(()),
         () = mic => Ok(()),
+        () = camera_writer => Ok(()),
         () = notices => Ok(()),
         () = pads => Ok(()),
         r = writer => r.and(Err(Problem::SessionEnded.into())),
@@ -1127,6 +1319,43 @@ fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_ack_supersedes_only_its_stream_and_keeps_the_keyframe_boundary() {
+        let mut streams = arrivals();
+        streams[0].record(u32::MAX, 42);
+        streams[1].record(1, 43);
+        streams[0].native_ack(0);
+        assert_eq!(streams[0].take(u32::MAX), None);
+        assert_eq!(streams[0].last(), 0);
+        assert_eq!(streams[1].take(1), Some(43));
+        streams[0].record(1, 44);
+        assert_eq!(streams[0].take(1), Some(44));
+    }
+
+    #[test]
+    fn path_updates_do_not_consume_the_rate_interval() {
+        let mut stats = Stats::default();
+        stats.frames[0] = 30;
+        stats.bytes = 1000;
+        stats.finish_interval(Duration::from_secs(1));
+        stats.frames[1] = 60;
+        stats.bytes = 2000;
+        for direct in [true, false] {
+            let SessionEvent::Stats {
+                fps,
+                kbps,
+                direct: path,
+                ..
+            } = stats.event(direct, &Diagnostics::new(Default::default()))
+            else {
+                unreachable!()
+            };
+            assert_eq!((fps, kbps, path), (30.0, 8.0, direct));
+        }
+        stats.finish_interval(Duration::from_secs(1));
+        assert_eq!((stats.fps, stats.kbps), (60.0, 16.0));
+    }
 
     /// 终端的输出被拆在哪里都解得对：拆开的字符留到下一段，坏字节换成 U+FFFD，用掉的字节数加起来就是收到的
     #[test]
@@ -1329,6 +1558,32 @@ mod tests {
             .unwrap(),
             json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
         );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Extension {
+                state: ExtensionState::Starting,
+                landscape: Some(false),
+                shared: false,
+                position: Some(airhand_proto::handshake::ExtensionPosition::Left),
+            })
+            .unwrap(),
+            json!({"type": "extension", "state": "starting", "landscape": false, "shared": false, "position": "left"})
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::HostMute {
+                on: true,
+                failed: false
+            })
+            .unwrap(),
+            json!({"type": "hostMute", "on": true, "failed": false})
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::ViewOnly {
+                on: true,
+                locked: false
+            })
+            .unwrap(),
+            json!({ "type": "viewOnly", "on": true, "locked": false })
+        );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(
             serde_json::to_value(&c).unwrap(),
@@ -1400,6 +1655,7 @@ mod tests {
             height: 1,
             frames: 2,
             direct: true,
+            route: Diagnostics::new(Default::default()).snapshot(true),
         };
         let sv = serde_json::to_value(&s).unwrap();
         assert_eq!(sv["rttMs"], json!(null));

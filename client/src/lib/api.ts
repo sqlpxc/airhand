@@ -17,8 +17,10 @@ import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
+import type { VisibilityWindow } from "./visibility";
+import type { Wallpaper } from "./wallpaper";
 
-export type Codec = "h264" | "h265" | "av1";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
@@ -33,6 +35,10 @@ export interface QualitySettings {
    * （session.ts 的 effectiveSettings），保存的画质里没有它
    */
   drawCursor?: boolean;
+  /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
+  videoPaused?: boolean;
+  /** RIV VideoSet，按会话动态生成，不保存。0 表示只接收无损桌面。 */
+  rivVideoMask?: number;
 }
 
 /**
@@ -53,6 +59,22 @@ export interface DisplayInfo {
   height: number;
   primary: boolean;
 }
+
+export interface AppWindow {
+  id: number;
+  title: string;
+  width: number;
+  height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
+}
+
+export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
 
 /**
  * 一路画面看哪个显示器（airhand_proto::session::StreamView，见那里的"多屏"）：`display` 是 DisplayInfo.index，
@@ -102,6 +124,8 @@ export type Problem =
   | { kind: "peerIncompatible"; peer: number; ours: number }
   /** 要开远程终端，对方不提供（手机，或者对方关掉了"允许远程终端"）：不自动重连 */
   | { kind: "terminalUnavailable" }
+  | { kind: "applicationUnavailable" }
+  | { kind: "extensionUnavailable" }
   // 会话
   | { kind: "hostEnded" }
   | { kind: "hostUnresponsive" }
@@ -148,8 +172,17 @@ export interface AppInfo {
   configPath?: string | null;
 }
 
+/** 只用于出站连接的附加服务器。名字可改，设备和信任记录按地址区分。 */
+export interface Relay {
+  name: string;
+  server: string;
+  fingerprint: string;
+  remembered?: string | null;
+}
+
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
 export interface ServerConfig {
+  relays: Relay[];
   /** 现在用的服务器地址 host:port */
   server: string;
   /** 固定的证书指纹（64 位小写十六进制）；"" = 不固定，第一次连接时记住服务器的证书 */
@@ -172,6 +205,9 @@ export interface HostController {
   safety: string | null;
   /** 开的是远程终端（不看画面） */
   terminal: boolean;
+  application: boolean;
+  extension?: boolean;
+  viewOnly: boolean;
 }
 
 /** 离线局域网被控端监听状态。 */
@@ -180,6 +216,22 @@ export interface LanState {
   port: number;
   /** 已经带端口的本机候选地址。 */
   addresses: string[];
+}
+
+export type PrivacyPolicy = "disabled" | "manual" | "automatic";
+export type PrivacyChange = { policy: PrivacyPolicy } | { saver: boolean } | { saverUsb: boolean } | { image: string | null };
+
+export interface LocalTerminal {
+  number: number;
+  name: string;
+  attached: boolean;
+}
+
+export interface TerminalChunk {
+  size: TermSize;
+  offset: number;
+  data: string; // base64 原始字节，交给 xterm 流式解码
+  more: boolean;
 }
 
 /**
@@ -206,6 +258,23 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
+  /** 本机强制仅观看；旧版服务未提供此设置。 */
+  viewOnly: boolean | null;
+  waylandMode?: "portal" | "remember" | "wlr" | null;
+  terminals: LocalTerminal[];
+  /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
+  usbKeyboardMouse: boolean | null;
+  /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
+  virtualDisplayGpu: string | null;
+  /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
+  privacySettings: {
+    policy: PrivacyPolicy | null;
+    saver: boolean | null;
+    saverUsb: boolean | null;
+    image: boolean;
+    revision: number;
+    failed: boolean;
+  } | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
   /** macOS：远程控制时暂停隔空投送。problem：打开着却没做成（组件不见了 / 要更新 / 没能暂停） */
@@ -228,8 +297,15 @@ export type HostAction =
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
+  | { cmd: "setViewOnly"; on: boolean }
+  | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
+  | { cmd: "endTerminal"; number: number }
+  | { cmd: "setUsbKeyboardMouse"; on: boolean }
+  | { cmd: "setVirtualDisplayGpu"; gpu: string }
+  | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
+  | { cmd: "refreshAutostart" }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
   | { cmd: "repairAwdl" }
@@ -240,6 +316,8 @@ export type HostAction =
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
 export interface LocalHost {
   state(): Promise<HostState>;
+  readTerminal(number: number, offset: number): Promise<TerminalChunk | null>;
+  virtualDisplayGpus(): Promise<string[]>;
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
   run(action: HostAction): Promise<void>;
@@ -253,6 +331,8 @@ export interface ServerSettings {
    * 会话自己重试。返回换好之后的设置
    */
   set(server: string, fingerprint: string): Promise<ServerConfig>;
+  setRelays(relays: Relay[]): Promise<ServerConfig>;
+  open(server: string): SessionLink & { dispose(): void };
 }
 
 /** 更新通道（与 Rust 的 update::Channel 对应）：正式版（默认）/ 也升级到预发布版（-rc.N） */
@@ -269,6 +349,7 @@ export interface UpdateRelease {
 /** 为什么没能更新（update::UpdateProblem）。detail 是技术信息（英文） */
 export type UpdateProblem =
   | { kind: "network"; detail: string }
+  | { kind: "manifest" }
   | { kind: "corrupted" }
   | { kind: "declined" }
   | { kind: "noPermission" }
@@ -280,6 +361,8 @@ export type UpdateStatus = {
   enabled: boolean;
   current: string;
   channel: UpdateChannel;
+  /** null：未内置更新公钥；空串：直连；否则是加速源的 HTTPS 前缀。 */
+  proxy: string | null;
   autoCheck: boolean;
   /** 能自己装新版本；不能的话"更新"打开发布页面 */
   canInstall: boolean;
@@ -302,11 +385,13 @@ export interface Updates {
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;
+  setProxy(proxy: string): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
 
 /** "我的设备"里的一台：连接过的电脑（与 Rust 端 devices::Device 对应，保存在 config.toml 的 [[device]] 里） */
 export interface SavedDevice {
+  server: string;
   /** 6 位在线控制码，或者离线局域网的 IP 地址（可带端口） */
   code: string;
   /** 用户起的名字，null 表示用对方的设备名 */
@@ -324,6 +409,14 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
+  autoPrivacy?: boolean;
+  /** 新建远程桌面时请求静音对方的默认输出，不影响本机播放。 */
+  autoHostMute?: boolean;
+  /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
+  viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
+  /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
+  virtualDisplay?: VirtualDisplaySettings | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
   /** 离线局域网连接用过的 6 位认证码；在线设备为 null */
@@ -335,6 +428,9 @@ export interface SavedDevice {
  * 带凭证的重连不会被服务器当成猜控制码而限速；对方不在线时回答 hostOffline，对方回来时通知 onHostOnline
  */
 export type ResumeToken = number[];
+
+/** 一条服务器连接上已确认的设备状态。没有条目表示未知，不是离线。 */
+export type DevicePresence = ReadonlyMap<string, boolean>;
 
 export interface SessionInfo {
   sid: number;
@@ -348,11 +444,43 @@ export interface SessionInfo {
   safety: string;
 }
 
+export interface ExtensionResolution { width: number; height: number }
+export const EXTENSION_POSITIONS = ["left", "right", "above", "below"] as const;
+export type ExtensionPosition = typeof EXTENSION_POSITIONS[number];
+
+export interface VirtualDisplaySettings extends ExtensionResolution {
+  /** 0 = match host, 1 = Windows recommended, otherwise a percentage. */
+  scale: number;
+  follow: boolean;
+}
+
+export interface VirtualDisplayStatus extends ExtensionResolution {
+  settings: VirtualDisplaySettings;
+  state: "prepared" | "applying" | "ready" | "deferred" | "failed" | "scaleFailed" | "shared";
+  scale: number;
+}
+
+export type RoutePolicy = "auto" | "preferDirect" | "relayOnly";
+
+/** 不把候选地址、端口或指纹送到界面。observed 是中转实际观测到的地址族位图。 */
+export interface RouteStats {
+  policy: RoutePolicy;
+  state: "waiting" | "punching" | "punchFailed" | "handshakeFailed" | "measuring" | "relayFaster"
+    | "direct" | "lost" | "relayOnly" | "noAnswer" | "unavailable" | "standby";
+  round: number;
+  localObserved: number | null;
+  peerObserved: number | null;
+  family: 4 | 6 | null;
+  relayMs: number | null;
+  directMs: number | null;
+}
+
 /**
  * 怎样连这台电脑（除了控制码），开始时的画质和声音。与 Rust 的 airhand_link::controller::ConnectOptions 对应，
  * 三种界面的 connect 都是这些字段加上控制码
  */
 export interface ConnectOptions {
+  route?: RoutePolicy;
   /** 重连凭证：之前连上时得到的，第一次连接时为 null */
   resume: ResumeToken | null;
   /** 之前记下的对方公钥：只认它（对不上是 hostKeyChanged） */
@@ -369,6 +497,17 @@ export interface ConnectOptions {
   privacy?: boolean;
   /** 终端会话（见 terminal.ts）：对方不传画面和声音，只开终端；不带是桌面会话 */
   terminal?: boolean;
+  application?: boolean;
+  /** 以仅观看开始，可在支持切换的会话中更改。 */
+  viewOnly?: boolean;
+  /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
+  extension?: ExtensionResolution;
+  extensionPosition?: ExtensionPosition;
+}
+
+export interface AvailableTerminal {
+  number: number;
+  token: string;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -430,11 +569,14 @@ export type MicState =
   | "noDriver";
 
 /**
- * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方没装虚拟显示器驱动（或不是为所有用户安装的），
- * Mac 没有允许辅助功能，notAllowed = 对方的设置不允许，starting = 正在打开（Windows 换成虚拟显示器），
- * failed = 刚才没能打开（已恢复原样）。
+ * 被控端的防窥模式（airhand_proto::session::PrivacyState）：unavailable = 对方的防窥方式不可用，
+ * notAllowed = 对方的设置不允许，starting = 正在打开或等待普通桌面恢复，
+ * screenOnly = 仅遮住桌面、本机键鼠仍可用，failed = 刚才没能打开（已恢复原样）。
  */
-export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed";
+export type PrivacyState = "unavailable" | "notAllowed" | "off" | "starting" | "on" | "failed" | "screenOnly";
+/** 被控端独立虚拟屏幕（airhand_proto::session::VirtualScreenState） */
+export type VirtualScreenState = "unavailable" | "off" | "starting" | "on" | "failed";
+export type ExtensionState = "unavailable" | "off" | "starting" | "on" | "privacy" | "virtualScreen" | "failed";
 
 /** 防窥虚拟显示器的分辨率与刷新率（airhand_proto::session::PrivacyScreen）。 */
 export interface PrivacyScreen {
@@ -468,6 +610,12 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
+
 export type SessionEvent =
   | {
       type: "hello";
@@ -489,6 +637,7 @@ export type SessionEvent =
       actions: SystemAction[];
     }
   | { type: "displays"; displays: DisplayInfo[]; current: number; shown: number[] }
+  | { type: "applications"; state: ApplicationState; windows: AppWindow[]; firstSeq: number }
   | {
       type: "stats";
       fps: number;
@@ -501,8 +650,9 @@ export type SessionEvent =
       width: number;
       height: number;
       frames: number;
-      /** 画面是从直连来的（两台设备之间打通的路，不经过服务器） */
+      /** 被控端当前是否选用直连传输画面和声音，静止画面也会更新 */
       direct: boolean;
+      route?: RouteStats;
     }
   /** 第 stream 路画面的编码器 */
   | { type: "encoder"; stream: number; codec: Codec; name: string; hardware: boolean; width: number; height: number }
@@ -511,8 +661,16 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
+  | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "annotation"; generation: number }
+  | { type: "viewOnly"; on: boolean; locked: boolean }
+  | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
+  /** 被控端的独立虚拟屏幕：会话开始时一次，之后有变化再来；不支持时没有。detail：没能打开的原因 */
+  | { type: "virtualScreen"; state: VirtualScreenState; detail: string | null }
+  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -521,11 +679,13 @@ export type SessionEvent =
   | { type: "clipboardFiles"; clip: number; items: FileEntry[] }
   /** 剪贴板里的文件传不了（被控端那边的、这边的）：哪个文件、为什么 */
   | { type: "fileError"; name: string; error: FileError }
+  /** 新标签可以接回的终端，只包含属于本控制端且已断开的终端。 */
+  | { type: "terminalAvailable"; terminals: AvailableTerminal[] }
   /**
    * 终端开好了 / 接回来了（resumed）：token 是断线重连之后接回它用的，offset 是接下来的输出从第几个字节开始
    * （接回来的比要的晚：中间丢了一段）
    */
-  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean }
+  | { type: "terminalOpened"; term: number; token: string; offset: number; resumed: boolean; number: number | null; replay: number }
   /** 终端的输出（解好的文字）。bytes：这些文字是几个字节，显示了就加到收到的位置上（确认、接回终端用） */
   | { type: "terminalOutput"; term: number; data: string; bytes: number }
   /** 终端里的程序退出了（输出都已经来了） */
@@ -546,7 +706,8 @@ export type InputEvent =
   | { type: "mouseDelta"; dx: number; dy: number }
   | { type: "mouseButton"; button: MouseButton; down: boolean }
   | { type: "wheel"; dx: number; dy: number }
-  | { type: "key"; code: string; down: boolean }
+  /** capsLock：控制端在按键时读到的锁定状态，省略时只转发物理键 */
+  | { type: "key"; code: string; down: boolean; capsLock?: boolean }
   | { type: "text"; text: string }
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
@@ -578,16 +739,27 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
+  | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
+  | { cmd: "viewOnly"; sid: number; on: boolean }
+  | { cmd: "orientExtension"; sid: number; landscape: boolean }
+  | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
+  | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
-  /** 打开 / 关闭被控端的防窥模式（对方的显示器黑屏、键盘鼠标不起作用） */
+  | { cmd: "camera"; sid: number; generation: number }
+  /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
-  /** 选择防窥虚拟显示器的分辨率和刷新率；打开防窥前使用，防窥中修改会立即调整虚拟屏 */
+  /** 选择虚拟屏幕的分辨率和刷新率；独立虚拟屏幕或防窥隔离生效时立即应用 */
   | { cmd: "privacyScreen"; sid: number; screen: PrivacyScreen }
+  /** 打开 / 关闭被控端的独立虚拟屏幕（开启后默认关闭被控机本机屏幕） */
+  | { cmd: "virtualScreen"; sid: number; on: boolean }
+  | { cmd: "extend"; sid: number; on: boolean }
   /** 把这里复制的文本发给被控端（网页版：浏览器自己读剪贴板） */
   | { cmd: "clipboard"; sid: number; text: string }
   /** 打开 / 关闭剪贴板同步 */
@@ -609,11 +781,26 @@ export type Command =
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
+}
+
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
+
+/** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
+export type SessionLink = Pick<Backend,
+  "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
+  | "serverStatus" | "onServerStatus" | "onHostOnline" | "watchDevices">;
+
+export interface SessionTarget {
+  server: string;
+  link: SessionLink;
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
@@ -640,6 +827,8 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 订阅当前服务器的设备列表，返回取消函数；与等待重连的会话无关。 */
+  watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
@@ -648,6 +837,12 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
+  loadWallpaper(): Promise<Wallpaper>;
+  saveWallpaper(value: Wallpaper): Promise<void>;
+  /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
+  saveSoftwareCursor?(on: boolean): Promise<void>;
+  savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */
@@ -701,6 +896,11 @@ export interface Backend {
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */
 export interface WindowFrame {
+  /** 不传 label 是控制台，传了是对应的弹出窗口。 */
+  visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
+  /** 当前窗口所在显示器的物理像素，不受 WebView 缩放影响。 */
+  monitorSize(): Promise<ExtensionResolution | null>;
+  onMoved(cb: () => void): () => void;
   minimize(): Promise<void>;
   toggleMaximize(): Promise<void>;
   isMaximized(): Promise<boolean>;

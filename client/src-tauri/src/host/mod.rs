@@ -1,11 +1,16 @@
 //! 被控端服务：保持与服务器的连接（自动重连、取回原控制码），并为每个控制端请求启动会话。
 
+mod annotation;
+#[cfg(windows)]
+mod application;
 pub(crate) mod audio;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
 pub mod encoder;
@@ -23,7 +28,11 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(windows)]
+mod user_process;
 pub mod virtual_display;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
 #[cfg(target_os = "linux")]
 pub(crate) mod x11;
 
@@ -68,7 +77,7 @@ pub(crate) fn dpi_aware<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// 被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。目前只有 macOS 需要用户授权。
+/// 整个被控端缺少的系统权限：`(屏幕与系统录音, 辅助功能)`，true = 缺少。Wayland 的授权是每会话独立的。
 pub(crate) fn missing_permissions() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     {
@@ -127,6 +136,28 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
 }
 
+/// 同时控制桌面的会话共用键鼠。只在创建新的一套时读取，不在改设置时插拔设备。
+#[cfg(windows)]
+static USB_KEYBOARD_MOUSE: std::sync::LazyLock<Mutex<bool>> =
+    std::sync::LazyLock::new(|| Mutex::new(config::settings().usb_keyboard_mouse));
+
+#[cfg(windows)]
+fn usb_keyboard_mouse() -> bool {
+    *USB_KEYBOARD_MOUSE.lock().unwrap()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_usb_keyboard_mouse(hub: &StatusHub, on: bool) {
+    // 多个托盘可以同时修改：按保存顺序更新偏好和界面。
+    let mut preference = USB_KEYBOARD_MOUSE.lock().unwrap();
+    if let Err(e) = config::save_usb_keyboard_mouse(on) {
+        warn!("can't save the USB keyboard and mouse setting: {e:#}");
+        return;
+    }
+    *preference = on;
+    hub.send_modify(|s| s.host.usb_keyboard_mouse = Some(on));
+}
+
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
 /// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
@@ -180,6 +211,27 @@ impl HostCode {
     }
 }
 
+/// 发往被控端在线中转与离线局域网两个任务的一组命令通道。
+#[derive(Clone)]
+pub struct HostCommands {
+    online: mpsc::UnboundedSender<HostCmd>,
+    offline: mpsc::UnboundedSender<HostCmd>,
+}
+
+impl HostCommands {
+    pub(crate) fn new(
+        online: mpsc::UnboundedSender<HostCmd>,
+        offline: mpsc::UnboundedSender<HostCmd>,
+    ) -> Self {
+        Self { online, offline }
+    }
+
+    pub fn send(&self, cmd: HostCmd) {
+        let _ = self.online.send(cmd);
+        let _ = self.offline.send(cmd);
+    }
+}
+
 pub struct HostService {
     task: JoinHandle<()>,
     _offline_task: JoinHandle<()>,
@@ -199,13 +251,32 @@ impl HostService {
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        #[cfg(windows)]
+        let usb_keyboard_mouse = Some(usb_keyboard_mouse());
+        #[cfg(not(windows))]
+        let usb_keyboard_mouse = None;
+        #[cfg(windows)]
+        let virtual_display_gpu =
+            virtual_display::available().then(virtual_display::gpu::preference);
+        #[cfg(not(windows))]
+        let virtual_display_gpu = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        let privacy_settings = Some(virtual_display::settings::current());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.remote_terminal != remote_terminal;
+                || s.host.remote_terminal != remote_terminal
+                || s.host.usb_keyboard_mouse != usb_keyboard_mouse
+                || s.host.virtual_display_gpu != virtual_display_gpu
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.usb_keyboard_mouse = usb_keyboard_mouse;
+            s.host.virtual_display_gpu = virtual_display_gpu;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
@@ -225,8 +296,7 @@ impl HostService {
     }
 
     pub fn send(&self, c: HostCmd) {
-        let _ = self.cmd.send(c);
-        let _ = self.offline_cmd.send(c);
+        self.commands().send(c);
     }
 
     /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
@@ -236,8 +306,8 @@ impl HostService {
 
     /// 向被控端发命令的另一个入口（系统服务里的被控端经命名管道收到托盘的命令）
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn commands(&self) -> mpsc::UnboundedSender<HostCmd> {
-        self.cmd.clone()
+    pub fn commands(&self) -> HostCommands {
+        HostCommands::new(self.cmd.clone(), self.offline_cmd.clone())
     }
 }
 
@@ -245,6 +315,7 @@ impl Drop for HostService {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
+        terminal::kill_all();
     }
 }
 
@@ -357,6 +428,8 @@ async fn run(
         code: code.clone(),
     });
     let mut links = config::watch_link();
+    let host_terms = terminal::host();
+    let mut terminals = host_terms.subscribe();
     loop {
         let link = links.borrow_and_update().clone();
         {
@@ -383,6 +456,16 @@ async fn run(
                 tokio::select! {
                     // 不会结束（一直重连）
                     () = &mut host => break,
+                    Ok(()) = terminals.changed() => {
+                        let list = host_terms.list();
+                        events.hub.send_if_modified(|s| {
+                            if s.host.terminals == list {
+                                return false;
+                            }
+                            s.host.terminals = list;
+                            true
+                        });
+                    }
                     Some(cmd) = cmds.recv() => {
                         let _ = tx.send(cmd);
                     }
@@ -452,7 +535,7 @@ impl HostEvents for TrayStatus {
 
     fn kicked(&self, cmd: HostCmd) {
         self.hub.send_modify(|s| s.host.controllers.clear());
-        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
+        // 包括已经断开的终端
         terminal::kill_all();
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {

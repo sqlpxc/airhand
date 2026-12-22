@@ -5,7 +5,7 @@
 ## 通用
 
 - 剪贴板传文件（见[工作原理 → 剪贴板里的文件](architecture.zh-CN.md#剪贴板里的文件)）：只能走中转时，一次粘贴最多传服务器允许的大小（`AIRHAND_MAX_FILE_SIZE`，默认 50 MiB），直连通着时不限。复制之后又改过的文件取不了（大小、修改时间对不上），要重新复制。文件夹里的链接只重建相对路径、不出这个文件夹的，而且只有 Linux 接收时重建，别的平台跳过。没有总进度：进度条是接收方的文件管理器自己的
-- 采集的是被控端音量调节之后的声音，被控端静音时传过来的也是静音
+- 直接在系统里静音可能让控制端也听不到声音。要只在控制端听，请用[被控端静音](usage.zh-CN.md#被控端静音)。只作用于默认输出：指定其它设备的应用仍可能外放，切换设备时也可能短暂出声。部分 Mac 外接设备不支持系统静音；如果 PipeWire 配置为把输出静音也应用到监视器，控制端会听不到声音。强制终止被控端进程后可能需要手动取消静音
 - 麦克风转发需要 Windows 装好 usbip-win2（和手柄同一个驱动，x64 的 Windows 10 1903 以上安装时会问）、macOS 14.2+ 或 Linux 用户会话里的 PipeWire 0.3.49+。Android 被控端和 Android 原生控制端还不支持。
 - 会话是端到端加密的，中转服务器看不到内容，但仍然知道谁在什么时候连了谁、流量有多大，画面每帧一条流时还看得出每一帧有多大（见[安全](security.zh-CN.md#端到端加密)）
 - 网页控制台是端到端加密的终点：它所在的机器看得到画面
@@ -21,13 +21,17 @@
 ## Windows
 
 - 被控端只在控制台会话（物理屏幕）里运行：远程桌面（RDP）会话不能被控制
-- 还不能发送 `Ctrl+Alt+Del`（需要 `SendSAS`）
+- 兼容输入路径（`SendInput`，包括没装 usbip-win2 或防窥正在拦截本机键鼠时）不能发送 `Ctrl+Alt+Del`。控制端的操作系统或浏览器也可能先截获这个组合键
+- **VMware Workstation** 可能把 Unicode 文字当成其他按键。Windows 被控端识别到键盘焦点在虚拟机控制台（`MKSEmbedded`）时，自动改发扫描码。请让 Windows 和虚拟机使用相同的键盘布局和大写锁定状态。只能输入单个键或加 Shift 能打出的文字；含无法转换的字符、换行或 Tab 的文本片段不会输入。不同版本的 VMware 可能无法识别。
+  - 中文、表情或多行文字请用剪贴板。先确认 Windows 复制的文字能粘贴到虚拟机：VMware 须允许复制粘贴，客户机里的 VMware Tools 桌面组件须正常运行（Linux 通常是 `open-vm-tools-desktop`）。Airhand 只同步到 Windows，不会自动改写剪贴板或按粘贴键。
+- 能硬件解码 AV1 不代表能硬件编码。例如 i5-12400 的 Intel UHD 730 只能解码 AV1，驱动却可能列出 AV1 编码器。Airhand 被控端试编出带序列头的 AV1 关键帧后才提供这个选项；试编失败或超时时，控制端自动选择双方支持的 HEVC 或 H.264。探测结果会缓存到被控端进程退出
 - Windows 被标记成 Windows To Go（注册表 `HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0）时，Media Foundation 一个硬件编码器也不列出来，被控端只能软件编码（OpenH264）：帧率低、占 CPU。系统只看这个值，不管是不是真的从 U 盘启动，装机工具、克隆的系统、“优化”软件有时会把它留下。控制端会提示，托盘菜单里也有警告；不是从 U 盘启动的话，把它改成 0 再重启（Airhand 不替你改）
 - 粘贴对方复制的文件夹时，从这个文件夹算起超过 259 个字符的路径（Windows 的虚拟文件的限制）和文件夹里的链接都跳过（日志里有记录，界面上没有提示）。被控端在系统服务里时，复制、粘贴文件要靠托盘（以登录的用户的身份读写）：托盘退出了就不同步文件列表
 - 调试构建在托盘进程里运行被控端，没有 SYSTEM 权限，采集和操作不了 UAC 确认框和锁屏（这期间控制端会显示采集失败）
-- [虚拟显示器](usage.zh-CN.md#虚拟显示器)（显示器关了电源也能控制、防窥模式）只在为所有用户安装、装了随包的虚拟显示器驱动（MttVDD）时可用。驱动的签名是 SignPath Foundation 的，不是微软的：安装时 Windows 会确认一次；Windows 11 ARM64 只认微软签名的驱动，装不上。这台电脑上已经有别的程序（例如 Sunshine）装的 Virtual Display Driver 时 Airhand 不用它
+- [虚拟显示器](usage.zh-CN.md#虚拟显示器)（显示器关了电源也能控制、物理屏幕隔离）只在为所有用户安装、装了随包的虚拟显示器驱动（MttVDD）时可用。驱动的签名是 SignPath Foundation 的，不是微软的：安装时 Windows 会确认一次；Windows 11 ARM64 只认微软签名的驱动，装不上。这台电脑上已经有别的程序（例如 Sunshine）装的 Virtual Display Driver 时 Airhand 不用它
 - 换到虚拟显示器、换回来都要启用 / 停用设备、改显示设置，画面会停几秒；窗口跟着挪到虚拟显示器上，换回来时 Windows 按它记着的设置把显示器放回去，窗口的位置不一定和原来一样。虚拟显示器不支持 HDR
-- 防窥模式挡不住本机按 Ctrl+Alt+Del（只是切到安全桌面，本机的显示器上也看不到），也挡不住合盖、按电源键让电脑睡眠；本机的声音照样从本机的扬声器放出来（被控端采集的就是它）。控制端还连着的时候，本机的人要结束它只能断开网络（会话断开之后按一下键盘）或者重启电脑
+- [隐私屏保](usage.zh-CN.md#防窥模式)不需要驱动，但只覆盖普通桌面，不能遮住锁屏和 UAC 安全桌面。指针、系统浮层、独占全屏程序或其他置顶窗口可能显示在屏保上方，插拔显示器、切换桌面时可能短暂露出画面。需要更强的保护时选物理屏幕隔离
+- 两种防窥方式都挡不住本机按 Ctrl+Alt+Del、合盖或按电源键让电脑睡眠；防窥本身不静音。本机的人可以断开网络（会话断开之后按一下键盘）或者重启电脑结束防窥
 - 有会话时保持亮屏、不睡眠靠的是电源请求：合盖、按电源键这些用户自己让电脑睡眠的挡不住；支持现代待机的电脑用电池时，系统会在睡眠超时 5 分钟后终止这些请求
 - Windows 上的 Airhand Microphone 是一个 USB 麦克风：一个连接第一次打开转发时插上，一直插到这个连接结束，关掉转发期间也插着（录到的是静音）。不会自动把它设为默认录音设备：在程序里选，或者自己在声音设置里设。第一次插到一台电脑上时，Windows 要花约 6 秒装好它
 
@@ -41,12 +45,13 @@
 - **远程控制时暂停隔空投送**（见[使用指南 → 被控端](usage.zh-CN.md#被控端默认)的“走 Wi-Fi 时画面周期性地卡顿”）要装一个以 root 运行的组件：Airhand 只有 ad-hoc 签名，用不了系统的 `SMAppService`，只能按传统的办法装进 `/Library/LaunchDaemons`，安装、卸载各要输一次管理员密码，“登录项与扩展”里显示的也不是 Airhand 的名字和图标，而是 `app.airhand.awdl`。它只管这台 Mac：控制端是 iPhone / iPad 时，那一头的 AWDL 停不了。是不是走 Wi-Fi 看的是系统默认的出口网卡，出口是 VPN 时看有没有接着网线。一直有东西要用 AWDL 时（例如访达里开着“隔空投送”窗口、旁边的 iPad 正用着通用控制），系统会一次次把它打开，Airhand 每次马上关上，中间可能还是会卡一下
 - 被控端不提供 AV1 编码（目前的 Apple 芯片只能硬件解码 AV1），控制台里的 AV1 会显示为不可用，自动改用 HEVC
 - 控制端（WKWebView）不支持键盘锁定：全屏时 Command+Tab、Command+空格等系统快捷键仍由本机处理，请用工具栏的“发送快捷键”
-- 较旧的 macOS 上 WKWebView 可能不支持 Opus 解码，这时控制台会提示无法播放远程声音
+- 旧版 WKWebView 缺少 Opus 解码或编码时，控制台自动改用内置的 WebAssembly 版本。转发本机麦克风仍需允许 Airhand 访问麦克风
 - Mac 通过菜单栏的 **Airhand → 接收文件到…** 接收对方复制的文件和文件夹。访达的粘贴键只操作 Mac 自己的剪贴板。
 
 ## Linux
 
-- 被控端只支持 **X11** 桌面。Wayland 下只能看到 / 操作 X11（XWayland）程序，原生 Wayland 窗口是黑的，控制端会提示改用 X11（Xorg）会话登录。完整的 Wayland 支持需要 xdg-desktop-portal 屏幕共享（每次都要本机用户确认），尚未实现
+- **Wayland** 默认每次连接都要本机授权。门户采集需要 PipeWire 和 ScreenCast，键鼠还需 RemoteDesktop。记住授权需要 ScreenCast v4 或 RemoteDesktop v2 及后端支持，不能保证不再弹窗。可选的[原生 wlr](usage.zh-CN.md#被控端默认) 需要 `zwlr_screencopy_manager_v1` 和可用的 `wl_shm` 格式；鼠标和键盘分别需要 `zwlr_virtual_pointer_manager_v1` 和 `zwp_virtual_keyboard_manager_v1`。无法检测光标隐藏，需要相对移动时请用游戏模式。剪贴板同步仍依赖 XWayland。见[运行依赖](building.zh-CN.md#依赖)。
+- **Wayland 输入**：旧门户不支持 EIS 或缺少屏幕映射标识时，缩放可能导致鼠标无法到达屏幕边缘，可切换到[游戏模式](usage.zh-CN.md#鼠标)使用相对移动。若桌面支持 EIS 但不支持 `ei_text`，作为键盘输入发送的文本必须能用被控端当前键盘布局打出；含不支持字符的片段不会输入。中文等文字可改用剪贴板同步后粘贴。
 - 被控端硬件编码基于系统 GStreamer（`gstreamer1.0-plugins-bad`，已是安装包的既有依赖），支持 **VA-API**（`va` 插件：Intel / AMD）和 **NVENC**（`nvcodec` 插件：NVIDIA）的 H.264 / HEVC / AV1 编码（VA-API 的 AV1 需要 GStreamer 1.24+ 与支持 AV1 硬件编码的显卡驱动；NVENC 的 AV1 需要 GStreamer 1.26+）。画面先在 CPU 转为 NV12 再上传编码（尚无 GPU 零拷贝）；缺少兼容驱动或硬件编码插件时自动回退到 OpenH264 软件编码。双显卡机器默认优先使用正在驱动显示器的那一侧显卡，且当驱动显示器的 VA-API 核显已提供硬件编码能力时不再探测次选 NVENC；可在 `config.toml` 中设置 `hw_encoder = "auto" | "vaapi" | "nvenc" | "software"`（以及 `vaapi_device = "/dev/dri/renderD128"`，修改后需重启 Airhand），或用环境变量 `AIRHAND_HW_ENCODER` / `AIRHAND_VAAPI_DEVICE` 覆盖（NVENC 需要 NVIDIA 闭源驱动）。在支持动态码率重配的显卡与驱动上，NVENC 运行时调整码率不产生关键帧（只有码率持续变成 VBV 缓冲所按码率的两倍以上或一半以下时，才按新码率重设 VBV，出一个关键帧）；VA-API 在码率持续变化时会重启 GOP（产生关键帧），且最大 GOP 长度为 1024 帧，GStreamer 的 VA 编码器码率控制缓冲最少是半秒的峰值码率，单帧（关键帧、场景切换）可能比 NVENC 的大
 - 锁屏无法操作（屏保程序会独占键鼠）
 - 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）文字和位图仍能同步，但不能粘贴文件。剪贴板用的是 X11 的 CLIPBOARD，原生 Wayland 程序要经 XWayland 才看得到

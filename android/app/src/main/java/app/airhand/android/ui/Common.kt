@@ -1,5 +1,10 @@
 package app.airhand.android.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.view.Surface as DisplaySurface
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,9 +16,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,24 +38,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -57,12 +73,43 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
+
+internal const val PROJECT_URL = "https://github.com/sqlpxc/airhand"
+
+internal fun openProjectPage(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL)))
+    }.onFailure {
+        // 有些电视没有安装浏览器。
+        Toast.makeText(context, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** 连接与会话都看屏幕而不是分屏窗口。Display.Mode 按自然方向报告物理像素。 */
+@Composable
+internal fun screenResolution(): ExtensionResolution {
+    val display = LocalView.current.display
+    val config = LocalConfiguration.current
+    val metrics = LocalContext.current.resources.displayMetrics
+    return remember(display, config) {
+        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
+        val mode = display.mode
+        if (display.rotation == DisplaySurface.ROTATION_90 || display.rotation == DisplaySurface.ROTATION_270) {
+            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
+        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
+    }
+}
 
 /** 应用标志：渐变圆角方块 + 光标 */
 @Composable
@@ -89,15 +136,22 @@ fun osIcon(os: String?): ImageVector = when (OsKind.of(os)) {
 
 /** 设备图标（按系统），放在圆形的底色里 */
 @Composable
-fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary) {
+fun OsAvatar(os: String?, size: Dp = 44.dp, tint: Color = MaterialTheme.colorScheme.primary, online: Boolean? = null) {
     Box(
-        Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(tint.copy(alpha = 0.14f)),
+        Modifier.size(size).background(tint.copy(alpha = 0.14f), CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(osIcon(os), null, tint = tint, modifier = Modifier.size(size * 0.52f))
+        if (online != null) {
+            val label = stringResource(if (online) R.string.device_online else R.string.device_offline)
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .size(size * 0.34f)
+                    .background(if (online) Brand.good else Color.Gray, CircleShape)
+                    .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                    .semantics { contentDescription = label },
+            )
+        }
     }
 }
 
@@ -112,7 +166,7 @@ fun serverColor(s: ServerState): Color = when (s) {
 fun ServerPill(state: ServerState, lan: Boolean = false, onClick: (() -> Unit)? = null) {
     val text = if (lan) stringResource(R.string.network_lan) else when (state) {
         ServerState.Connected -> stringResource(R.string.server_online)
-        ServerState.Connecting -> stringResource(R.string.server_connecting)
+        ServerState.Connecting -> stringResource(R.string.connecting)
         is ServerState.Disconnected -> stringResource(R.string.server_offline)
     }
     Surface(
@@ -140,6 +194,56 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
     )
 }
+
+/** 侧栏和画质面板共用。开关只和标题并排，长说明独占一行，整块只响应一次点击。 */
+@Composable
+internal fun ToggleRow(
+    title: String,
+    desc: String? = null,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    warning: Boolean = false,
+    icon: ImageVector? = null,
+    horizontalPadding: Dp = 16.dp,
+    onChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth()
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = if (checked) colors.primary else colors.onSurfaceVariant)
+            Text(title, Modifier.weight(1f).alpha(if (enabled) 1f else 0.65f), style = MaterialTheme.typography.titleSmall)
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        }
+        if (desc != null) {
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = if (warning) colors.error else colors.onSurfaceVariant)
+        }
+    }
+}
+
+/** 在系统设置里从「跟随系统」改为相同的语言时，Android 不一定会重建界面。 */
+@Composable
+internal fun rememberAppLanguage(): MutableState<AppLanguage> {
+    val app = AirhandApp.instance
+    val selected = remember { mutableStateOf(app.language) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { selected.value = app.language }
+    return selected
+}
+
+@Composable
+internal fun languageName(language: AppLanguage): String = stringResource(
+    when (language) {
+        AppLanguage.SYSTEM -> R.string.language_system
+        AppLanguage.ENGLISH -> R.string.language_english
+        AppLanguage.CHINESE -> R.string.language_chinese
+    },
+)
 
 /**
  * 6 位控制码输入框：六个格子，只能输入数字，可以粘贴"123 456"这样的文本。
@@ -226,6 +330,7 @@ fun EditTextDialog(
     validate: (String) -> String? = { null },
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    confirmLabel: String = stringResource(R.string.save),
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
@@ -255,7 +360,7 @@ fun EditTextDialog(
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )

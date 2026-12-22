@@ -276,33 +276,43 @@ async fn e2e_roundtrip() {
     // 之后参考了长期参考帧的增量帧它解不出来（编码器层面的恢复由 mf.rs 的测试用 ffmpeg 检查）
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let mut switched = false;
+    // Wayland 要先等本机授权；可能没有 XWayland 或只有 ScreenCast，不能假定剪贴板可用。
+    #[cfg(target_os = "linux")]
+    let wayland = crate::host::wayland::active();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    let mut sharing = !wayland;
     // 剪贴板：控制端 → 被控端（写入本机剪贴板），然后本机修改 → 被控端应回传
-    let original_clip = crate::clipboard::get_text().ok();
+    let original_clip = (!wayland)
+        .then(crate::clipboard::get_text)
+        .and_then(Result::ok);
     let to_host = format!("airhand-e2e-to-host-{}", rand::random::<u32>());
     let from_host = format!("airhand-e2e-from-host-{}", rand::random::<u32>());
-    bulk.send(&ControllerMsg::Clipboard {
-        text: to_host.clone(),
-    })
-    .await;
+    if !wayland {
+        bulk.send(&ControllerMsg::Clipboard {
+            text: to_host.clone(),
+        })
+        .await;
+    }
     let mut clip_written = false;
     let mut clip_echo = 0;
     let mut clip_back = false;
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut last_ping = Instant::now() - Duration::from_secs(1);
 
-    while started.elapsed() < Duration::from_secs(8) {
+    while started.elapsed() < Duration::from_secs(if sharing { 8 } else { 190 }) {
         if last_ping.elapsed() > Duration::from_millis(500) {
             last_ping = Instant::now();
             datagrams.send(&ControllerDatagram::Ping { t: 1 });
         }
-        if !clip_written && started.elapsed() > Duration::from_secs(1) {
+        if !wayland && !clip_written && started.elapsed() > Duration::from_secs(1) {
             let now = crate::clipboard::get_text().unwrap_or_default();
             assert_eq!(now, to_host, "被控端没有写入剪贴板");
             clip_written = true;
             crate::clipboard::set_text(&from_host).unwrap();
         }
         // 3 秒后改变编码尺寸并请求 AV1，验证运行时重建编码器（macOS 也要切换采集尺寸）
-        if !switched && started.elapsed() > Duration::from_secs(3) {
+        if sharing && !switched && started.elapsed() > Duration::from_secs(3) {
             switched = true;
             let s = QualitySettings {
                 codec: Codec::AV1,
@@ -314,7 +324,7 @@ async fn e2e_roundtrip() {
             ctl.send(&ControllerMsg::Settings(s)).await;
         }
         // 6 秒后关闭声音：之后不应再收到声音包
-        if audio_off.is_none() && started.elapsed() > Duration::from_secs(6) {
+        if sharing && audio_off.is_none() && started.elapsed() > Duration::from_secs(6) {
             audio_off = Some(Instant::now());
             ctl.send(&ControllerMsg::Audio { enabled: false }).await;
         }
@@ -398,6 +408,9 @@ async fn e2e_roundtrip() {
         match msg {
             HostMsg::Hello(h) => {
                 rep.hello = true;
+                if wayland {
+                    assert!(h.displays.is_empty(), "授权之前不应列出屏幕");
+                }
                 // 桌面被控端：报告自己的平台，不接收触摸、没有手机那样的系统操作
                 assert!(!h.touch && h.actions.is_empty(), "{h:?}");
                 assert_ne!(h.platform, airhand_proto::session::Platform::Android);
@@ -427,16 +440,27 @@ async fn e2e_roundtrip() {
             }
             HostMsg::Bye(reason) => panic!("意外的 Bye: {reason:?}"),
             // 这个协议级的控制端不建直连（不回答，被控端就一直走中转）
-            HostMsg::Direct(_) => {}
+            HostMsg::Direct(_) | HostMsg::MediaPath { .. } | HostMsg::PathReport(_) => {}
             // 剪贴板里的文件：这个测试不管（见 airhand_link::files 的测试、服务器的测试）
             HostMsg::Files(_) => {}
-            HostMsg::Displays { .. } => {}
+            HostMsg::Displays { displays, .. } => {
+                if !sharing && !displays.is_empty() {
+                    sharing = true;
+                    started = Instant::now();
+                }
+            }
+            HostMsg::Camera { .. } | HostMsg::Annotation { .. } => {}
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::VirtualScreen { state, detail } => println!("虚拟屏幕: {state:?} {detail:?}"),
+            HostMsg::HostMute { on, failed } => println!("被控端静音: {on}, 失败: {failed}"),
+            HostMsg::ViewOnly { on, locked } => println!("仅观看: {on}, 被控端限制: {locked}"),
+            HostMsg::Extension { state, .. } => println!("无线扩展屏: {state:?}"),
+            HostMsg::VirtualDisplay(status) => println!("虚拟屏: {status:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);
@@ -445,10 +469,13 @@ async fn e2e_roundtrip() {
             HostMsg::Rumble { .. } => panic!("rumble without a gamepad"),
             // 桌面会话里不开终端
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
+            HostMsg::Applications { .. } => panic!("an app list in a desktop session"),
+            HostMsg::DeviceAction(_) => panic!("a device action reply in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {
                     Notice::MissingPermissions { screen, .. } => rep.no_screen_permission = screen,
+                    Notice::Wayland => panic!("无法通过桌面门户共享屏幕"),
                     Notice::CaptureFailed { .. } => rep.capture_failed += 1,
                     Notice::AudioFailed { .. } => rep.audio_failed += 1,
                     _ => {}
@@ -462,8 +489,12 @@ async fn e2e_roundtrip() {
     if let Some(t) = original_clip {
         let _ = crate::clipboard::set_text(&t);
     }
-    assert!(clip_back, "本机剪贴板变化没有同步给控制端");
-    assert_eq!(clip_echo, 0, "剪贴板出现回声");
+    if wayland {
+        assert!(sharing && !rep.no_screen_permission, "没有收到共享的屏幕");
+    } else {
+        assert!(clip_back, "本机剪贴板变化没有同步给控制端");
+        assert_eq!(clip_echo, 0, "剪贴板出现回声");
+    }
 
     // 托盘"断开所有控制端"：控制端应收到 Bye
     _host.send(crate::host::HostCmd::KickAll);
@@ -735,6 +766,137 @@ async fn e2e_multi_display() {
     let _ = ctl.send.finish();
 }
 
+/// 使用合成 JPEG 和真实的控制端服务、中转、被控端、USB/IP 和 DirectShow。不访问物理摄像头。
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a local relay, usbip-win2 and FFmpeg"]
+async fn e2e_camera() {
+    use airhand_link::controller::{
+        Command, ConnectOptions, ControllerService, Frontend, SessionEvent, SessionUi, UiClosed,
+    };
+    use airhand_proto::{handshake::RoutePolicy, session::CameraState};
+    use tokio::process::Command as Process;
+
+    struct Ui(tokio::sync::mpsc::UnboundedSender<(u32, CameraState)>);
+    impl SessionUi for Ui {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
+            if let SessionEvent::Camera { generation, state } = event {
+                let _ = self.0.send((generation, state));
+            }
+            Ok(())
+        }
+    }
+    let jpeg = Process::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=1280x720",
+            "-frames:v",
+            "1",
+            "-f",
+            "mjpeg",
+            "-",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(jpeg.status.success() && !jpeg.stdout.is_empty());
+    let hub = status::new_hub();
+    let _host = HostService::start(hub.clone(), HostCode::default());
+    let (code, pairing) = wait_host(&hub).await;
+    let svc = ControllerService::start(
+        crate::config::link(),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let check = async {
+        let sid = loop {
+            let opts = ConnectOptions {
+                pairing: pairing.clone(),
+                route: RoutePolicy::RelayOnly,
+                settings: QualitySettings {
+                    video_paused: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            match svc
+                .connect(
+                    &code.to_string(),
+                    opts,
+                    Arc::new(Ui(tx.clone())),
+                    Frontend::Browser,
+                )
+                .await
+            {
+                Err(airhand_link::Problem::NotConnected) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                r => break r.unwrap().sid,
+            }
+        };
+        assert_eq!(rx.recv().await, Some((0, CameraState::Available)));
+        svc.command(Command::Camera { sid, generation: 7 }).unwrap();
+        assert_eq!(rx.recv().await, Some((7, CameraState::Ready)));
+        // Windows 异步发布摄像头。FFmpeg 只打开指定的虚拟设备。
+        let capture = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let out = Process::new("ffmpeg")
+                    .kill_on_drop(true)
+                    .args([
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-f",
+                        "dshow",
+                        "-vcodec",
+                        "mjpeg",
+                        "-i",
+                        "video=Airhand Camera",
+                        "-frames:v",
+                        "3",
+                        "-c:v",
+                        "copy",
+                        "-f",
+                        "mjpeg",
+                        "-",
+                    ])
+                    .output()
+                    .await
+                    .unwrap();
+                if out.status.success() {
+                    return out.stdout;
+                }
+            }
+        };
+        let feed = async {
+            assert_eq!(rx.recv().await, Some((7, CameraState::Streaming)));
+            svc.camera(sid, 7, jpeg.stdout.clone().into());
+        };
+        let (video, ()) = tokio::join!(capture, feed);
+        svc.command(Command::Camera { sid, generation: 0 }).unwrap();
+        assert_eq!(video.len(), jpeg.stdout.len() * 3);
+        assert!(
+            video
+                .chunks_exact(jpeg.stdout.len())
+                .all(|frame| frame == jpeg.stdout)
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(24), check)
+        .await
+        .expect("摄像头转发超时");
+}
+
 /// 控制端的麦克风，从协议级的控制端一直到系统录音设备。每 20 ms 发一包 1 kHz 的声音，
 /// 故意丢一部分数据报，再通过独立的录音客户端检查频率和连续性。先启动中转服务器。
 #[tokio::test(flavor = "multi_thread")]
@@ -1000,7 +1162,7 @@ async fn e2e_reconnect_keeps_code() {
 }
 
 /// 远程终端：真实服务器 + 真实被控端 + 控制端服务（和控制台用的同一套）。被控端关掉"允许远程终端"时终端会话在握手里
-/// 就被拒绝；开着时：不发画面，开一个终端、输入一条命令，输出里有它的结果，确认了输出接着发，`exit` 之后报告退出。
+/// 就被拒绝；开着时：运行命令，主动断开，本机能看到它完成，新页面靠列表接回同一个终端，再输入 `exit`。
 /// `cargo test --lib e2e_terminal -- --ignored --nocapture`（先启动服务器，见模块说明）
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
@@ -1035,9 +1197,8 @@ async fn e2e_terminal() {
         Arc::new(|_| {}),
         Identity::generate(),
     );
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let code = code.to_string();
-    let connect = |pairing: Option<String>| {
+    let connect = |pairing: Option<String>, tx| {
         svc.connect(
             &code,
             ConnectOptions {
@@ -1045,36 +1206,42 @@ async fn e2e_terminal() {
                 terminal: true,
                 ..Default::default()
             },
-            Arc::new(Ui(tx.clone())),
+            Arc::new(Ui(tx)),
             Frontend::Browser,
         )
     };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     // 不允许：握手里就拒绝（配对照样记下，之后不用再输配对码）
     crate::host::terminal::set_allowed(false);
     let refused = loop {
-        match connect(pairing.clone()).await {
+        match connect(pairing.clone(), tx.clone()).await {
             Err(Problem::NotConnected) => tokio::time::sleep(Duration::from_millis(50)).await,
             r => break r,
         }
     };
     assert_eq!(refused.err(), Some(Problem::TerminalUnavailable));
     crate::host::terminal::set_allowed(true);
-    let info = connect(None).await.expect("终端会话");
+    let info = connect(None, tx).await.expect("终端会话");
     println!("终端会话已连上：{} {}", info.host_name, info.host_os);
-    let sid = info.sid;
-    svc.command(Command::TerminalOpen {
-        sid,
-        term: 1,
-        size: TermSize {
-            cols: 100,
-            rows: 30,
-        },
-        resume: None,
-    })
-    .unwrap();
+    let mut sid = info.sid;
+    let open = |sid, resume| {
+        svc.command(Command::TerminalOpen {
+            sid,
+            term: 1,
+            size: TermSize {
+                cols: 100,
+                rows: 30,
+            },
+            resume,
+        })
+        .unwrap()
+    };
+    open(sid, None);
     let mut text = String::new();
     let mut offset = 0u64;
     let mut sent = false;
+    let mut detached = false;
+    let mut number = None;
     let deadline = Instant::now() + Duration::from_secs(30);
     let code = loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1087,14 +1254,17 @@ async fn e2e_terminal() {
                 term: 1,
                 offset: o,
                 resumed: false,
+                number: n,
                 ..
             } => {
+                assert!(!detached, "不应该新开终端");
+                number = n;
                 offset = o;
-                // Unix 的 shell 算出 42（输入的回显里没有它）；Windows 的 PowerShell、cmd 都认 echo
+                // 两个标记都不在输入的回显里。
                 let line = if cfg!(windows) {
-                    "echo airhand-e2e-42\r"
+                    "powershell -NoProfile -Command \"echo ('airhand-'+'begin'); Start-Sleep 1; echo ('airhand-'+'done')\"\r"
                 } else {
-                    "echo airhand-e2e-$((6*7))\r"
+                    "printf 'airhand-%s\\n' begin; sleep 1; printf 'airhand-%s\\n' done\r"
                 };
                 svc.command(Command::TerminalInput {
                     sid,
@@ -1102,6 +1272,28 @@ async fn e2e_terminal() {
                     data: line.into(),
                 })
                 .unwrap();
+            }
+            SessionEvent::TerminalAvailable { terminals } if detached => {
+                assert_eq!(terminals.len(), 1);
+                let t = &terminals[0];
+                assert_eq!(Some(t.number), number);
+                open(
+                    sid,
+                    Some(airhand_link::controller::TerminalResume {
+                        token: t.token.clone(),
+                        offset: 0,
+                    }),
+                );
+            }
+            SessionEvent::TerminalOpened {
+                resumed: true,
+                number: n,
+                offset: o,
+                ..
+            } => {
+                assert_eq!(n, number);
+                assert_eq!(o, 0);
+                offset = o;
             }
             SessionEvent::TerminalOutput {
                 term: 1,
@@ -1116,10 +1308,37 @@ async fn e2e_terminal() {
                     offset,
                 })
                 .unwrap();
-                if !sent
-                    && text.contains("airhand-e2e-42")
-                    && text.matches("airhand-e2e").count() >= 2
-                {
+                if !detached && text.contains("airhand-begin") {
+                    assert!(!text.contains("airhand-done"));
+                    svc.disconnect(sid);
+                    let host = crate::host::terminal::host();
+                    let n = number.unwrap();
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        loop {
+                            let ready = hub
+                                .borrow()
+                                .host
+                                .terminals
+                                .iter()
+                                .any(|t| t.number == n && !t.attached);
+                            let output = host.read(n, 0).expect("断开不应结束终端");
+                            if ready
+                                && String::from_utf8_lossy(&output.data).contains("airhand-done")
+                            {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .expect("本机应该能看到断开期间的输出");
+                    detached = true;
+                    text.clear();
+                    let (tx, fresh) = tokio::sync::mpsc::unbounded_channel();
+                    rx = fresh;
+                    sid = connect(None, tx).await.expect("重新打开终端会话").sid;
+                } else if detached && !sent && text.contains("airhand-done") {
+                    assert!(text.contains("airhand-begin"), "已确认过的历史也应该重放");
                     sent = true;
                     svc.command(Command::TerminalInput {
                         sid,

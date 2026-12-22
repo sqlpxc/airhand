@@ -13,7 +13,7 @@
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
-//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
+//!   更新通道、加速源和自动检查（`update_channel`、`update_proxy`、`check_updates`，见 [`crate::update`]）。主窗口大小、主页背景和防窥图片另存。配置文件位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -42,6 +42,11 @@ use toml_edit::{DocumentMut, Item};
 use tracing::{error, info, warn};
 
 use crate::i18n::Lang;
+
+pub mod relays;
+
+#[cfg(target_os = "linux")]
+pub mod wayland;
 
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
 pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
@@ -140,6 +145,28 @@ impl HwEncoderPref {
     }
 }
 
+/// 防窥策略。保留旧版的权限开关：即使同时写了自动开启，禁止也优先。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivacyPolicy {
+    Disabled,
+    #[default]
+    Manual,
+    Automatic,
+}
+
+impl PrivacyPolicy {
+    fn from_doc(doc: &DocumentMut) -> Self {
+        if doc.get("privacy_mode").and_then(Item::as_bool) == Some(false) {
+            Self::Disabled
+        } else if doc.get("privacy_on_start").and_then(Item::as_bool) == Some(true) {
+            Self::Automatic
+        } else {
+            Self::Manual
+        }
+    }
+}
+
 /// 进程启动时读到的配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -151,21 +178,37 @@ pub struct Settings {
     pub autostart: bool,
     /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
-    /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
+    /// 主窗口的外观（`theme`）：跟随系统 / 浅色 / 深色（默认）。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
-    /// 允许控制端打开防窥模式（`privacy_mode`，Windows 装了虚拟显示器驱动时、macOS 有"辅助功能"权限时有用，
-    /// 见 `host::virtual_display`）。
-    /// 模板里没有它：要禁止时手动写上 `privacy_mode = false`
-    pub privacy_mode: bool,
+    /// 控制端在远程画面上自行绘制光标，默认用系统指针。
+    pub software_cursor: bool,
+    /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
+    pub play_remote_sound: bool,
+    /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
+    #[cfg(windows)]
+    pub usb_keyboard_mouse: bool,
+    /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
+    pub privacy_policy: PrivacyPolicy,
+    /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
+    #[cfg(windows)]
+    pub privacy_saver: bool,
+    /// 仅隐私屏保：允许 USB HID 就绪时放开本机键鼠。必须在被控端明确选择。
+    #[cfg(windows)]
+    pub privacy_saver_usb: bool,
+    /// Windows 虚拟显示器的渲染显卡（DXGI 名称）。之后在设置 → 本机里改了以 `host::virtual_display::gpu` 为准
+    #[cfg(windows)]
+    pub virtual_display_gpu: Option<String>,
     /// 隐私虚拟显示器上次使用的分辨率（`virtual_display_mode`，例如 `2560x1440@60`）。
     /// 没设置时使用被控端主显示器，再退回 1920x1080@60；Windows 中手动调整后会自动更新。
     pub virtual_display_mode: Option<String>,
-    /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在托盘菜单里切换时写入
+    /// 远程控制结束后锁屏（`lock_on_end`，被控端，见 `host::ending`）。模板里没有它：在设置 → 本机里切换时写入
     /// （[`save_lock_on_end`]，马上生效，不用重新启动）
     pub lock_on_end: bool,
     /// 允许远程终端（`remote_terminal`，被控端，见 `host::terminal`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_remote_terminal`]，马上生效）
     pub remote_terminal: bool,
+    /// 本机仅允许观看。优先于远程终端等单项授权。
+    pub host_view_only: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -179,8 +222,12 @@ pub struct Settings {
     /// 更新通道（`update_channel`，见 [`crate::update`]）：正式版（默认）或者预发布版。模板里没有它：在托盘菜单、
     /// 控制台里切换时写入（[`save_update`]，马上生效）
     pub update_channel: crate::update::Channel,
+    /// 更新加速 HTTPS 前缀；空串直连。只有编入了更新公钥才使用。
+    pub update_proxy: String,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
+    #[cfg(target_os = "linux")]
+    pub wayland_mode: wayland::Mode,
     /// Linux 硬件编码后端偏好（`hw_encoder`，模板里没有它：默认 `"auto"`）
     #[cfg(target_os = "linux")]
     pub hw_encoder: HwEncoderPref,
@@ -198,16 +245,30 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
-            theme: crate::theme::Theme::System,
-            privacy_mode: true,
+            theme: crate::theme::Theme::default(),
+            software_cursor: false,
+            play_remote_sound: true,
+            #[cfg(windows)]
+            usb_keyboard_mouse: true,
+            privacy_policy: PrivacyPolicy::Manual,
+            #[cfg(windows)]
+            privacy_saver: crate::host::virtual_display::saver::supported(),
+            #[cfg(windows)]
+            privacy_saver_usb: false,
+            #[cfg(windows)]
+            virtual_display_gpu: None,
             virtual_display_mode: None,
-            lock_on_end: true,
+            lock_on_end: false,
             remote_terminal: true,
+            host_view_only: false,
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
             update_channel: crate::update::Channel::Stable,
+            update_proxy: String::new(),
             check_updates: true,
+            #[cfg(target_os = "linux")]
+            wayland_mode: wayland::Mode::default(),
             #[cfg(target_os = "linux")]
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
@@ -266,7 +327,7 @@ pub fn path() -> Option<PathBuf> {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 /// 测试结束时让 [`keep_file`] 的线程退出
 #[cfg(test)]
@@ -305,14 +366,20 @@ pub fn settings() -> &'static Settings {
     &SETTINGS
 }
 
+pub fn configured_server(doc: &DocumentMut) -> &str {
+    doc.get("server")
+        .and_then(Item::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_SERVER)
+}
+
 fn parse(text: &str) -> Result<Settings> {
     let doc: DocumentMut = text.parse()?;
-    let mut s = Settings::default();
-    if let Some(v) = doc.get("server").and_then(|v| v.as_str())
-        && !v.trim().is_empty()
-    {
-        s.server = v.trim().to_string();
-    }
+    let mut s = Settings {
+        server: configured_server(&doc).to_owned(),
+        ..Settings::default()
+    };
     if let Some(v) = doc.get("server_fp").and_then(|v| v.as_str()) {
         s.server_fp = v.to_string();
     }
@@ -331,8 +398,24 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
-    if let Some(v) = doc.get("privacy_mode").and_then(|v| v.as_bool()) {
-        s.privacy_mode = v;
+    #[cfg(windows)]
+    if let Some(v) = doc.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        s.usb_keyboard_mouse = v;
+    }
+    s.privacy_policy = PrivacyPolicy::from_doc(&doc);
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
+        s.privacy_saver = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("privacy_saver_usb").and_then(Item::as_bool) {
+        s.privacy_saver_usb = v;
+    }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("virtual_display_gpu").and_then(Item::as_str)
+        && !v.trim().is_empty()
+    {
+        s.virtual_display_gpu = Some(v.trim().to_string());
     }
     if let Some(v) = doc.get("virtual_display_mode").and_then(|v| v.as_str()) {
         match crate::host::virtual_display::Mode::parse(v) {
@@ -345,6 +428,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("host_view_only").and_then(Item::as_bool) {
+        s.host_view_only = v;
     }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()
@@ -363,6 +449,12 @@ fn parse(text: &str) -> Result<Settings> {
             None => warn!("config.toml: unknown update_channel {v:?}, using the stable channel"),
         }
     }
+    if let Some(v) = doc.get("update_proxy").and_then(Item::as_str) {
+        match crate::update::normalize_proxy(v) {
+            Some(prefix) => s.update_proxy = prefix,
+            None => warn!("config.toml: invalid update_proxy, using GitHub directly"),
+        }
+    }
     if let Some(v) = doc.get("check_updates").and_then(|v| v.as_bool()) {
         s.check_updates = v;
     }
@@ -375,11 +467,21 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
         match crate::theme::Theme::from_code(v) {
             Some(t) => s.theme = t,
-            None => warn!("config.toml: unknown theme {v:?}, following the system"),
+            None => {
+                warn!("config.toml: unknown theme {v:?}, following the system");
+                s.theme = crate::theme::Theme::System;
+            }
         }
+    }
+    if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
+        s.software_cursor = on;
+    }
+    if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
+        s.play_remote_sound = on;
     }
     #[cfg(target_os = "linux")]
     {
+        s.wayland_mode = wayland::Mode::read(&doc);
         if let Some(v) = doc.get("hw_encoder").and_then(|v| v.as_str()) {
             match HwEncoderPref::parse(v) {
                 Some(p) => s.hw_encoder = p,
@@ -500,6 +602,8 @@ fn check_server(s: &str) -> Result<()> {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
+    /// 仅用于控制其他设备；切换它们不会重新注册本机。
+    pub relays: Vec<relays::Relay>,
     /// 现在用的地址
     pub server: String,
     /// 固定的证书指纹（64 位小写十六进制），空字符串：没有固定
@@ -520,6 +624,7 @@ pub fn server_config() -> ServerConfig {
         Trust::Pinned(_) => None,
     };
     ServerConfig {
+        relays: relays::current(),
         server: now.server,
         fingerprint: now.fingerprint,
         remembered,
@@ -540,7 +645,21 @@ fn default_fingerprint() -> String {
 /// 换中转服务器的设置（控制台里改的）：先写进配置文件，写进去了再换（写不进去就不换，不然重新启动之后又变回去），
 /// 本进程里的被控端和控制台随之用新的设置重新连接（见 [`watch_link`]）。要写文件：不在主线程、异步任务里调用
 pub fn set_server(c: &ServerChoice) -> Result<()> {
+    if relays::contains(&relays::current(), &c.server) {
+        bail!("duplicate relay server");
+    }
+    let previous = link();
     edit(|doc| {
+        // 旧版设备没有 server 字段。在更换主服务器之前记下原来的归属，不能把凭证带到新服务器。
+        if previous.server != c.server
+            && let Some(devices) = doc.get_mut("device").and_then(Item::as_array_of_tables_mut)
+        {
+            for device in devices.iter_mut() {
+                if !device.contains_key("server") {
+                    device["server"] = toml_edit::value(&previous.server);
+                }
+            }
+        }
         put_server(doc, c);
         Ok(())
     })?;
@@ -814,8 +933,8 @@ fn last() -> MutexGuard<'static, Option<String>> {
     LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：只能手动改的设置（`privacy_mode`）回到默认，
-/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、结束远程后锁屏、不自动睡眠、
+/// 按模板（默认配置）生成配置文件的内容。`before` 是文件被删掉之前的内容：
+/// 界面里改的设置和状态接着用——服务器地址和指纹、开机自动启动（Windows）、选过的界面语言、防窥策略、结束远程后锁屏、不自动睡眠、
 /// 远程控制时暂停隔空投送、本机的控制码、我的设备。只搬值，模板里的说明和顺序不动
 fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     let mut doc: DocumentMut = template().parse()?;
@@ -854,6 +973,16 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_theme(&mut doc, t);
     }
+    if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
+        put_software_cursor(&mut doc, on);
+    }
+    if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
+        put_play_remote_sound(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        put_usb_keyboard_mouse(&mut doc, on);
+    }
     if let Some(mode) = old
         .get("virtual_display_mode")
         .and_then(Item::as_str)
@@ -866,6 +995,24 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     }
     if let Some(on) = old.get("remote_terminal").and_then(Item::as_bool) {
         put_remote_terminal(&mut doc, on);
+    }
+    if let Some(on) = old.get("host_view_only").and_then(Item::as_bool) {
+        put_host_view_only(&mut doc, on);
+    }
+    if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
+        put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver").and_then(Item::as_bool) {
+        put_privacy_saver(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("privacy_saver_usb").and_then(Item::as_bool) {
+        put_privacy_saver_usb(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(gpu) = old.get("virtual_display_gpu").and_then(Item::as_str) {
+        put_virtual_display_gpu(&mut doc, gpu.trim());
     }
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
@@ -880,11 +1027,21 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     {
         put_update_channel(&mut doc, c);
     }
+    if let Some(prefix) = old
+        .get("update_proxy")
+        .and_then(Item::as_str)
+        .and_then(crate::update::normalize_proxy)
+    {
+        put_update_proxy(&mut doc, &prefix);
+    }
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
     #[cfg(target_os = "linux")]
     {
+        if old.contains_key("wayland_mode") {
+            wayland::Mode::read(&old).write(&mut doc);
+        }
         if let Some(v) = old
             .get("hw_encoder")
             .and_then(Item::as_str)
@@ -930,12 +1087,10 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
             doc[key] = item.clone();
         }
     }
-    if let Some(item) = old.get("paired").filter(|i| i.is_array_of_tables()) {
-        doc["paired"] = item.clone();
-    }
-    // 设备写在最后，前面有自己的说明
-    if let Some(item) = old.get("device").filter(|i| i.is_array_of_tables()) {
-        doc["device"] = item.clone();
+    for key in ["paired", "relay", "device"] {
+        if let Some(item) = old.get(key).filter(|i| i.is_array_of_tables()) {
+            doc[key] = item.clone();
+        }
     }
     Ok(doc)
 }
@@ -963,14 +1118,15 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     };
     f(&mut doc)?;
     let text = doc.to_string();
-    write(path, &text)?;
+    write_atomic(path, text.as_bytes())?;
     *last = Some(text);
     Ok(())
 }
 
-/// 先写临时文件再改名：写到一半断电也不会把配置文件弄坏。目录不存在时创建（macOS / Linux 第一次运行、
-/// 整个目录被删掉了）；macOS / Linux 上目录只有本账户能进（700），文件只有本账户能读写（600）
-fn write(path: &Path, text: &str) -> Result<()> {
+/// 先写临时文件再改名，避免用写到一半的文件覆盖原件。
+/// 调用方串行写同一文件；macOS / Linux 上新目录为 700，文件为 600。
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
         {
@@ -983,25 +1139,32 @@ fn write(path: &Path, text: &str) -> Result<()> {
         #[cfg(not(unix))]
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
+    let tmp = path.with_added_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        // umask 只会去掉权限，这里再明确设一次
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)?;
+    let mut f = options.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(data)?;
+        #[cfg(unix)]
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result?;
     Ok(())
 }
 
@@ -1159,7 +1322,7 @@ pub fn save_theme(theme: crate::theme::Theme) -> Result<()> {
     })
 }
 
-/// 写入 `theme`（模板里没有：默认跟随系统。加上时带一段说明）
+/// 写入 `theme`（模板里没有：默认深色。加上时带一段说明）
 fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
     put_setting(doc, "theme", toml_edit::value(theme.code()), theme_note);
 }
@@ -1167,8 +1330,8 @@ fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
 /// `theme` 前面的说明
 fn theme_note() -> String {
     tr!(
-        "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
-        "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
+        "# 主窗口的外观：\"system\"（跟随系统）、\"light\"（浅色）或 \"dark\"（深色，默认），在主窗口的设置里切换时记下\n",
+        "# The main window's appearance: \"system\" (follow the system), \"light\" or \"dark\" (default), saved when you switch it in the main window's settings\n"
     )
 }
 
@@ -1176,6 +1339,65 @@ fn theme_note() -> String {
 pub fn save_virtual_display_mode(mode: crate::host::virtual_display::Mode) -> Result<()> {
     edit(|doc| {
         put_virtual_display_mode(doc, mode);
+        Ok(())
+    })
+}
+
+pub fn save_software_cursor(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_software_cursor(doc, on);
+        Ok(())
+    })
+}
+
+fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "software_cursor", toml_edit::value(on), || {
+        tr!(
+            "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
+            "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
+}
+
+pub fn save_play_remote_sound(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_play_remote_sound(doc, on);
+        Ok(())
+    })
+}
+
+fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "play_remote_sound", toml_edit::value(on), || {
+        tr!(
+            "# 控制端连接时播放远程声音（默认开启）\n",
+            "# Play remote sound when connecting (on by default)\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_usb_keyboard_mouse(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_usb_keyboard_mouse(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_usb_keyboard_mouse(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "usb_keyboard_mouse", toml_edit::value(on), || {
+        tr!(
+            "# Windows 被控端优先使用 USB HID 键鼠（默认开启）。关闭后不接入虚拟键鼠，只用 SendInput\n",
+            "# Prefer USB HID keyboard and mouse on Windows hosts (on by default). Turn off to use SendInput without attaching a virtual keyboard and mouse\n"
+        )
+    });
+}
+
+/// 虚拟显示器选卡：空字符串是自动选择，`default` 交给驱动，其他值是 DXGI 显卡名称。
+#[cfg(windows)]
+pub fn save_virtual_display_gpu(gpu: &str) -> Result<()> {
+    edit(|doc| {
+        put_virtual_display_gpu(doc, gpu);
         Ok(())
     })
 }
@@ -1196,7 +1418,82 @@ fn virtual_display_mode_note() -> String {
     )
 }
 
-/// 保存"结束远程后锁屏"（主窗口的设置里切换的）
+#[cfg(windows)]
+fn put_virtual_display_gpu(doc: &mut DocumentMut, gpu: &str) {
+    if gpu.is_empty() {
+        remove_setting(doc, "virtual_display_gpu");
+    } else {
+        put_setting(doc, "virtual_display_gpu", toml_edit::value(gpu), || {
+            tr!(
+                "# 虚拟显示器的渲染显卡（设置 → 本机）：DXGI 完整名称，\"default\" 交给驱动，删掉这一项自动选择\n",
+                "# Virtual display GPU (Settings → This device): full DXGI name, \"default\" for the driver's choice. Delete this line for automatic selection\n"
+            )
+        });
+    }
+}
+
+/// 同一次写入更新权限和自动开启，改防窥方式不经过这里。
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    edit(|doc| {
+        put_privacy_policy(doc, policy);
+        Ok(())
+    })
+}
+
+fn put_privacy_policy(doc: &mut DocumentMut, policy: PrivacyPolicy) {
+    let allowed = policy != PrivacyPolicy::Disabled;
+    let automatic = policy == PrivacyPolicy::Automatic;
+    put_setting(doc, "privacy_mode", toml_edit::value(allowed), || {
+        tr!(
+            "# 允许防窥模式（设置 → 本机）。false 同时禁止手动和自动开启\n",
+            "# Allow privacy mode (Settings → This device). false blocks both manual and automatic activation\n"
+        )
+    });
+    put_setting(doc, "privacy_on_start", toml_edit::value(automatic), || {
+        tr!(
+            "# 每次开始远程桌面控制时自动尝试开启防窥，默认关闭\n",
+            "# Try to start privacy mode when remote desktop control begins. Off by default\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver", toml_edit::value(on), || {
+        tr!(
+            "# Windows 防窥方式：true 隐私屏保（Windows 10 2004 起默认），false 物理屏幕隔离（虚拟显示器）\n",
+            "# Windows privacy method: true for the privacy screen (default since Windows 10 2004), false for physical display isolation\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_privacy_saver_usb(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_privacy_saver_usb(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_privacy_saver_usb(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "privacy_saver_usb", toml_edit::value(on), || {
+        tr!(
+            "# 隐私屏保优先使用 USB HID 键鼠（默认关闭）。使用时本机键盘鼠标也能操作\n",
+            "# Prefer USB HID with the privacy screen (off by default). The local keyboard and mouse also work while in use\n"
+        )
+    });
+}
+
 pub fn save_lock_on_end(on: bool) -> Result<()> {
     edit(|doc| {
         put_lock_on_end(doc, on);
@@ -1204,7 +1501,7 @@ pub fn save_lock_on_end(on: bool) -> Result<()> {
     })
 }
 
-/// 写入 `lock_on_end`（模板里没有：默认锁屏。加上时带一段说明）
+/// 写入 `lock_on_end`（模板里没有：默认不锁屏。加上时带一段说明）
 fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "lock_on_end", toml_edit::value(on), lock_on_end_note);
 }
@@ -1212,9 +1509,25 @@ fn put_lock_on_end(doc: &mut DocumentMut, on: bool) {
 /// `lock_on_end` 前面的说明
 fn lock_on_end_note() -> String {
     tr!(
-        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在主窗口的设置 → 本机里切换时记下\n",
-        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the main window's Settings → This device\n"
+        "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在托盘菜单或设置 → 本机里切换时记下\n",
+        "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the tray menu or Settings → This device\n"
     )
+}
+
+pub fn save_host_view_only(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_host_view_only(doc, on);
+        Ok(())
+    })
+}
+
+fn put_host_view_only(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "host_view_only", toml_edit::value(on), || {
+        tr!(
+            "# 仅允许观看本机：禁止远程操作、剪贴板同步、远程终端、应用和扩展屏。\n",
+            "# View only: block remote input, clipboard sync, terminals, apps and wireless displays.\n"
+        )
+    });
 }
 
 /// 保存"允许远程终端"（主窗口的设置里切换的）
@@ -1264,8 +1577,8 @@ fn put_prevent_sleep(doc: &mut DocumentMut, on: bool) {
 /// `prevent_sleep` 前面的说明
 fn prevent_sleep_note() -> String {
     tr!(
-        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在主窗口的设置 → 本机里切换时记下\n",
-        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch it in the main window's Settings → This device\n"
+        "# 不自动睡眠（macOS）：Airhand 作为被控端运行、接着外接电源时，电脑不因为空闲而睡眠，一直能被连接（显示器照常熄灭）。在菜单栏或设置 → 本机里切换时记下\n",
+        "# Prevent automatic sleeping (macOS): while Airhand runs as a host on a power adapter, the computer doesn't sleep when idle, so it can always be reached (the display still turns off). Saved when you switch it in the menu bar or Settings → This device\n"
     )
 }
 
@@ -1286,18 +1599,36 @@ fn put_pause_awdl(doc: &mut DocumentMut, on: bool) {
 /// `pause_awdl` 前面的说明
 fn pause_awdl_note() -> String {
     tr!(
-        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在主窗口的设置 → 本机里打开、关掉时记下\n",
-        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch it in the main window's Settings → This device\n"
+        "# 远程控制时暂停隔空投送（macOS）：用 Wi-Fi 联网、被远程控制或者控制别的电脑时暂停 AWDL（隔空投送、隔空播放、随航、通用控制等用的 Wi-Fi 直连），远程控制不再周期性地卡顿，结束后恢复。要装一个小组件，在菜单栏或设置 → 本机里切换时记下\n",
+        "# Pause AirDrop during remote control (macOS): while on Wi-Fi and being controlled or controlling another computer, pause AWDL (the Wi-Fi peer-to-peer link of AirDrop, AirPlay, Sidecar, Universal Control and the like) so remote control doesn't stutter now and then; it resumes afterwards. Needs a small helper; saved when you switch it in the menu bar or Settings → This device\n"
     )
 }
 
-/// 保存更新的设置：更新通道、要不要自动检查（托盘菜单、控制台里切换的，见 [`crate::update`]）
-pub fn save_update(channel: crate::update::Channel, check: bool) -> Result<()> {
+/// 保存更新的设置。服务也要校验从托盘收到的加速源；没有公钥的构建不改这个配置。
+pub fn save_update(
+    channel: crate::update::Channel,
+    check: bool,
+    proxy: Option<&str>,
+) -> Result<()> {
     edit(|doc| {
         put_update_channel(doc, channel);
+        if let Some(value) = proxy {
+            let prefix = crate::update::normalize_proxy(value)
+                .ok_or_else(|| anyhow::anyhow!("invalid update_proxy"))?;
+            put_update_proxy(doc, &prefix);
+        }
         put_check_updates(doc, check);
         Ok(())
     })
+}
+
+fn put_update_proxy(doc: &mut DocumentMut, proxy: &str) {
+    put_setting(doc, "update_proxy", toml_edit::value(proxy), || {
+        tr!(
+            "# 更新加速：空串直连 GitHub，或填受信任的 HTTPS 前缀。只在内置了更新公钥时生效\n",
+            "# Update proxy: leave empty for GitHub or enter a trusted HTTPS prefix. Requires a built-in update public key\n"
+        )
+    });
 }
 
 /// 写入 `update_channel`（模板里没有：默认正式版。加上时带一段说明）
@@ -1611,6 +1942,8 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
             .decor_mut()
             .set_prefix(format!("\n{}", paired_comment()));
     }
+    #[cfg(target_os = "linux")]
+    wayland::keep_grants(doc, &mut arr);
     doc.remove("paired");
     if !arr.is_empty() {
         doc.insert("paired", Item::ArrayOfTables(arr));
@@ -1969,33 +2302,149 @@ mod tests {
         assert_eq!(parse(foreign).unwrap().code(), None);
     }
 
-    /// 远程控制结束后默认锁屏（模板里没有这一项）；在托盘菜单里关掉时记下，带一段说明，之后只改值；
+    #[cfg(windows)]
+    #[test]
+    fn usb_keyboard_mouse_defaults_on_and_is_independent_of_privacy() {
+        assert!(parse(&template()).unwrap().usb_keyboard_mouse);
+        let invalid = parse("usb_keyboard_mouse = 'false'").unwrap();
+        assert!(invalid.usb_keyboard_mouse);
+        let mut doc = regenerate(None).unwrap();
+        put_privacy_saver_usb(&mut doc, true);
+        for on in [false, true] {
+            put_usb_keyboard_mouse(&mut doc, on);
+            let text = doc.to_string();
+            assert_eq!(text.matches("usb_keyboard_mouse = ").count(), 1);
+            assert_eq!(parse(&text).unwrap().usb_keyboard_mouse, on);
+            doc = regenerate(Some(&text)).unwrap();
+            let saved = parse(&doc.to_string()).unwrap();
+            assert_eq!(saved.usb_keyboard_mouse, on);
+            assert!(saved.privacy_saver_usb);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_display_gpu_is_optional() {
+        assert_eq!(parse(&template()).unwrap().virtual_display_gpu, None);
+        assert_eq!(
+            parse("virtual_display_gpu = '  '")
+                .unwrap()
+                .virtual_display_gpu,
+            None
+        );
+        let s = parse("virtual_display_gpu = '  NVIDIA GeForce RTX 4080  '").unwrap();
+        assert_eq!(
+            s.virtual_display_gpu.as_deref(),
+            Some("NVIDIA GeForce RTX 4080")
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        put_virtual_display_gpu(&mut doc, "NVIDIA GeForce RTX 4080");
+        let text = doc.to_string();
+        assert_eq!(parse(&text).unwrap(), s);
+        let mut doc = regenerate(Some(&text)).unwrap();
+        assert_eq!(parse(&doc.to_string()).unwrap(), s);
+        put_virtual_display_gpu(&mut doc, "default");
+        assert_eq!(doc["virtual_display_gpu"].as_str(), Some("default"));
+        put_virtual_display_gpu(&mut doc, "");
+        assert_eq!(doc.to_string(), template());
+    }
+
+    #[test]
+    fn privacy_policy_preserves_the_old_permission_and_defaults_to_manual() {
+        use PrivacyPolicy::*;
+        let policy = |s: &str| parse(s).unwrap().privacy_policy;
+        assert_eq!(policy(&template()), Manual);
+        assert_eq!(policy("privacy_mode = true"), Manual);
+        assert_eq!(policy("privacy_mode = false"), Disabled);
+        assert_eq!(policy("privacy_on_start = true"), Automatic);
+        assert_eq!(policy("privacy_on_start = 'true'"), Manual);
+        let conflict = "privacy_mode = false\nprivacy_on_start = true\n[code]\n";
+        assert_eq!(policy(conflict), Disabled);
+        assert_eq!(
+            policy(&regenerate(Some(conflict)).unwrap().to_string()),
+            Disabled
+        );
+
+        let mut doc = regenerate(None).unwrap();
+        for p in [Automatic, Disabled, Manual] {
+            put_privacy_policy(&mut doc, p);
+            let text = doc.to_string();
+            assert_eq!(text.matches("privacy_mode = ").count(), 1);
+            assert_eq!(text.matches("privacy_on_start = ").count(), 1);
+            assert_eq!(policy(&text), p);
+            assert_eq!(policy(&regenerate(Some(&text)).unwrap().to_string()), p);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn privacy_method_does_not_grant_permission() {
+        let defaults = parse(&template()).unwrap();
+        assert_eq!(
+            defaults.privacy_saver,
+            crate::sysinfo::windows_build() >= 19041
+        );
+        assert!(!defaults.privacy_saver_usb);
+        let invalid = parse("privacy_saver_usb = 'true'").unwrap();
+        assert!(!invalid.privacy_saver_usb);
+        let mut doc: DocumentMut = "privacy_mode = false\n[code]\n".parse().unwrap();
+        put_privacy_saver(&mut doc, true);
+        put_privacy_saver_usb(&mut doc, true);
+        let text = doc.to_string();
+        let settings = parse(&text).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(settings.privacy_saver);
+        let again = regenerate(Some(&text)).unwrap();
+        assert!(parse(&again.to_string()).unwrap().privacy_saver);
+        put_privacy_saver(&mut doc, false);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        let settings = parse(&again.to_string()).unwrap();
+        assert_eq!(settings.privacy_policy, PrivacyPolicy::Disabled);
+        assert!(!settings.privacy_saver);
+        assert!(settings.privacy_saver_usb);
+        put_privacy_saver_usb(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().privacy_saver_usb);
+    }
+
+    /// 远程控制结束后默认不锁屏（模板里没有这一项）；在设置里打开时记下，带一段说明，之后只改值；
     /// 文件被删掉重新生成时接着用
     #[test]
     fn lock_on_end_is_saved() {
         let tpl = template();
         assert!(!tpl.contains("lock_on_end"));
-        assert!(parse(&tpl).unwrap().lock_on_end);
+        assert!(!parse(&tpl).unwrap().lock_on_end);
 
         let mut doc: DocumentMut = tpl.parse().unwrap();
-        put_lock_on_end(&mut doc, false);
+        put_lock_on_end(&mut doc, true);
         let text = doc.to_string();
         let note = lock_on_end_note();
         let note = note.lines().next().unwrap();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
-        assert!(at(note) < at("lock_on_end = false"));
-        assert!(at("lock_on_end = false") < at("[code]"));
-        assert!(!parse(&text).unwrap().lock_on_end);
-
-        put_lock_on_end(&mut doc, true);
-        let text = doc.to_string();
-        assert_eq!(text.matches(note).count(), 1);
-        assert_eq!(text.matches("lock_on_end = ").count(), 1);
+        assert!(at(note) < at("lock_on_end = true"));
+        assert!(at("lock_on_end = true") < at("[code]"));
         assert!(parse(&text).unwrap().lock_on_end);
 
         put_lock_on_end(&mut doc, false);
+        let text = doc.to_string();
+        assert_eq!(text.matches(note).count(), 1);
+        assert_eq!(text.matches("lock_on_end = ").count(), 1);
+        assert!(!parse(&text).unwrap().lock_on_end);
+
+        put_lock_on_end(&mut doc, true);
         let again = regenerate(Some(&doc.to_string())).unwrap().to_string();
-        assert!(!parse(&again).unwrap().lock_on_end);
+        assert!(parse(&again).unwrap().lock_on_end);
+    }
+
+    #[test]
+    fn host_view_only_is_opt_in_and_survives_regeneration() {
+        let mut doc: DocumentMut = template().parse().unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().host_view_only);
+        put_host_view_only(&mut doc, true);
+        let again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().host_view_only);
+        put_host_view_only(&mut doc, false);
+        assert!(!parse(&doc.to_string()).unwrap().host_view_only);
     }
 
     /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。
@@ -2098,9 +2547,11 @@ mod tests {
         assert!(!tpl.contains("update_channel") && !tpl.contains("check_updates"));
         let s = parse(&tpl).unwrap();
         assert_eq!((s.update_channel, s.check_updates), (Channel::Stable, true));
+        assert!(s.update_proxy.is_empty());
 
         let mut doc: DocumentMut = tpl.parse().unwrap();
         put_update_channel(&mut doc, Channel::Prerelease);
+        put_update_proxy(&mut doc, "https://example.org/gh/");
         put_check_updates(&mut doc, false);
         let text = doc.to_string();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("missing {s:?}"));
@@ -2122,17 +2573,23 @@ mod tests {
 
         put_update_channel(&mut doc, Channel::Prerelease);
         let again = parse(&regenerate(Some(&doc.to_string())).unwrap().to_string()).unwrap();
+        assert_eq!(again.update_proxy, "https://example.org/gh/");
         assert_eq!(
             (again.update_channel, again.check_updates),
             (Channel::Prerelease, false)
         );
 
-        let odd = parse(&format!("update_channel = \"beta\"\n{tpl}")).unwrap();
+        let odd = parse(&format!(
+            "update_channel = \"beta\"\nupdate_proxy = \"http://example.org\"\n{tpl}"
+        ))
+        .unwrap();
         assert_eq!(odd.update_channel, Channel::Stable);
+        assert!(odd.update_proxy.is_empty());
     }
 
     fn device(code: &str) -> crate::devices::Device {
         crate::devices::Device {
+            server: String::new(),
             code: code.into(),
             alias: None,
             name: format!("PC-{code}"),
@@ -2142,6 +2599,13 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: true,
+            auto_host_mute: true,
+            view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
+                scale: 125,
+                ..Default::default()
+            }),
             host_key: None,
             auth_code: None,
         }
@@ -2252,11 +2716,36 @@ mod tests {
         assert_eq!(again.matches("language = ").count(), 1);
     }
 
-    /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
+    #[test]
+    fn software_cursor_is_opt_in_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().software_cursor);
+        assert!(!parse("software_cursor = 1").unwrap().software_cursor);
+        put_software_cursor(&mut doc, true);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().software_cursor);
+        put_software_cursor(&mut again, false);
+        assert!(!parse(&again.to_string()).unwrap().software_cursor);
+    }
+
+    #[test]
+    fn remote_sound_defaults_on_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(parse(&doc.to_string()).unwrap().play_remote_sound);
+        assert!(parse("play_remote_sound = 0").unwrap().play_remote_sound);
+        put_play_remote_sound(&mut doc, false);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(!parse(&again.to_string()).unwrap().play_remote_sound);
+        put_play_remote_sound(&mut again, true);
+        assert!(parse(&again.to_string()).unwrap().play_remote_sound);
+    }
+
+    /// 主窗口的外观：默认深色；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
     #[test]
     fn theme_is_saved() {
         use crate::theme::Theme;
-        assert_eq!(parse("").unwrap().theme, Theme::System);
+        assert_eq!(parse("").unwrap().theme, Theme::Dark);
+        assert_eq!(parse("theme = \"system\"").unwrap().theme, Theme::System);
         assert_eq!(parse("theme = \"dark\"").unwrap().theme, Theme::Dark);
         assert_eq!(parse("theme = \"purple\"").unwrap().theme, Theme::System);
 
@@ -2456,6 +2945,8 @@ mod tests {
         save_code(Some(code)).unwrap();
         let mut d = device("482913");
         save_devices(&crate::devices::for_file(vec![d.clone()]).unwrap()).unwrap();
+        // 旧版没有写 server 的设备归主服务器，不属于新增的任何服务器。
+        d.server = DEFAULT_SERVER.to_string();
         assert_eq!(crate::devices::load(), vec![d.clone()]);
         assert_eq!(parse(&read_text().unwrap()).unwrap().code(), Some(code));
         // Windows：文件里没有明文的控制码

@@ -6,7 +6,8 @@
 //! 两边只是接受连接的方式不同（检查 Origin、令牌……），连上之后都交给 [`serve`]。每条连接就是一个控制台，
 //! 有自己的控制端服务（[`ControllerService`]）和到中转服务器的连接，连接断了它的会话全部断开。
 //!
-//! 控制台那边，WebSocket、画面和声音的解码都在 Worker 里（`client/src/lib/console-worker.ts`），主线程只处理 JSON。
+//! 默认由 Worker（`client/src/lib/console-worker.ts`）接收和解码。启用本机 [`NativeVideo`] 后，
+//! 第 0 路视频不经过 WebSocket，控制台只发送 `videoLayout`，接收 `nativeVideo` 状态。
 //!
 //! # 协议
 //!
@@ -27,6 +28,7 @@
 //!   * `{"type": "server", "state": ServerState}`：与中转服务器的连接状态，连上时和有变化时发
 //!   * `{"type": "event", "ch": 3, "event": SessionEvent}`：会话事件
 //!   * `{"type": "hostOnline", "code": 123456}`：在等的被控端上线了（见 [`HostOnline`]）
+//!   * `{"type":"devicePresence","generation":1,"online":[123456],"offline":[]}`：`watchDevices` 的完整快照
 //! * 二进制：`ch u32 LE | 媒体包`（`airhand_proto::media`）。`ch` 是 [`FILE_CHANNEL`] 的是剪贴板里的文件的内容：
 //!   `FILE_CHANNEL | req u32 LE | 错误 u32 LE | 数据`（见下面的"剪贴板里的文件"）
 //!
@@ -42,7 +44,7 @@
 //! * 被控端复制了文件（`SessionEvent::ClipboardFiles`），控制台要下载：`remoteList` 答 `{"entries", "error"}`；
 //!   `remoteRead`（不带 id，带 `req`）答二进制的 `FILE_CHANNEL | req | 错误 | 数据`；读完了 `remoteClose`。
 //!
-//! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧），被控端的在途帧控制因此把这一段也算进去。
+//! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧）；原生画面由会话入队时确认。
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,6 +69,9 @@ use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::files::{FileEntry, FileError};
+use airhand_proto::media::VideoHeader;
+use airhand_proto::session::Codec;
+use airhand_proto::signal::{DevicePresence, WatchedDevice};
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -88,6 +93,8 @@ const BINARY_ACK: u8 = 1;
 const BINARY_MIC: u8 = 2;
 /// 二进制消息的类型：控制台这边复制的文件的内容（见模块说明的"剪贴板里的文件"）
 const BINARY_FILE: u8 = 3;
+/// `4 | sid u32 LE | generation u32 LE | baseline JPEG`
+const BINARY_CAMERA: u8 = 4;
 /// 服务 → 控制台的二进制消息里，这个通道号是剪贴板里的文件的内容（控制台不会把它选做会话的通道）
 pub const FILE_CHANNEL: u32 = u32::MAX;
 /// 文件的内容里"没有错误"
@@ -122,6 +129,52 @@ pub struct Setup {
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
+    /// 桌面版可选的本机视频输出。每条控制台连接独立，不能跨服务器按 ch 找画面。
+    pub video: Option<Arc<dyn NativeVideo>>,
+    /// 仍用 WebView 显示，但由本机解开特定格式。网页控制台不启用，避免原始像素上网。
+    pub local_decode: Option<LocalDecode>,
+}
+
+/// 每路一个解码器。只处理画面负载，保留原来的头和 Worker 的确认时机。
+/// 失败时不写入任何字节，Worker 仍确认该帧并走缺帧恢复。
+pub type DecodeFrame = Arc<dyn Fn(&VideoHeader, &[u8], &mut Vec<u8>) + Send + Sync>;
+
+#[derive(Clone, Copy)]
+pub struct LocalDecode {
+    pub codec: Codec,
+    pub open: fn() -> DecodeFrame,
+}
+
+/// 主窗口中第 0 路画面的位置，相对 WebView 左上角，按视口宽、高归一化。
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[repr(C)]
+pub struct VideoRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum VideoStatus {
+    Prepared,
+    Ready { width: u16, height: u16 },
+    Stats { decode_ms: f32, presented_fps: f32 },
+    Failed,
+}
+
+pub type VideoNotify = Arc<dyn Fn(VideoStatus) + Send + Sync>;
+
+/// 仅控制台本地协议，不传给被控端。一个窗口同一时间只有一个前台会话。
+pub trait NativeVideo: Send + Sync {
+    fn layout(&self, ch: u32, generation: u32, rect: VideoRect, notify: VideoNotify);
+    fn close(&self, ch: u32);
+    fn submit(&self, ch: u32, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>>;
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -150,6 +203,17 @@ pub fn parse_mic(b: &Bytes) -> Option<(u32, Bytes)> {
         return None;
     };
     Some((u32::from_le_bytes([s0, s1, s2, s3]), b.slice(5..)))
+}
+
+fn parse_camera(b: &Bytes) -> Option<(u32, u32, Bytes)> {
+    if b.first() != Some(&BINARY_CAMERA)
+        || !(10..=9 + airhand_proto::session::MAX_CAMERA_JPEG).contains(&b.len())
+    {
+        return None;
+    }
+    let sid = u32::from_le_bytes(b[1..5].try_into().ok()?);
+    let generation = u32::from_le_bytes(b[5..9].try_into().ok()?);
+    Some((sid, generation, b.slice(9..)))
 }
 
 /// 控制台发来的文件内容 `3u8 | req u32 LE | 错误 u32 LE | 数据` → `(req, 结果)`
@@ -186,6 +250,15 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    WatchDevices {
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+    },
+    VideoLayout {
+        ch: u32,
+        generation: u32,
+        rect: Option<VideoRect>,
+    },
     /// 连接被控端：`code`、`ch`、`clipboard`（桌面版：开始时是否同步剪贴板），加上 [`ConnectOptions`] 的字段
     /// （重连凭证、记下的对方公钥、配对码、开始时的画质和声音，和 Android 一样）
     Connect {
@@ -258,6 +331,11 @@ struct Request {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Out<'a> {
+    NativeVideo {
+        ch: u32,
+        generation: u32,
+        status: VideoStatus,
+    },
     Reply {
         id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -275,6 +353,7 @@ pub enum Out<'a> {
     HostOnline {
         code: u32,
     },
+    DevicePresence(&'a DevicePresence),
     /// 被控端要控制台这边复制的文件：列出目录（答 `fileListed`）
     FileList {
         req: u32,
@@ -311,7 +390,10 @@ where
         loop {
             let (msg, _permit) = tokio::select! {
                 m = rx.recv() => match m {
-                    Some(m) => (m.message, Some(m.permit)),
+                    Some(m) => match m.prepare().await {
+                        Ok((msg, permit)) => (msg, Some(permit)),
+                        Err(_) => return,
+                    },
                     None => return,
                 },
                 _ = ping.tick() => (WsMessage::Ping, None),
@@ -365,6 +447,8 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        video: setup.video,
+        local_decode: setup.local_decode,
         tasks: JoinSet::new(),
     };
 
@@ -387,6 +471,8 @@ where
                         let _ = console.svc.ack(sid, stream, seq);
                     } else if let Some((sid, packet)) = parse_mic(&b) {
                         let _ = console.svc.mic(sid, packet);
+                    } else if let Some((sid, generation, jpeg)) = parse_camera(&b) {
+                        console.svc.camera(sid, generation, jpeg);
                     } else if let Some((req, data)) = parse_file(&b) {
                         console.local.reply(req, Reply::Data(data));
                     }
@@ -408,6 +494,28 @@ where
 struct Queued {
     message: WsMessage,
     permit: OwnedSemaphorePermit,
+    decode: Option<(VideoHeader, DecodeFrame)>,
+}
+
+impl Queued {
+    /// 队列只存压缩包。轮到写本机 WebSocket 才展开一帧，不阻塞 QUIC 读循环，
+    /// 也不会有多个解码任务乱序写同一份参考图。
+    async fn prepare(self) -> Result<(WsMessage, OwnedSemaphorePermit), tokio::task::JoinError> {
+        let message = match (self.message, self.decode) {
+            (WsMessage::Binary(b), Some((header, decode))) => {
+                tokio::task::spawn_blocking(move || {
+                    // ch 后是已经通过 VideoHeader::decode 的媒体包，包括可选扩展。
+                    let split = 4 + airhand_proto::media::header_len(&b[4..]).unwrap();
+                    let mut out = b[..split].to_vec();
+                    decode(&header, &b[split..], &mut out);
+                    WsMessage::Binary(out.into())
+                })
+                .await?
+            }
+            (other, _) => other,
+        };
+        Ok((message, self.permit))
+    }
 }
 
 #[derive(Clone)]
@@ -420,6 +528,14 @@ struct Outbox {
 
 impl Outbox {
     fn push(&self, message: WsMessage) -> Result<(), UiClosed> {
+        self.enqueue(message, None)
+    }
+
+    fn enqueue(
+        &self,
+        message: WsMessage,
+        decode: Option<(VideoHeader, DecodeFrame)>,
+    ) -> Result<(), UiClosed> {
         let len = match &message {
             WsMessage::Text(t) => t.len(),
             WsMessage::Binary(b) => b.len(),
@@ -433,7 +549,11 @@ impl Outbox {
                 self.overflow.notify_one();
                 UiClosed
             })?;
-        match self.tx.try_send(Queued { message, permit }) {
+        match self.tx.try_send(Queued {
+            message,
+            permit,
+            decode,
+        }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => {
                 self.overflow.notify_one();
@@ -462,18 +582,48 @@ impl Outbox {
 struct ConsoleUi {
     ch: u32,
     out: Outbox,
+    video: Option<Arc<dyn NativeVideo>>,
+    local_decode: Option<LocalDecode>,
+    decoders: Mutex<[Option<DecodeFrame>; airhand_proto::MAX_STREAMS as usize]>,
     /// [`Setup::session`] 给的：会话（连接中的、连上了的）拿着界面，会话结束时界面和它一起放开
     _guard: Option<SessionGuard>,
 }
 
+impl Drop for ConsoleUi {
+    fn drop(&mut self) {
+        if let Some(video) = &self.video {
+            video.close(self.ch);
+        }
+    }
+}
+
 impl SessionUi for ConsoleUi {
+    fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        match &self.video {
+            Some(video) if header.stream == 0 => video.submit(self.ch, header, packet),
+            _ => Err(packet),
+        }
+    }
+
     fn packet(&self, mut packet: Vec<u8>) -> Result<(), UiClosed> {
+        let mut decode = None;
+        if let Some(local) = self.local_decode
+            && let Some(h) = VideoHeader::decode(&packet)
+            && let Some(slot) = self.decoders.lock().unwrap().get_mut(h.stream as usize)
+        {
+            if h.codec == local.codec {
+                decode = Some((h, slot.get_or_insert_with(local.open).clone()));
+            } else {
+                *slot = None;
+            }
+        }
         // 解密后原缓冲还留着标签和计数（24 字节）的容量，直接用它放通道号，避免再分配整包
         let len = packet.len();
         packet.resize(len + 4, 0);
         packet.copy_within(..len, 4);
         packet[..4].copy_from_slice(&self.ch.to_le_bytes());
-        self.out.push(WsMessage::Binary(Bytes::from(packet)))
+        self.out
+            .enqueue(WsMessage::Binary(Bytes::from(packet)), decode)
     }
 
     fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
@@ -484,16 +634,20 @@ impl SessionUi for ConsoleUi {
     }
 }
 
+type RemoteFiles = Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>;
+
 struct Console {
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
     /// 控制台在读的被控端复制的文件：(sid, 控制台选的编号) → 文件
-    remote: Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>,
+    remote: RemoteFiles,
     out: Outbox,
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    video: Option<Arc<dyn NativeVideo>>,
+    local_decode: Option<LocalDecode>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
 }
@@ -642,6 +796,40 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::WatchDevices {
+                generation,
+                devices,
+            } => {
+                let out = self.out.clone();
+                self.svc
+                    .watch_devices(generation, devices, move |snapshot| {
+                        let _ = out.json(&Out::DevicePresence(snapshot));
+                    })
+                    .map(|()| Value::Null)
+            }
+            Call::VideoLayout {
+                ch,
+                generation,
+                rect,
+            } => {
+                let out = self.out.clone();
+                let notify = move |status| {
+                    let _ = out.json(&Out::NativeVideo {
+                        ch,
+                        generation,
+                        status,
+                    });
+                };
+                match (&self.video, rect) {
+                    (Some(video), Some(rect)) => {
+                        video.layout(ch, generation, rect, Arc::new(notify))
+                    }
+                    (Some(video), None) => video.close(ch),
+                    (None, Some(_)) => notify(VideoStatus::Failed),
+                    (None, None) => {}
+                }
+                Ok(Value::Null)
+            }
             Call::Connect {
                 code,
                 ch,
@@ -656,20 +844,29 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
+                // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
-                        clipboard: new(),
-                        sync: clipboard,
-                    },
+                    Some(new)
+                        if !opts.terminal && !opts.application && opts.extension.is_none() =>
+                    {
+                        Frontend::Desktop {
+                            clipboard: new(),
+                            sync: clipboard,
+                        }
+                    }
                     _ => Frontend::Browser,
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
+                let video = self.video.clone();
+                let local_decode = self.local_decode;
                 self.tasks.spawn(async move {
                     let ui = Arc::new(ConsoleUi {
                         ch,
                         out: out.clone(),
+                        video,
+                        local_decode,
+                        decoders: Mutex::default(),
                         _guard: guard,
                     });
                     let r = if mode.as_deref() == Some("offline") {
@@ -939,11 +1136,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_decode_keeps_the_envelope_order_and_per_stream_state() {
+        use airhand_proto::media::frame;
+        let (out, mut rx) = outbox(5, 1024);
+        let ui = ConsoleUi {
+            ch: 37,
+            out,
+            video: None,
+            local_decode: Some(LocalDecode {
+                codec: Codec::Riv,
+                open: || {
+                    let seen = std::sync::atomic::AtomicU8::new(0);
+                    Arc::new(move |h, bytes, out| {
+                        assert_eq!(bytes, &[h.seq as u8]);
+                        out.push(seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                    })
+                },
+            }),
+            decoders: Mutex::default(),
+            _guard: None,
+        };
+        for (seq, stream, codec, expected) in [
+            (1, 0, Codec::Riv, 0),
+            (1, 1, Codec::Riv, 0),
+            (2, 0, Codec::Riv, 1),
+            (3, 0, Codec::H264, 3),
+            (4, 0, Codec::Riv, 0),
+        ] {
+            let h = VideoHeader {
+                seq,
+                stream,
+                codec,
+                key: seq != 2,
+                reference: (seq == 2).then_some(1),
+                ..Default::default()
+            };
+            // 控制端已解密并去掉媒体包的四字节长度前缀。
+            ui.packet(frame(&h.encode(), &[&[seq as u8]])[4..].to_vec())
+                .unwrap();
+            let (WsMessage::Binary(b), _) = rx.recv().await.unwrap().prepare().await.unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(&b[..4], &37u32.to_le_bytes());
+            assert_eq!(&b[4..], &frame(&h.encode(), &[&[expected]])[4..]);
+        }
+    }
+
+    #[tokio::test]
     async fn media_envelope_reuses_the_decrypted_buffer() {
         let (out, mut rx) = outbox(1, 1024);
         let ui = ConsoleUi {
             ch: 7,
             out,
+            video: None,
+            local_decode: None,
+            decoders: Mutex::default(),
             _guard: None,
         };
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
@@ -955,6 +1203,38 @@ mod tests {
         };
         assert_eq!(bytes.as_ref(), &[7, 0, 0, 0, 1, 2, 3]);
         assert_eq!(bytes.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn native_video_is_scoped_to_a_console_channel_and_generation() {
+        let req: Request = serde_json::from_value(json!({
+            "cmd": "videoLayout", "ch": 7, "generation": 3,
+            "rect": { "x": 0, "y": 0.1, "w": 1, "h": 0.9 }
+        }))
+        .unwrap();
+        assert!(matches!(
+            req.call,
+            Call::VideoLayout {
+                ch: 7,
+                generation: 3,
+                rect: Some(_)
+            }
+        ));
+        let stats = Out::NativeVideo {
+            ch: 7,
+            generation: 3,
+            status: VideoStatus::Stats {
+                decode_ms: 2.5,
+                presented_fps: 119.0,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(stats).unwrap(),
+            json!({
+                "type": "nativeVideo", "ch": 7, "generation": 3,
+                "status": { "state": "stats", "decodeMs": 2.5, "presentedFps": 119.0 }
+            })
+        );
     }
 
     #[tokio::test]
@@ -971,6 +1251,7 @@ mod tests {
     fn parse_requests() {
         let r: Request = serde_json::from_value(json!({
             "id": 7, "cmd": "connect", "code": "123 456", "ch": 3, "audio": true, "clipboard": true,
+            "route": "preferDirect",
             "settings": { "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1" }
         }))
         .unwrap();
@@ -986,6 +1267,10 @@ mod tests {
         };
         assert_eq!((code.as_str(), ch, clipboard), ("123 456", 3, true));
         assert_eq!(
+            opts.route,
+            airhand_proto::handshake::RoutePolicy::PreferDirect
+        );
+        assert_eq!(
             (opts.resume, opts.host_key, opts.pairing),
             (None, None, None)
         );
@@ -998,6 +1283,8 @@ mod tests {
                 adaptive: true,
                 codec: Codec::AV1,
                 draw_cursor: false,
+                video_paused: false,
+                riv_video_mask: 0,
             }
         );
         assert!(opts.audio);
@@ -1059,6 +1346,13 @@ mod tests {
         ));
         let r: Request = serde_json::from_str(r#"{"id":4,"cmd":"ping"}"#).unwrap();
         assert!(matches!(r.call, Call::Ping));
+        let r: Request = serde_json::from_value(json!({
+            "cmd": "watchDevices", "generation": 9, "devices": [{"code": 123456, "resume": vec![7; 16]}]
+        })).unwrap();
+        assert!(
+            matches!(r.call, Call::WatchDevices { generation: 9, devices }
+            if devices == [WatchedDevice { code: 123456, resume: [7; 16] }])
+        );
         assert!(serde_json::from_str::<Request>(r#"{"id":1,"cmd":"nope"}"#).is_err());
 
         // 和 Android 共用的命令样例
@@ -1107,6 +1401,14 @@ mod tests {
         assert_eq!(
             v(&Out::HostOnline { code: 123_456 }),
             json!({ "type": "hostOnline", "code": 123_456 })
+        );
+        assert_eq!(
+            v(&Out::DevicePresence(&DevicePresence {
+                generation: 9,
+                online: vec![123_456],
+                offline: vec![654_321],
+            })),
+            json!({ "type": "devicePresence", "generation": 9, "online": [123456], "offline": [654321] })
         );
     }
 
@@ -1158,6 +1460,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            video: None,
+            local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1241,6 +1545,8 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            video: None,
+            local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

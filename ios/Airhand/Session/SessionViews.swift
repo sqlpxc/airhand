@@ -17,7 +17,17 @@ struct SessionOverlay: View {
                     spinner(L.t("session_connecting", session.hostName))
                     button(L.t("cancel"), close)
                 case .live:
-                    spinner(L.t("session_waiting_video"))
+                    if session.extensionSize != nil, session.extensionState != .on {
+                        switch session.extensionState {
+                        case nil, .starting: spinner(L.t("extension_starting"))
+                        case .privacy: Text(L.t("extension_privacy"))
+                        case .unavailable: Text(L.t("problem_extension_unavailable"))
+                        default: Text(L.t("extension_failed"))
+                        }
+                        button(L.t("disconnect"), close)
+                    } else {
+                        spinner(L.t("session_waiting_video"))
+                    }
                 case .reconnecting:
                     spinner(L.t("session_reconnecting"))
                     button(L.t("disconnect"), close)
@@ -64,8 +74,11 @@ struct SessionBanner: View {
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
-        if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Theme.sub)) }
+        if session.viewOnly, session.phase == .live {
+            out.append(("viewOnly", session.viewOnlyLabel, Theme.sub))
+        }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
+            if session.viewOnly && n.kind == "missingPermissions" && !n.screen { continue }
             if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
         }
         if let e = session.audioError { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
@@ -115,17 +128,20 @@ struct SessionBanner: View {
 
 /// 控制手机时画面下方的返回 / 主页 / 最近任务
 struct NavKeysBar: View {
+    let keys: [SystemAction]
     let action: (SystemAction) -> Void
+
+    static func supported(_ actions: [SystemAction]) -> [SystemAction] {
+        [SystemAction.back, .home, .recents].filter { actions.contains($0) }
+    }
 
     var body: some View {
         HStack {
             Spacer()
-            key("arrowtriangle.backward.fill", .back)
-            Spacer()
-            key("circle", .home)
-            Spacer()
-            key("square", .recents)
-            Spacer()
+            ForEach(keys, id: \.self) { a in
+                key(a == .back ? "arrowtriangle.backward.fill" : a == .home ? "circle" : "square", a)
+                Spacer()
+            }
         }
         .frame(height: 52)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -346,14 +362,30 @@ private struct ShortcutTileStyle: ButtonStyle {
 /// 手势说明（第一次进入远程画面时，菜单里也能打开）
 struct GestureTips: View {
     let mode: Gestures.Mode
-    let os: OsKind
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            let help = GestureHelp(mode: mode)
+            help
+                .scrollContentBackground(.hidden)
+                .background(Theme.bg)
+                .navigationTitle(help.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L.t("done")) { dismiss() } } }
+        }
+        .preferredColorScheme(.dark)
+    }
+}
+
+struct GestureHelp: View {
+    let mode: Gestures.Mode
 
     private var rows: [(String, String, String)] {
         switch mode {
         case .trackpad:
             return [("hand.point.up.left", "g_slide", "g_move_pointer"), ("hand.tap", "g_tap", "g_left_click"),
-                    ("hand.point.up.braille", "g_long_press", "g_right_click"), ("hand.draw", "g_tap_then_drag", "g_drag"),
+                    ("hand.point.up.braille", "g_hold_release", "g_right_click"), ("hand.draw", "g_hold_slide", "g_drag"),
                     ("hand.tap.fill", "g_two_tap", "g_right_click"), ("arrow.up.and.down", "g_two_slide", "g_scroll"),
                     ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom"), ("keyboard", "g_three_tap", "g_keyboard"),
                     ("computermouse", "g_mouse", "g_mouse_desc")]
@@ -362,13 +394,16 @@ struct GestureTips: View {
                     ("hand.draw", "g_slide", "g_drag"), ("hand.tap.fill", "g_two_tap", "g_right_click"),
                     ("arrow.up.and.down", "g_two_slide", "g_scroll"), ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom_pan"),
                     ("keyboard", "g_three_tap", "g_keyboard"), ("computermouse", "g_mouse", "g_mouse_desc")]
-        default:
+        case .passthrough:
             return [("hand.tap", "g_tap", "g_same_as_phone"), ("hand.draw", "g_slide", "g_same_as_phone"),
-                    ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_same_as_phone"), ("keyboard", "g_three_tap", "g_keyboard")]
+                    ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_zoom_pan"), ("keyboard", "g_three_tap", "g_keyboard")]
+        case .multitouch:
+            return [("hand.tap", "g_tap", "g_same_as_phone"), ("hand.draw", "g_slide", "g_same_as_phone"),
+                    ("arrow.up.left.and.arrow.down.right", "g_pinch", "g_same_as_phone"), ("keyboard", "g_menu_keyboard", "g_keyboard")]
         }
     }
 
-    private var title: String {
+    var title: String {
         switch mode {
         case .trackpad: return L.t("tips_trackpad")
         case .touch: return L.t("tips_touch")
@@ -377,29 +412,21 @@ struct GestureTips: View {
     }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    ForEach(rows, id: \.1) { icon, g, what in
-                        HStack(spacing: 14) {
-                            Image(systemName: icon).font(.title3).foregroundStyle(Theme.c3).frame(width: 34)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t(g)).font(.headline)
-                                Text(L.t(what)).font(.subheadline).foregroundStyle(Theme.sub)
-                            }
+        List {
+            Section {
+                ForEach(rows, id: \.1) { icon, g, what in
+                    HStack(spacing: 12) {
+                        Image(systemName: icon).font(.title3).foregroundStyle(Theme.c3).frame(width: 28)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t(g)).font(.headline)
+                            Text(L.t(what)).font(.subheadline).foregroundStyle(Theme.sub)
                         }
-                        .padding(.vertical, 4)
                     }
-                } footer: {
-                    Text(L.t("tips_menu"))
+                    .padding(.vertical, 4)
                 }
+            } footer: {
+                Text(L.t("tips_menu"))
             }
-            .scrollContentBackground(.hidden)
-            .background(Theme.bg)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L.t("done")) { dismiss() } } }
         }
-        .preferredColorScheme(.dark)
     }
 }

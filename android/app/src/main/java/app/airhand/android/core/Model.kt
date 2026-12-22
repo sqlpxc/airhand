@@ -2,12 +2,16 @@ package app.airhand.android.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /** 视频编码格式，与 Rust 的 `airhand_proto::session::Codec` 对应（JSON 里是 `wire`，媒体包头里是 `id`） */
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4"),
+    // 仅识别协议编号。RIV 混合帧没有对应的 MediaCodec MIME，不能当作 H.264 解码。
+    RIV(4, "riv", "", "RIV");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -17,6 +21,8 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
 
         /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
+        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val ANDROID = PRIORITY.reversed()
     }
 }
 
@@ -34,6 +40,23 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+
+    companion object {
+        // 与 QualitySettings::sanitized 一致。短边 0 表示原画，桌面编码器最小输出 64 px。
+        val FPS = 1..120
+        val KBPS = 100..100_000
+        val SHORT = 64..65535
+        fun validShort(s: Int) = s == 0 || s in SHORT
+
+        /** 直接按十进制转换，避免 1.001 Mbps 在持久化和编辑之间损失 1 kbps。 */
+        fun mbps(kbps: Int): String = java.math.BigDecimal.valueOf(kbps.toLong(), 3).stripTrailingZeros().toPlainString()
+
+        fun parseMbps(text: String): Int? {
+            val s = text.trim().replace(',', '.')
+            if (!Regex("""\d{0,3}(\.\d{1,3})?""").matches(s)) return null
+            return s.toBigDecimalOrNull()?.movePointRight(3)?.toInt()?.takeIf { it in KBPS }
+        }
+    }
 }
 
 /** 画质预设：与桌面控制台（client/src/lib/presets.ts）相同 */
@@ -50,7 +73,7 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.fps == q.fps && it.kbps == q.kbps && it.maxShort == q.maxShort }
+        fun match(q: Quality) = entries.firstOrNull { it.quality(q.codec) == q }
     }
 }
 
@@ -80,6 +103,7 @@ data class Problem(
     companion object {
         private val FINAL = setOf(
             "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+            "extensionUnavailable",
         )
 
         fun parse(o: JSONObject?): Problem = if (o == null) Problem("failed", "?") else Problem(
@@ -167,8 +191,27 @@ data class Notice(
     val active: Boolean = false,
 )
 
+enum class RoutePolicy(val wire: String) {
+    AUTO("auto"), PREFER_DIRECT("preferDirect"), RELAY_ONLY("relayOnly");
+
+    companion object {
+        fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: AUTO
+    }
+}
+
+data class RouteStats(val state: String, val directMs: Double?, val relayMs: Double?, val family: Int?) {
+    companion object {
+        fun parse(o: JSONObject) = RouteStats(
+            o.optString("state"),
+            o.optDouble("directMs").takeIf { it.isFinite() },
+            o.optDouble("relayMs").takeIf { it.isFinite() },
+            o.optInt("family").takeIf { it == 4 || it == 6 },
+        )
+    }
+}
+
 /**
- * `direct`：画面是从直连来的（两台设备之间打通的路，不经过服务器），否则经过中转。
+ * `direct`：被控端当前是否选用直连传输画面和声音，静止画面也会更新。
  * `jitterMs`：往返时延前后两次相差多少（平滑过），还没量过两次时为 null；
  * `stallPct`：最近收到的画面里受丢包影响的占百分之几（等重传卡住过的，或者收到了却解不了、跳过的）。
  */
@@ -181,6 +224,7 @@ data class Stats(
     val direct: Boolean,
     val jitterMs: Float?,
     val stallPct: Float,
+    val route: RouteStats? = null,
 )
 
 /** 本机的视频解码器（画面上方的状态信息用）：`hardware` 是不是硬件解码；`decodeMs` 一帧解码要多久（平滑过），还没解出来时为 null */
@@ -215,11 +259,55 @@ enum class OsKind(val wire: String) {
     }
 }
 
+enum class ExtensionPosition(val wire: String) {
+    LEFT("left"), RIGHT("right"), ABOVE("above"), BELOW("below");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/** follow 只在本机使用，握手始终传确定的宽高。 */
+data class ExtensionResolution(
+    val width: Int,
+    val height: Int,
+    val follow: Boolean = false,
+    val position: ExtensionPosition = ExtensionPosition.RIGHT,
+) {
+    val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
+    val landscape get() = width > height
+
+    fun oriented(wide: Boolean, follow: Boolean = this.follow) =
+        if (wide == landscape) copy(follow = follow) else copy(width = height, height = width, follow = follow)
+
+    fun presets(): List<ExtensionResolution> = buildList {
+        for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {
+            val size = ExtensionResolution((width * scale).roundToInt(), (height * scale).roundToInt())
+            if (!size.valid) continue
+            add(size.oriented(true))
+            if (size.width != size.height) add(size.oriented(false))
+        }
+    }
+}
+
+/** 对方的无线扩展屏（会话事件 `extension`），只对本会话生效。 */
+enum class ExtensionState(val wire: String) {
+    UNAVAILABLE("unavailable"), OFF("off"), STARTING("starting"), ON("on"), PRIVACY("privacy"),
+    VIRTUAL_SCREEN("virtualScreen"), FAILED("failed");
+
+    val active get() = this == STARTING || this == ON
+    val usable get() = this != UNAVAILABLE && this != PRIVACY && this != VIRTUAL_SCREEN
+
+    companion object {
+        fun fromWire(s: String?): ExtensionState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
 /**
  * 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
- * 对方是装了虚拟显示器驱动的 Windows、允许了"辅助功能"的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
+ * 对方是 Windows 或 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
  */
-/** Virtual display mode requested by the controller for Windows privacy mode. */
+/** Virtual display mode requested by the controller for an independent virtual screen or privacy isolation. */
 data class PrivacyScreen(val width: Int, val height: Int, val hz: Int)
 
 data class PrivacyResolution(val id: String, val width: Int, val height: Int)
@@ -261,10 +349,13 @@ enum class PrivacyState(val wire: String) {
     ON("on"),
 
     /** 刚才没能打开（对方已经恢复原样），detail 是原因 */
-    FAILED("failed");
+    FAILED("failed"),
+
+    /** 桌面已遮盖，本机键鼠仍能操作。 */
+    SCREEN_ONLY("screenOnly");
 
     /** 开关是开着的：开着或者正在打开 */
-    val active get() = this == ON || this == STARTING
+    val active get() = this == ON || this == SCREEN_ONLY || this == STARTING
 
     /** 这台被控端能开（开关可以点） */
     val usable get() = this != UNAVAILABLE && this != NOT_ALLOWED
@@ -272,6 +363,20 @@ enum class PrivacyState(val wire: String) {
     companion object {
         /** 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了 */
         fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
+/** 被控端独立虚拟屏幕（会话事件 `virtualScreen` 的 `state`），对应 Rust 的 VirtualScreenState。 */
+enum class VirtualScreenState(val wire: String) {
+    UNAVAILABLE("unavailable"), OFF("off"), STARTING("starting"), ON("on"), FAILED("failed");
+
+    /** 开关是开着的：开着或者正在打开 */
+    val active get() = this == ON || this == STARTING
+    /** 这台被控端有虚拟屏幕驱动，可以操作开关 */
+    val usable get() = this != UNAVAILABLE
+
+    companion object {
+        fun fromWire(s: String?): VirtualScreenState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
     }
 }
 

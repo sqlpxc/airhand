@@ -5,7 +5,7 @@
 //! 由采集线程按需取用。
 
 use std::ptr::NonNull;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -24,6 +24,30 @@ use objc2_screen_capture_kit::{
 
 /// ScreenCaptureKit 的异步调用最多等这么久
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 让系统登记屏幕录制请求。只查询可共享内容，不读取结果，也不启动采集流。
+/// 无论是否授权都在主线程继续；回调和超时只有一方能取走后续操作。
+pub(super) fn request_access(next: impl FnOnce() + Send + 'static) {
+    let next = Arc::new(Mutex::new(Some(next)));
+    let finish = move || {
+        if let Some(next) = next.lock().unwrap().take() {
+            DispatchQueue::main().exec_async(next);
+        }
+    };
+    let reply = finish.clone();
+    let block = RcBlock::new(move |_: *mut SCShareableContent, error: *mut NSError| {
+        if let Some(e) = unsafe { error.as_ref() } {
+            tracing::debug!("requesting screen recording access: {}", error_code(e));
+        }
+        reply();
+    });
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            true, true, &block,
+        );
+    }
+    let _ = DispatchQueue::main().after(TIMEOUT.try_into().unwrap(), finish);
+}
 
 /// 把不是 `Send` 的对象交给另一个线程（只在交接时用，之后只有一个线程访问）。
 struct Handoff<T>(T);

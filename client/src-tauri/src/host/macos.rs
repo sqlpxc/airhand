@@ -1,12 +1,12 @@
 //! macOS 被控端的公共部分：系统权限、显示器枚举、笔记本的盖子、锁屏状态、CoreMedia 时间换算、线程优先级。
 //!
 //! macOS 上采集屏幕 / 系统声音需要"屏幕与系统录音"权限，注入键鼠需要"辅助功能"权限，
-//! 都只能由本机用户在"系统设置 → 隐私与安全性"里授予。被控端启动时会请求一次（系统弹出对话框），
+//! 都只能由本机用户在"系统设置 → 隐私与安全性"里授予。启动时先申请录屏，获准后再申请辅助功能；
 //! 没有授权时托盘菜单里会一直提示，并且可以直接打开对应的设置页面。
 
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
-use std::sync::{Once, OnceLock};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use airhand_proto::session::DisplayInfo;
@@ -75,31 +75,47 @@ pub fn input_allowed() -> bool {
     unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
 }
 
-/// 请求还没有授予的权限（系统弹出对话框）。每次运行只请求一次：
-/// 对话框里点了"拒绝"之后，系统不会再弹，需要用户自己去系统设置里打开。
-pub fn request_permissions() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let p = permissions();
-        tracing::info!(screen = p.screen, input = p.input, "macOS permissions");
-        unsafe {
-            if !p.screen {
-                CGRequestScreenCaptureAccess();
-            }
-            if !p.input {
-                let key = &*(kAXTrustedCheckOptionPrompt as *const CFString);
-                let options = CFDictionary::<CFString, CFBoolean>::from_slices(
-                    &[key],
-                    &[CFBoolean::new(true)],
-                );
-                AXIsProcessTrustedWithOptions(
-                    objc2_core_foundation::CFRetained::as_ptr(&options)
-                        .as_ptr()
-                        .cast(),
-                );
-            }
+/// 等 AppKit 处理完启动事件再请求。部分系统上只调 CGRequestScreenCaptureAccess
+/// 并不会把 App 列在“屏幕与系统录音”里，未获授权时再用实际采集所用的 ScreenCaptureKit 请求。
+/// `next` 只表示请求已经发出（包括被拒绝或超时），不表示用户已经处理了系统提示。
+pub fn request_screen_then(next: impl FnOnce() + Send + 'static) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        if screen_allowed() || unsafe { CGRequestScreenCaptureAccess() } {
+            next();
+        } else {
+            super::sck::request_access(next);
         }
     });
+}
+
+/// 录屏请求可能立刻返回拒绝，系统提示却还在等人操作。启动时只在第一次确认
+/// 录屏已授权后决定是否提示辅助功能；之后用户撤销权限时不再自动弹窗。
+#[derive(Default)]
+pub struct StartupPrompt {
+    screen_seen: bool,
+}
+
+impl StartupPrompt {
+    pub fn should_request_input(&mut self, granted: Permissions) -> bool {
+        if !granted.screen || self.screen_seen {
+            return false;
+        }
+        self.screen_seen = true;
+        !granted.input
+    }
+}
+
+/// 在主线程上请求辅助功能。用户也可以不等录屏授权，主动点这一项的“打开设置”。
+pub fn request_input_if_needed() {
+    if crate::EXITING.load(std::sync::atomic::Ordering::Acquire) || input_allowed() {
+        return;
+    }
+    unsafe {
+        let key = &*(kAXTrustedCheckOptionPrompt as *const CFString);
+        let options =
+            CFDictionary::<CFString, CFBoolean>::from_slices(&[key], &[CFBoolean::new(true)]);
+        AXIsProcessTrustedWithOptions(CFRetained::as_ptr(&options).as_ptr().cast());
+    }
 }
 
 /// 系统设置里的隐私页面
@@ -111,10 +127,17 @@ pub enum PrivacyPane {
 
 /// 打开"系统设置 → 隐私与安全性"里对应的页面。
 pub fn open_privacy_settings(pane: PrivacyPane) {
-    let anchor = match pane {
-        PrivacyPane::ScreenRecording => "Privacy_ScreenCapture",
-        PrivacyPane::Accessibility => "Privacy_Accessibility",
-    };
+    match pane {
+        // 用户主动点了“打开设置”：如果启动时没登记上，先重试再让系统设置加载列表。
+        PrivacyPane::ScreenRecording => request_screen_then(|| open_pane("Privacy_ScreenCapture")),
+        PrivacyPane::Accessibility => dispatch2::DispatchQueue::main().exec_async(|| {
+            request_input_if_needed();
+            open_pane("Privacy_Accessibility");
+        }),
+    }
+}
+
+fn open_pane(anchor: &str) {
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
     // 在后台等 open 退出（不等的话会留下僵尸进程），不阻塞菜单事件
     std::thread::spawn(move || {
@@ -275,16 +298,20 @@ pub fn display_infos() -> Vec<DisplayInfo> {
 
 // ───────────────────────────── 盖子 ─────────────────────────────
 
+/// 读盖子状态、订阅合盖通知共用。电源管理的根节点一直都在，取一次就够了（不释放）。
+pub(super) fn power_root() -> IoObject {
+    static ROOT: OnceLock<IoObject> = OnceLock::new();
+    *ROOT.get_or_init(|| unsafe {
+        IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
+    })
+}
+
 /// 笔记本的盖子合着没有：`IOPMrootDomain` 的 `AppleClamshellState`。没有盖子（台式机）、读不出来时是 `None`。
 ///
 /// 合着盖子时内建的显示器用不了：系统把它关掉，叫醒它也只是在盖子后面亮 10 秒又关掉（采集跟着断一次，
 /// 见 `power::wake_display`）；补屏的虚拟显示器顶上（见 `virtual_display`）
 pub fn lid_state() -> Option<bool> {
-    // 电源管理的根节点一直都在，取一次就够了（不释放）
-    static ROOT: OnceLock<IoObject> = OnceLock::new();
-    let root = *ROOT.get_or_init(|| unsafe {
-        IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()))
-    });
+    let root = power_root();
     if root == 0 {
         return None;
     }
@@ -344,6 +371,24 @@ pub fn raise_thread_qos() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_input_prompt_waits_for_screen_and_only_runs_once() {
+        let mut startup = StartupPrompt::default();
+        let mut check = |screen, input| startup.should_request_input(Permissions { screen, input });
+        assert!(!check(false, false)); // 录屏请求已返回，但还未授权
+        assert!(!check(false, true));
+        assert!(!check(false, false));
+        assert!(check(true, false));
+        assert!(!check(true, false));
+        assert!(!check(false, false));
+        assert!(!check(true, false));
+
+        let mut startup = StartupPrompt::default();
+        let mut check = |screen, input| startup.should_request_input(Permissions { screen, input });
+        assert!(!check(true, true));
+        assert!(!check(true, false)); // 已有权限，后来手动关闭
+    }
 
     #[test]
     fn lists_displays() {

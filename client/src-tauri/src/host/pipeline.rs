@@ -21,7 +21,7 @@ use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
 use airhand_link::refs::Plan;
 use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{HostMsg, Notice, QualitySettings};
+use airhand_proto::session::{Codec, HostMsg, Notice, QualitySettings};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -60,7 +60,7 @@ pub struct Config {
     /// 第几路画面（写进画面包头和编码器信息）
     pub stream: u8,
     /// 看哪个显示器
-    pub display: u8,
+    pub display: capture::Source,
     /// 这一路的画质（短边上限已经和这一路按显示的大小要的取了较严的）
     pub settings: QualitySettings,
     /// 这一路画面的发送队列
@@ -74,6 +74,7 @@ pub struct Config {
 
 impl Pipeline {
     pub fn start(config: Config) -> Self {
+        debug_assert!(!config.settings.video_paused);
         let Config {
             stream,
             display,
@@ -104,6 +105,7 @@ impl Pipeline {
     }
 
     pub fn update_settings(&self, s: QualitySettings) {
+        debug_assert!(!s.video_paused);
         *self.ctrl.settings.lock().unwrap() = s;
         self.ctrl.settings_ver.fetch_add(1, Ordering::Release);
     }
@@ -128,6 +130,16 @@ impl Pipeline {
         self.ctrl.flow.wake();
         if let Some(thread) = self.thread.take() {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
+    }
+
+    /// 暂停或不再看这一路：先等编码线程退出（释放采集订阅），再清在途帧，
+    /// 否则最后一帧可能在清空后才记账，触发确认超时。保留序号，恢复时新管线从关键帧开始。
+    pub async fn suspend(slot: &mut Option<Self>) {
+        if let Some(p) = slot.take() {
+            let flow = p.ctrl.flow.clone();
+            p.stop().await;
+            flow.stopped();
         }
     }
 }
@@ -185,17 +197,61 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
-fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
+#[derive(Default)]
+struct EncoderFailures {
+    hardware: u32,
+    gpu: u32,
+    // NVENC 直接调用失败不代表系统硬件编码器不可用。仅停用这一路采集的 RIV GPU。
+    riv_source: Option<u64>,
+}
+
+impl EncoderFailures {
+    fn allow_gpu(&self, codec: Codec, source: Option<u64>) -> bool {
+        self.gpu < 2 && !(codec == Codec::Riv && source.is_some() && source == self.riv_source)
+    }
+
+    /// 只调整本次重建使用的设置。RIV 的 GPU 失败后尝试内存路径，
+    /// 视频软编也失败时用无损会话，不能强行切换到未声明的普通 H.264。
+    fn failed(
+        &mut self,
+        settings: &mut QualitySettings,
+        codec: Codec,
+        hardware: bool,
+        gpu_source: Option<u64>,
+    ) {
+        if let Some(source) = gpu_source {
+            if codec == Codec::Riv {
+                self.riv_source = Some(source);
+            } else {
+                self.gpu += 1;
+            }
+        } else if hardware {
+            self.hardware += 1;
+        } else if codec == Codec::Riv {
+            settings.riv_video_mask = 0;
+        } else if codec == Codec::AV1High {
+            settings.codec = Codec::H264;
+        }
+    }
+}
+
+fn run(
+    ctrl: Arc<Ctrl>,
+    stream: u8,
+    screen: capture::Source,
+    video: mpsc::Sender<Bytes>,
+    out: Outbox,
+) {
     capture::raise_priority();
-    let mut settings = *ctrl.settings.lock().unwrap();
+    // 先读版本，避免恢复时紧跟着的画质更新落在读设置和读版本之间而被漏掉。
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
+    let mut settings = *ctrl.settings.lock().unwrap();
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
-    let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+    let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
-    let mut hw_failures = 0u32;
-    let mut gpu_failures = 0u32;
+    let mut failures = EncoderFailures::default();
     let (mut frame_seq, mut cursor_seq, mut shape_seq) = (0u64, 0u64, 0u64);
     // 光标有变化还没发出去（大块通道的队列满了）：下一轮再发最新的
     let mut cursor_pending = false;
@@ -208,7 +264,12 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
-    info!(stream, screen, ?settings, "encoding pipeline started");
+    info!(
+        stream,
+        screen = sub.index(),
+        ?settings,
+        "encoding pipeline started"
+    );
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
@@ -220,6 +281,9 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
             ver = v;
             let prev_short = settings.max_short;
             settings = *ctrl.settings.lock().unwrap();
+            if settings.codec != Codec::Riv {
+                failures.riv_source = None;
+            }
             // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
             let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
             if resized || settings.draw_cursor != draw {
@@ -234,7 +298,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     ctrl.force_key.store(true, Ordering::Release);
                 }
                 draw = settings.draw_cursor;
-                sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+                sub = screen.subscribe(settings.fps, settings.max_short, draw);
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
                 refine_left = 0;
@@ -366,8 +430,8 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                 &frame,
                 &settings,
                 ctrl.flow.bitrate_kbps(),
-                hw_failures < 3,
-                gpu_failures < 2,
+                failures.hardware < 3,
+                failures.allow_gpu(settings.codec, frame.gpu.as_ref().map(|g| g.source())),
             ) {
                 Ok(e) => {
                     let mut info = e.info().clone();
@@ -409,10 +473,19 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
 
         // 新画面、关键帧之后从头开始补；补的帧本身只减次数
         if fresh || force {
-            refine_left = REFINE_FRAMES;
+            // RIV 只试一次无损回填，失败时保留视频，不反复提交相同的画面。
+            refine_left = if e.info().codec == Codec::Riv {
+                1
+            } else {
+                REFINE_FRAMES
+            };
             refine_due = started + REFINE_AFTER;
         } else {
             refine_left = refine_left.saturating_sub(1);
+            if !e.request_refinement() {
+                refine_left = 0;
+                continue;
+            }
         }
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
@@ -471,23 +544,47 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     gpu = e.uses_gpu(),
                     "encoding failed, recreating the encoder: {err:#}"
                 );
-                if e.uses_gpu() {
-                    gpu_failures += 1;
-                } else if e.info().hardware {
-                    hw_failures += 1;
-                }
+                failures.failed(
+                    &mut settings,
+                    e.info().codec,
+                    e.info().hardware,
+                    frame
+                        .gpu
+                        .as_ref()
+                        .filter(|_| e.uses_gpu())
+                        .map(|g| g.source()),
+                );
                 drop_encoder(&mut enc);
                 ctrl.force_key.store(true, Ordering::Release);
             }
         }
         last_frame = Some(frame);
     }
-    info!(stream, screen, "encoding pipeline stopped");
+    info!(stream, screen = sub.index(), "encoding pipeline stopped");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn riv_gpu_failure_only_disables_the_failed_source() {
+        let mut failures = EncoderFailures::default();
+        let mut settings = QualitySettings {
+            codec: Codec::Riv,
+            riv_video_mask: riv_hybrid::VideoSet::ALL.bits(),
+            ..Default::default()
+        };
+        failures.failed(&mut settings, Codec::Riv, true, Some(12));
+        assert_eq!(settings.riv_video_mask, riv_hybrid::VideoSet::ALL.bits());
+        assert!(!failures.allow_gpu(Codec::Riv, Some(12)));
+        assert!(failures.allow_gpu(Codec::Riv, Some(13)));
+        assert!(failures.allow_gpu(Codec::AV1, Some(12)));
+        failures.failed(&mut settings, Codec::Riv, false, None);
+        assert_eq!((settings.codec, settings.riv_video_mask), (Codec::Riv, 0));
+        assert_eq!((failures.hardware, failures.gpu), (0, 0));
+    }
+
     #[test]
     fn stopping_encoder_interrupts_a_full_output_queue() {
         let (tx, _rx) = mpsc::channel(1);

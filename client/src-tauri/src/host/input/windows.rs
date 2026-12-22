@@ -1,36 +1,457 @@
-//! Windows `SendInput` 注入。
+//! Windows：优先用 airhand-dock 经 usbip-win2 插上的 USB HID 键鼠。
 //!
-//! 注入在一个专用线程上进行：`SendInput` 只对调用线程所在的桌面有效，这个线程每次注入前都切到当前的输入桌面
-//!（UAC 确认框、锁屏所在的安全桌面也一样，见 [`crate::host::desktop`]）。所有会话共用这个线程，事件按顺序注入。
+//! 每个会话已有自己的注入线程（见 `thread`）。共用一套设备和按键计数，在同一把锁下按顺序交给
+//! USB 或 SendInput，不再另排一个取消不了的输入队列。按下时选定路径，松开时仍走原路。
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
-use std::sync::mpsc;
+mod text;
+mod usb;
+mod window;
+pub(super) use window::WindowInput;
 
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::time::{Duration, Instant};
+
+use airhand_dock::usb::LinkEvent;
+use airhand_dock::{KeyboardMouse, UsbDevice};
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use tracing::warn;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
-    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW, SM_CMONITORS, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_KEYFIRST, WM_KEYLAST,
 };
 
-use super::keymap::{self, Key};
+use super::keymap::{self, Key, WinKey};
 
-/// 注入的每个事件都带着的记号（`dwExtraInfo`）：防窥模式挡住本机键盘鼠标时，只放过带着它的注入输入
-/// （见 `host::virtual_display` 的 `block`）。别的程序也能注入输入（屏幕键盘、按键精灵），只看"是不是注入的"不够
+/// 拦截本机键鼠时只放过带这个 dwExtraInfo 的 SendInput，见 `host::virtual_display::block`。
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    Key(Key),
+    Button(MouseButton),
+}
+
+impl Control {
+    fn hid(self, device: &KeyboardMouse, down: bool) -> bool {
+        match self {
+            Self::Key(key) => key.hid.is_some_and(|k| device.key(k, down)),
+            Self::Button(button) => {
+                let id = match button {
+                    MouseButton::Left => 1,
+                    MouseButton::Right => 2,
+                    MouseButton::Middle => 3,
+                    MouseButton::Back => 4,
+                    MouseButton::Forward => 5,
+                    MouseButton::Unknown(_) => return false,
+                };
+                device.button(id, down)
+            }
+        }
+    }
+
+    fn fallback(self, down: bool) -> INPUT {
+        match self {
+            Self::Key(key) => {
+                let up = if down {
+                    KEYBD_EVENT_FLAGS(0)
+                } else {
+                    KEYEVENTF_KEYUP
+                };
+                match key.win {
+                    WinKey::Scan(sc, ext) => {
+                        let ext = if ext {
+                            KEYEVENTF_EXTENDEDKEY
+                        } else {
+                            KEYBD_EVENT_FLAGS(0)
+                        };
+                        keybd(0, sc, KEYEVENTF_SCANCODE | ext | up)
+                    }
+                    WinKey::Vk(vk) => keybd(vk, 0, up),
+                }
+            }
+            Self::Button(button) => {
+                let (press, release, data) = match button {
+                    MouseButton::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+                    MouseButton::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+                    MouseButton::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+                    MouseButton::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+                    MouseButton::Forward => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+                    MouseButton::Unknown(_) => unreachable!("filtered in handle"),
+                };
+                mouse(if down { press } else { release }, 0, 0, data)
+            }
+        }
+    }
+}
+
+struct Held {
+    sessions: usize,
+    usb: bool,
+}
+
+struct UsbInput {
+    device: KeyboardMouse,
+    _keep: mpsc::Sender<()>,
+}
+
+struct Shared {
+    usb: Option<UsbInput>,
+    held: HashMap<Control, Held>,
+    /// USB 报告已被取走不等于 Windows 已经处理了它。在系统状态跟上之前避免再次翻转。
+    pending_caps: Option<(bool, Instant)>,
+}
+
+static ACTIVE: Mutex<Weak<Mutex<Shared>>> = Mutex::new(Weak::new());
+
+/// 注入线程没有窗口和消息循环。先查看当前输入桌面上的键盘队列，再读锁定位。
+/// GetAsyncKeyState 的最低位是「最近按过」，不是「开着」。
+fn caps_lock_on() -> bool {
+    unsafe {
+        let _ = PeekMessageW(
+            &mut MSG::default(),
+            None,
+            WM_KEYFIRST,
+            WM_KEYLAST,
+            PM_NOREMOVE,
+        );
+        GetKeyState(VK_CAPITAL.0.into()) & 1 != 0
+    }
+}
+
+/// 只探测已确认会话接入的设备，不为屏保插设备。这里不能用 `usb::allowed`：
+/// 屏保要先确认 Windows 已在读 HID，才可以撤掉会拦住它的钩子。
+pub(crate) fn usb_ready() -> bool {
+    if !usb::active_console() {
+        return false;
+    }
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+    active.is_some_and(|shared| {
+        let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.usb_ready()
+    })
+}
+
+impl Shared {
+    fn get() -> Arc<Mutex<Self>> {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = active.upgrade() {
+            return existing;
+        }
+        let shared = Arc::new_cyclic(|owner| {
+            Mutex::new(Self::new(crate::host::usb_keyboard_mouse(), |device| {
+                usb::start(device, owner.clone())
+            }))
+        });
+        *active = Arc::downgrade(&shared);
+        shared
+    }
+
+    fn new(use_usb: bool, start: impl FnOnce(KeyboardMouse) -> mpsc::Sender<()>) -> Self {
+        // 有些游戏在键鼠拔掉时会丢失本机手柄。关闭时连插拔线程也不启动（#225）。
+        let usb = use_usb.then(|| {
+            let device = KeyboardMouse::new();
+            UsbInput {
+                _keep: start(device.clone()),
+                device,
+            }
+        });
+        Self {
+            usb,
+            held: HashMap::new(),
+            pending_caps: None,
+        }
+    }
+
+    fn device(&self) -> Option<&KeyboardMouse> {
+        self.usb.as_ref().map(|usb| &usb.device)
+    }
+
+    fn usb_ready(&self) -> bool {
+        self.device().is_some_and(KeyboardMouse::is_ready)
+    }
+
+    /// 读请求被取消、USB/IP 连接却还在时，`is_ready` 仍为真（#282）。
+    /// 持有共享锁时不会再入队，留够时间让正常的读端取走最多 128 份报告。
+    fn drain_usb(&mut self) {
+        let Some(device) = self.device() else {
+            return;
+        };
+        if device.wait_idle(Duration::from_millis(150)) {
+            return;
+        }
+        // 拔设备是异步的，不能等到真正断开才清空队列，否则恢复读取时会重放旧输入。
+        // 只重置这个即将丢弃的 HID 的内部状态，不重置共用的 dock。
+        device.device().device().on_link(LinkEvent::Reset);
+        self.usb = None;
+        // 不重放按下。后续的重复、松开继续共用原来的会话计数，但不再依赖旧设备。
+        for held in self.held.values_mut() {
+            held.usb = false;
+        }
+        warn!(
+            "USB keyboard and mouse reports stalled, using SendInput until all controllers disconnect"
+        );
+    }
+
+    /// 同一个键要等最后一个按着它的会话松开。返回需要交给 SendInput 的事件。
+    fn change(
+        &mut self,
+        own: &mut HashSet<Control>,
+        key: Control,
+        down: bool,
+        allow_usb: bool,
+    ) -> Option<INPUT> {
+        if !down {
+            return if own.remove(&key) {
+                self.release(key)
+            } else {
+                None
+            };
+        }
+        let first = own.insert(key);
+        if let Some(held) = self.held.get_mut(&key) {
+            if first {
+                held.sessions += 1;
+            } else if !held.usb && matches!(key, Control::Key(_)) {
+                // USB 键盘的按住重复由 Windows 产生；兼容路径仍用控制端发来的重复。
+                return Some(key.fallback(true));
+            }
+            return None;
+        }
+        let usb = allow_usb && self.device().is_some_and(|device| key.hid(device, true));
+        self.held.insert(key, Held { sessions: 1, usb });
+        (!usb).then(|| key.fallback(true))
+    }
+
+    fn release(&mut self, key: Control) -> Option<INPUT> {
+        let held = self.held.get_mut(&key)?;
+        held.sessions -= 1;
+        if held.sessions != 0 {
+            return None;
+        }
+        let usb = held.usb;
+        self.held.remove(&key);
+        // 即使中途开了防窥也要在原设备上松开（钩子放过松开事件）；设备断了则补一个软件松开。
+        // 不能只把松开排入队列就忘掉它：若恰好这时停读，丢弃积压报告后会粘键。
+        if usb && self.device().is_some_and(|device| key.hid(device, false)) {
+            self.drain_usb();
+            // 中途断开或重置也会清空队列，但 Windows 未必取到了松开。
+            if self.usb_ready() {
+                return None;
+            }
+        }
+        Some(key.fallback(false))
+    }
+
+    fn key(
+        &mut self,
+        own: &mut HashSet<Control>,
+        code: &str,
+        down: bool,
+        caps_lock: Option<bool>,
+        allow_usb: bool,
+    ) -> Option<INPUT> {
+        let key = Control::Key(keymap::lookup(code)?);
+        match (code, caps_lock) {
+            // CapsLock 的 keydown 可能给的是切换前的状态。只在 keyup 校正一次；
+            // 即使还没松开就开始打字，普通键也会在注入前自行校正。
+            ("CapsLock", Some(on)) if !own.contains(&key) => {
+                if !down {
+                    self.sync_caps(own, on, allow_usb, caps_lock_on(), send);
+                }
+                return None;
+            }
+            // 旧控制端、菜单等仍发物理键。已按下的键一定要沿原路松开。
+            ("CapsLock", _) => self.pending_caps = None,
+            (_, Some(on)) if down => self.sync_caps(own, on, allow_usb, caps_lock_on(), send),
+            _ => {}
+        }
+        self.change(own, key, down, allow_usb)
+    }
+
+    /// 按下和松开必须沿用正常按键的路径（包括 USB 停读时只补松开），不能再发一整次按键。
+    fn sync_caps(
+        &mut self,
+        own: &mut HashSet<Control>,
+        want: bool,
+        allow_usb: bool,
+        observed: bool,
+        mut send: impl FnMut(Option<&KeyboardMouse>, &[INPUT]) -> usize,
+    ) {
+        // 只在刚刚注入、还没读到结果的短时间内相信发出去的值。之后本机用户、其它控制端
+        // 改过状态，或者注入没生效，下一键按实际状态重新对齐。
+        if let Some((target, at)) = self.pending_caps
+            && (target == observed || at.elapsed() >= Duration::from_millis(100))
+        {
+            self.pending_caps = None;
+        }
+        if self.pending_caps.map_or(observed, |(target, _)| target) == want {
+            return;
+        }
+        let key = Control::Key(keymap::lookup("CapsLock").unwrap());
+        if self.held.contains_key(&key) {
+            return; // 旧控制端还按着，不能替它松开
+        }
+        let down = self.change(own, key, true, allow_usb);
+        let up = self.change(own, key, false, allow_usb);
+        let sent = match (down, up) {
+            (None, None) => true,
+            (Some(down), Some(up)) => match send(self.device(), &[down, up]) {
+                2 => true,
+                1 => send(self.device(), &[up]) == 1,
+                _ => false,
+            },
+            (None, Some(up)) => {
+                send(self.device(), &[up]);
+                false // USB 途中断开，按下不一定生效
+            }
+            (Some(_), None) => unreachable!("software key must be released in software"),
+        };
+        self.pending_caps = sent.then(|| (want, Instant::now()));
+    }
+}
 
 #[derive(Default)]
 pub struct WinInjector {
-    keys: HashSet<Key>,
-    buttons: HashSet<MouseButton>,
+    shared: Option<Arc<Mutex<Shared>>>,
+    own: HashSet<Control>,
     batch: Vec<INPUT>,
+}
+
+impl WinInjector {
+    /// 握手经控制端确认之后提前插好，重放的握手不引起插拔。
+    pub(super) fn prepare(&mut self) {
+        self.shared.get_or_insert_with(Shared::get);
+    }
+
+    pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
+        let shared = self.shared.get_or_insert_with(Shared::get);
+        let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        // SendInput 也必须跟随当前输入桌面。
+        let on_desktop = crate::host::desktop::follow();
+        let allow_usb = shared.usb.is_some() && usb::allowed(on_desktop);
+        for ev in events {
+            let device = shared.device().filter(|_| allow_usb);
+            match ev {
+                InputEvent::MouseMove { x, y, .. } => {
+                    let (nx, ny, single) = to_absolute(display, *x, *y);
+                    // 标准 HID 绝对鼠标没有 MOUSE_VIRTUAL_DESKTOP 标志，多屏按原来的整个虚拟桌面定位。
+                    if !(single && device.is_some_and(|d| d.move_absolute(nx, ny))) {
+                        self.batch.push(mouse(
+                            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                            nx.into(),
+                            ny.into(),
+                            0,
+                        ));
+                    }
+                }
+                InputEvent::MouseDelta { dx, dy } => {
+                    if let Some(device) = device
+                        && let (Ok(x), Ok(y)) = ((*dx).try_into(), (*dy).try_into())
+                        && device.move_relative(x, y)
+                    {
+                        continue;
+                    }
+                    // 超出 HID 有符号 16 位范围的合并移动也不截断。
+                    self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
+                }
+                InputEvent::MouseButton { button, down } => {
+                    if button.is_known() {
+                        self.batch.extend(shared.change(
+                            &mut self.own,
+                            Control::Button(*button),
+                            *down,
+                            allow_usb,
+                        ));
+                    }
+                }
+                InputEvent::Wheel { dx, dy } => {
+                    if device.is_some_and(|d| d.scroll(*dx, *dy)) {
+                        continue;
+                    }
+                    if *dy != 0 {
+                        self.batch
+                            .push(mouse(MOUSEEVENTF_WHEEL, 0, 0, *dy as i32 as u32));
+                    }
+                    if *dx != 0 {
+                        self.batch
+                            .push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, *dx as i32 as u32));
+                    }
+                }
+                InputEvent::Key {
+                    code,
+                    down,
+                    caps_lock,
+                } => self.batch.extend(shared.key(
+                    &mut self.own,
+                    code,
+                    *down,
+                    caps_lock.filter(|_| on_desktop),
+                    allow_usb,
+                )),
+                InputEvent::Text { text } => {
+                    // 前面的点击可能改变焦点。先等 USB，再判断文字要发给谁。
+                    wait_usb(shared.device());
+                    text::send(text, shared.held.keys());
+                }
+                InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
+                InputEvent::Touch { .. }
+                | InputEvent::System { .. }
+                | InputEvent::Gamepad { .. }
+                | InputEvent::GamepadRemoved { .. } => {}
+            }
+            flush(shared.device(), &mut self.batch);
+        }
+    }
+
+    pub fn release_all(&mut self) {
+        if let Some(shared) = &self.shared
+            && !self.own.is_empty()
+        {
+            let mut shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+            crate::host::desktop::follow();
+            release(&mut shared, &mut self.own, &mut self.batch);
+            flush(shared.device(), &mut self.batch);
+        }
+    }
+}
+
+fn release(shared: &mut Shared, own: &mut HashSet<Control>, batch: &mut Vec<INPUT>) {
+    batch.extend(own.drain().filter_map(|key| shared.release(key)));
+    if shared.held.is_empty()
+        && let Some(device) = shared.device()
+    {
+        device.release_all();
+    }
+}
+
+fn flush(device: Option<&KeyboardMouse>, batch: &mut Vec<INPUT>) {
+    if !batch.is_empty() {
+        send(device, batch);
+        batch.clear();
+    }
+}
+
+fn wait_usb(device: Option<&KeyboardMouse>) {
+    // 不让文字等软件事件抢在还排着的 USB 按键之前。
+    if let Some(device) = device {
+        device.wait_idle(Duration::from_millis(20));
+    }
+}
+
+fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
+    wait_usb(device);
+    crate::host::dpi_aware(|| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
+    })
 }
 
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -64,168 +485,328 @@ fn keybd(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
     }
 }
 
-fn key_input(k: Key, down: bool) -> INPUT {
-    let up = if down {
-        KEYBD_EVENT_FLAGS(0)
-    } else {
-        KEYEVENTF_KEYUP
-    };
-    match k {
-        Key::Scan(sc, ext) => {
-            let ext = if ext {
-                KEYEVENTF_EXTENDEDKEY
-            } else {
-                KEYBD_EVENT_FLAGS(0)
-            };
-            keybd(0, sc, KEYEVENTF_SCANCODE | ext | up)
-        }
-        Key::Vk(vk) => keybd(vk, 0, up),
-    }
-}
-
-fn button_flags(b: MouseButton, down: bool) -> (MOUSE_EVENT_FLAGS, u32) {
-    match (b, down) {
-        (MouseButton::Left, true) => (MOUSEEVENTF_LEFTDOWN, 0),
-        (MouseButton::Left, false) => (MOUSEEVENTF_LEFTUP, 0),
-        (MouseButton::Right, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
-        (MouseButton::Right, false) => (MOUSEEVENTF_RIGHTUP, 0),
-        (MouseButton::Middle, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
-        (MouseButton::Middle, false) => (MOUSEEVENTF_MIDDLEUP, 0),
-        (MouseButton::Back, true) => (MOUSEEVENTF_XDOWN, 1),
-        (MouseButton::Back, false) => (MOUSEEVENTF_XUP, 1),
-        (MouseButton::Forward, true) => (MOUSEEVENTF_XDOWN, 2),
-        (MouseButton::Forward, false) => (MOUSEEVENTF_XUP, 2),
-        // 不会用到：不认识的按钮不注入（见 handle）
-        (MouseButton::Unknown(_), _) => (MOUSE_EVENT_FLAGS(0), 0),
-    }
-}
-
-/// 把显示器内的归一化坐标换算为 SendInput 使用的虚拟桌面绝对坐标（0..=65535）。
-fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (i32, i32) {
-    let (vx, vy, vw, vh) = crate::host::dpi_aware(|| unsafe {
+/// 显示器内的归一化坐标 → 虚拟桌面绝对坐标（0..=65535），以及是否只有一块屏。
+fn to_absolute(d: &DisplayInfo, x: f32, y: f32) -> (u16, u16, bool) {
+    let (vx, vy, vw, vh, single) = crate::host::dpi_aware(|| unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
             GetSystemMetrics(SM_YVIRTUALSCREEN),
             GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2),
             GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2),
+            GetSystemMetrics(SM_CMONITORS) == 1,
         )
     });
     let px = d.x as f64 + x.clamp(0.0, 1.0) as f64 * (d.width.max(1) - 1) as f64;
     let py = d.y as f64 + y.clamp(0.0, 1.0) as f64 * (d.height.max(1) - 1) as f64;
-    let nx = ((px - vx as f64) * 65535.0 / (vw - 1) as f64).round() as i32;
-    let ny = ((py - vy as f64) * 65535.0 / (vh - 1) as f64).round() as i32;
-    (nx.clamp(0, 65535), ny.clamp(0, 65535))
+    let nx = ((px - vx as f64) * 65535.0 / (vw - 1) as f64).round() as u16;
+    let ny = ((py - vy as f64) * 65535.0 / (vh - 1) as f64).round() as u16;
+    (nx, ny, single)
 }
 
-impl WinInjector {
-    pub fn handle(&mut self, events: &[InputEvent], display: &DisplayInfo) {
-        self.batch.clear();
-        for ev in events {
-            match ev {
-                InputEvent::MouseMove { x, y, .. } => {
-                    let (nx, ny) = to_absolute(display, *x, *y);
-                    self.batch.push(mouse(
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                        nx,
-                        ny,
-                        0,
-                    ));
-                }
-                // 相对移动：和真鼠标一样注入（游戏读原始输入或者光标的位移都对得上），
-                // 光标的移动按系统的指针速度 / 加速设置走
-                InputEvent::MouseDelta { dx, dy } => {
-                    self.batch.push(mouse(MOUSEEVENTF_MOVE, *dx, *dy, 0));
-                }
-                InputEvent::MouseButton { button, down } => {
-                    // 不认识的按钮（对方版本新增的）HostStreams 已经滤掉了，这里再防一手
-                    if !button.is_known() {
-                        continue;
-                    }
-                    if *down {
-                        self.buttons.insert(*button);
-                    } else {
-                        self.buttons.remove(button);
-                    }
-                    let (f, data) = button_flags(*button, *down);
-                    self.batch.push(mouse(f, 0, 0, data));
-                }
-                InputEvent::Wheel { dx, dy } => {
-                    if *dy != 0 {
-                        self.batch
-                            .push(mouse(MOUSEEVENTF_WHEEL, 0, 0, *dy as i32 as u32));
-                    }
-                    if *dx != 0 {
-                        self.batch
-                            .push(mouse(MOUSEEVENTF_HWHEEL, 0, 0, *dx as i32 as u32));
-                    }
-                }
-                InputEvent::Key { code, down } => {
-                    let Some(k) = keymap::lookup(code) else {
-                        continue;
-                    };
-                    if *down {
-                        self.keys.insert(k);
-                    } else if !self.keys.remove(&k) {
-                        // 没按下过的键不发送抬起，避免干扰本地用户
-                        continue;
-                    }
-                    self.batch.push(key_input(k, *down));
-                }
-                InputEvent::Text { text } => {
-                    for unit in text.encode_utf16() {
-                        self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                        self.batch
-                            .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-                    }
-                }
-                InputEvent::ReleaseAll => self.push_release_all(),
-                // 桌面被控端不声明触摸和系统操作（HostHello），控制端不会发；手柄由会话交给虚拟手柄（见 gamepad），不到这里
-                InputEvent::Touch { .. }
-                | InputEvent::System { .. }
-                | InputEvent::Gamepad { .. }
-                | InputEvent::GamepadRemoved { .. } => {}
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    /// 不往本机注入。直接读虚拟设备的中断端点，兼容路径只检查 SendInput 将收到的参数。
+    fn output() -> Shared {
+        Shared::new(true, |_| mpsc::channel().0)
+    }
+
+    fn read(shared: &Shared) -> Option<Vec<u8>> {
+        poll(shared.device()?)
+    }
+
+    fn poll(device: &KeyboardMouse) -> Option<Vec<u8>> {
+        let mut data = [0; 32];
+        device
+            .device()
+            .device()
+            .poll_in(0x81, &mut data)
+            .map(|n| data[..n].to_vec())
+    }
+
+    fn wait_report(device: &KeyboardMouse) -> Vec<u8> {
+        let start = Instant::now();
+        loop {
+            if let Some(report) = poll(device) {
+                return report;
             }
-        }
-        self.flush();
-    }
-
-    fn push_release_all(&mut self) {
-        for k in std::mem::take(&mut self.keys) {
-            self.batch.push(key_input(k, false));
-        }
-        for b in std::mem::take(&mut self.buttons) {
-            let (f, data) = button_flags(b, false);
-            self.batch.push(mouse(f, 0, 0, data));
+            assert!(start.elapsed() < Duration::from_secs(2), "no HID report");
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
-    pub fn release_all(&mut self) {
-        self.batch.clear();
-        self.push_release_all();
-        self.flush();
+    // 松开时注入器会等报告被取走，模拟 Windows 在另一个线程上读。
+    fn read_next(shared: &Shared) -> std::thread::JoinHandle<Vec<u8>> {
+        let device = shared.device().unwrap().clone();
+        std::thread::spawn(move || wait_report(&device))
     }
 
-    fn flush(&mut self) {
-        if self.batch.is_empty() {
-            return;
+    #[test]
+    fn caps_sync_tracks_real_changes_but_does_not_repeat_in_flight_taps() {
+        let mut out = Shared::new(false, |_| unreachable!());
+        let mut own = HashSet::new();
+        let mut taps = 0;
+        let mut tap = |_: Option<&KeyboardMouse>, batch: &[INPUT]| {
+            assert_eq!(batch.len(), 2);
+            for (i, input) in batch.iter().enumerate() {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                let k = unsafe { input.Anonymous.ki };
+                assert_eq!((k.wScan, k.dwExtraInfo), (0x3a, INJECTED));
+                assert_eq!(k.dwFlags.contains(KEYEVENTF_KEYUP), i == 1);
+            }
+            taps += 1;
+            batch.len()
+        };
+        let never = |_: Option<&KeyboardMouse>, _: &[INPUT]| panic!("unexpected Caps Lock");
+        out.sync_caps(&mut own, true, false, true, never); // 本来就一致
+        out.sync_caps(&mut own, true, false, false, &mut tap); // 首键前打开
+        out.sync_caps(&mut own, true, false, false, never); // 读回仍是旧值
+        out.sync_caps(&mut own, false, false, false, &mut tap); // 快速按第二次
+        out.sync_caps(&mut own, false, false, false, never);
+        out.sync_caps(&mut own, false, false, true, &mut tap); // 被控端本机用户打开了
+        out.pending_caps.as_mut().unwrap().1 -= Duration::from_secs(1);
+        out.sync_caps(&mut own, false, false, true, &mut tap); // 未生效，不能永久相信旧值
+        assert_eq!(taps, 4);
+        assert!(out.held.is_empty() && own.is_empty());
+    }
+
+    #[test]
+    fn caps_sync_respects_other_sessions_and_failed_injection() {
+        let mut out = output();
+        let mut own = HashSet::new();
+        let mut other = HashSet::new();
+        let key = Control::Key(keymap::lookup("CapsLock").unwrap());
+        assert!(out.key(&mut other, "CapsLock", true, None, false).is_some());
+        assert!(other.contains(&key));
+        // 带状态的按下（包括自动重复）不是另一次物理按下，不能占用这个键。
+        for on in [false, true] {
+            assert!(
+                out.key(&mut own, "CapsLock", true, Some(on), false)
+                    .is_none()
+            );
+            assert!(own.is_empty());
         }
-        let _ = INJECTOR.send(std::mem::take(&mut self.batch));
+        out.sync_caps(&mut own, true, false, false, |_, _| {
+            panic!("held by another session")
+        });
+        assert!(
+            out.key(&mut other, "CapsLock", false, None, false)
+                .is_some()
+        );
+        out.sync_caps(&mut own, true, false, false, |_, _| 0);
+        assert!(out.pending_caps.is_none());
+        let mut calls = 0;
+        out.sync_caps(&mut own, true, false, false, |_, batch| {
+            // SendInput 只接受了按下时，补松开而不是再按一次。
+            assert_eq!(batch.len(), 2 - calls);
+            calls += 1;
+            1
+        });
+        assert_eq!(calls, 2);
+        assert!(out.pending_caps.is_some());
+        assert!(out.held.is_empty() && own.is_empty());
+    }
+
+    #[test]
+    fn caps_sync_uses_one_usb_tap_and_only_releases_on_stall() {
+        let mut out = output();
+        let mut own = HashSet::new();
+        assert_eq!(read(&out), None);
+        let device = out.device().unwrap().clone();
+        let reader = std::thread::spawn(move || [wait_report(&device), wait_report(&device)]);
+        out.sync_caps(&mut own, true, true, false, |_, _| {
+            panic!("also sent software input")
+        });
+        let [down, up] = reader.join().unwrap();
+        // 第 1 号报告，Caps Lock（usage 0x39）是键盘位图的第 61 位。
+        assert_eq!((down[0], down[8], up[8]), (1, 1 << 5, 0));
+        assert_eq!(read(&out), None);
+        out.sync_caps(&mut own, false, true, true, |_, batch| {
+            assert_eq!(batch.len(), 1);
+            assert!(
+                unsafe { batch[0].Anonymous.ki }
+                    .dwFlags
+                    .contains(KEYEVENTF_KEYUP)
+            );
+            1
+        });
+        assert!(out.device().is_none() && out.pending_caps.is_none());
+        assert!(out.held.is_empty() && own.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires usbip-win2; attaches an idle keyboard and mouse, sends no input"]
+    fn plugs_one_keyboard_and_mouse_until_the_last_session_ends() {
+        let mut a = WinInjector::default();
+        let mut b = WinInjector::default();
+        a.prepare();
+        b.prepare();
+        let shared = a.shared.as_ref().unwrap();
+        assert!(Arc::ptr_eq(shared, b.shared.as_ref().unwrap()));
+        let device = shared.lock().unwrap().device().unwrap().clone();
+        let start = Instant::now();
+        while !device.is_ready() {
+            assert!(start.elapsed() < Duration::from_secs(15), "no HID reader");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("keyboard and mouse ready after {:?}", start.elapsed());
+        assert_eq!(usb_ready(), usb::active_console());
+        drop(a);
+        assert!(device.is_ready());
+        drop(b);
+        assert!(!usb_ready());
+        let end = Instant::now();
+        while device.device().is_connected() {
+            assert!(end.elapsed() < Duration::from_secs(5), "still attached");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn software_only_never_plugs_usb_and_shares_held_controls() {
+        let mut out = Shared::new(false, |_| panic!("started the USB input thread"));
+        assert!(out.device().is_none());
+        let mut a = HashSet::new();
+        let mut b = HashSet::new();
+        let key = Control::Key(keymap::lookup("KeyA").unwrap());
+        let button = Control::Button(MouseButton::Left);
+        // 即使在可用 USB 的物理控制台，也只用带记号的 SendInput。
+        let down = out.change(&mut a, key, true, true).unwrap();
+        assert_eq!(unsafe { down.Anonymous.ki }.dwExtraInfo, INJECTED);
+        assert!(out.change(&mut b, key, true, true).is_none());
+        let down = out.change(&mut a, button, true, true).unwrap();
+        assert_eq!(unsafe { down.Anonymous.mi }.dwExtraInfo, INJECTED);
+        let mut batch = Vec::new();
+        release(&mut out, &mut a, &mut batch);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(unsafe { batch[0].Anonymous.mi }.dwFlags, MOUSEEVENTF_LEFTUP);
+        release(&mut out, &mut b, &mut batch);
+        assert_eq!(batch.len(), 2);
+        let up = unsafe { batch[1].Anonymous.ki };
+        assert!(up.dwFlags.contains(KEYEVENTF_KEYUP));
+        assert!(out.held.is_empty());
+    }
+
+    #[test]
+    fn sessions_share_a_keyboard_but_only_release_their_own_controls() {
+        let mut out = output();
+        let mut a = HashSet::new();
+        let mut b = HashSet::new();
+        let ctrl = Control::Key(keymap::lookup("ControlRight").unwrap());
+        let button = Control::Button(MouseButton::Back);
+        assert_eq!(read(&out), None);
+        for own in [&mut a, &mut b] {
+            assert!(out.change(own, ctrl, true, true).is_none());
+        }
+        assert!(out.change(&mut b, ctrl, true, true).is_none()); // 自动重复不是另一个按下
+        assert!(out.change(&mut a, button, true, true).is_none());
+        assert_eq!(&read(&out).unwrap()[..2], &[1, 16]);
+        assert_eq!(&read(&out).unwrap()[..2], &[3, 8]);
+        let mut batch = Vec::new();
+        let mouse_up = read_next(&out);
+        release(&mut out, &mut a, &mut batch);
+        assert_eq!(&mouse_up.join().unwrap()[..2], &[3, 0]);
+        assert_eq!(read(&out), None);
+        assert!(out.change(&mut a, ctrl, false, false).is_none());
+        // 中间开启了防窥，原先 USB 按下的键仍在 USB 上松开。
+        let ctrl_up = read_next(&out);
+        assert!(out.change(&mut b, ctrl, false, false).is_none());
+        assert_eq!(&ctrl_up.join().unwrap()[..2], &[1, 0]);
+        assert!(out.held.is_empty() && batch.is_empty());
+    }
+
+    #[test]
+    fn stalled_release_uses_tagged_key_up_and_never_replays_the_backlog() {
+        let mut out = output();
+        let device = out.device().unwrap().clone();
+        let mut a = HashSet::new();
+        let mut b = HashSet::new();
+        let key = Control::Key(keymap::lookup("KeyA").unwrap());
+        let left = Control::Button(MouseButton::Left);
+        assert_eq!(read(&out), None);
+        assert!(out.change(&mut a, key, true, true).is_none());
+        assert!(out.change(&mut b, key, true, true).is_none());
+        assert!(out.change(&mut b, left, true, true).is_none());
+        assert_eq!(read(&out).unwrap()[0], 1);
+        assert_eq!(&read(&out).unwrap()[..2], &[3, 1]);
+
+        // 设备仍就绪，但 Windows 不再提交读请求，积压的移动和松开都不能晚些时候重放。
+        assert!(device.move_relative(1, 2));
+        assert!(device.is_ready());
+        assert!(out.change(&mut a, key, false, true).is_none());
+        let up = out.change(&mut b, key, false, true).unwrap();
+        let ki = unsafe { up.Anonymous.ki };
+        assert!(ki.dwFlags.contains(KEYEVENTF_KEYUP));
+        assert_eq!(ki.dwExtraInfo, INJECTED);
+        assert!(out.device().is_none());
+        assert_eq!(poll(&device), None);
+        let up = out.change(&mut b, left, false, true).unwrap();
+        assert_eq!(unsafe { up.Anonymous.mi }.dwFlags, MOUSEEVENTF_LEFTUP);
+        // 即使旧读端恢复，新输入仍只走兼容路径。
+        assert!(device.is_ready());
+        assert!(out.change(&mut a, key, true, true).is_some());
+        assert!(out.change(&mut a, key, false, true).is_some());
+        assert_eq!(poll(&device), None);
+        assert!(out.held.is_empty());
+    }
+
+    #[test]
+    fn privacy_usb_prefers_ready_hid_and_releases_on_the_original_path() {
+        let mut out = output();
+        let mut own = HashSet::new();
+        let key = Control::Key(keymap::lookup("KeyA").unwrap());
+        let button = Control::Button(MouseButton::Left);
+        // 未就绪，屏保仍拦截本机输入。
+        assert!(out.change(&mut own, key, true, false).is_some());
+        assert_eq!(read(&out), None);
+        assert!(out.device().unwrap().is_ready());
+        // 改用 USB 后，之前的软件按键仍在原路松开；新按键、鼠标不重复发 SendInput。
+        assert!(out.change(&mut own, key, false, true).is_some());
+        assert!(out.change(&mut own, key, true, true).is_none());
+        assert!(out.change(&mut own, button, true, true).is_none());
+        assert_eq!(read(&out).unwrap()[0], 1);
+        assert_eq!(&read(&out).unwrap()[..2], &[3, 1]);
+        out.device()
+            .unwrap()
+            .device()
+            .device()
+            .on_link(LinkEvent::Disconnected);
+        assert!(!out.device().unwrap().is_ready());
+        let mut batch = Vec::new();
+        release(&mut out, &mut own, &mut batch);
+        assert_eq!(batch.len(), 2);
+        assert!(own.is_empty() && out.held.is_empty());
+    }
+
+    #[test]
+    fn startup_privacy_and_device_loss_keep_the_fallback_tag_and_key_up() {
+        let mut out = output();
+        let mut own = HashSet::new();
+        let key = Control::Key(keymap::lookup("NumpadEnter").unwrap());
+        let down = out.change(&mut own, key, true, true).unwrap(); // 还没有中断读
+        assert_eq!(down.r#type, INPUT_KEYBOARD);
+        let ki = unsafe { down.Anonymous.ki };
+        assert_eq!((ki.wScan, ki.dwExtraInfo), (0x1c, INJECTED));
+        assert!(ki.dwFlags.contains(KEYEVENTF_EXTENDEDKEY));
+        assert_eq!(read(&out), None);
+        let up = out.change(&mut own, key, false, true).unwrap(); // 插好后仍在原路松开
+        assert!(unsafe { up.Anonymous.ki }.dwFlags.contains(KEYEVENTF_KEYUP));
+        assert!(out.change(&mut own, key, true, false).is_some()); // 防窥
+        assert!(out.change(&mut own, key, false, true).is_some());
+        assert_eq!(read(&out), None);
+        assert!(out.change(&mut own, key, true, true).is_none());
+        assert_eq!(read(&out).unwrap()[0], 1);
+        out.device()
+            .unwrap()
+            .device()
+            .device()
+            .on_link(LinkEvent::Reset);
+        assert_eq!(read(&out), None);
+        assert!(out.change(&mut own, key, false, true).is_some());
+        assert!(out.held.is_empty());
+        assert!(!usb::allowed(false));
     }
 }
-
-/// 注入线程（第一次使用时启动，随进程退出）
-static INJECTOR: LazyLock<mpsc::Sender<Vec<INPUT>>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel::<Vec<INPUT>>();
-    std::thread::Builder::new()
-        .name("airhand-input".into())
-        .spawn(move || {
-            while let Ok(batch) = rx.recv() {
-                crate::host::desktop::follow();
-                crate::host::dpi_aware(|| unsafe {
-                    SendInput(&batch, std::mem::size_of::<INPUT>() as i32);
-                });
-            }
-        })
-        .expect("spawn input thread");
-    tx
-});

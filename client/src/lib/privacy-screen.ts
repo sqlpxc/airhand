@@ -1,4 +1,4 @@
-// Privacy virtual-display selection: resolution and refresh rate are independent choices.
+// Virtual-display selection: resolution and refresh rate are independent choices.
 // Controller values are detected from the Windows native display mode when available.
 import type { ControllerDisplay, PrivacyScreen } from "./api";
 
@@ -10,11 +10,11 @@ export interface PrivacyResolution {
 }
 
 export const PRIVACY_RESOLUTIONS: PrivacyResolution[] = [
-  { id: "1280x720", width: 1280, height: 720, label: "1280 ? 720" },
-  { id: "1920x1080", width: 1920, height: 1080, label: "1920 ? 1080" },
-  { id: "2560x1440", width: 2560, height: 1440, label: "2560 ? 1440" },
-  { id: "3440x1440", width: 3440, height: 1440, label: "3440 ? 1440" },
-  { id: "3840x2160", width: 3840, height: 2160, label: "3840 ? 2160" },
+  { id: "1280x720", width: 1280, height: 720, label: "1280 × 720" },
+  { id: "1920x1080", width: 1920, height: 1080, label: "1920 × 1080" },
+  { id: "2560x1440", width: 2560, height: 1440, label: "2560 × 1440" },
+  { id: "3440x1440", width: 3440, height: 1440, label: "3440 × 1440" },
+  { id: "3840x2160", width: 3840, height: 2160, label: "3840 × 2160" },
 ];
 
 export const PRIVACY_REFRESH_RATES = [30, 50, 60, 75, 90, 100, 120, 144, 165, 240] as const;
@@ -150,3 +150,13 @@ export async function detectControllerScreen(
   if (native) return native;
   return { ...base, hz: await detectRefreshRate() };
 }
+
+// 独立虚拟屏幕沿用同一份选择逻辑；保留旧导出名，避免已有调用和测试失效。
+export const VIRTUAL_SCREEN_RESOLUTIONS = PRIVACY_RESOLUTIONS;
+export const VIRTUAL_SCREEN_REFRESH_RATES = PRIVACY_REFRESH_RATES;
+export type VirtualScreenSelection = PrivacySelection;
+export type VirtualScreenResolutionChoice = PrivacyResolutionChoice;
+export type VirtualScreenRefreshChoice = PrivacyRefreshChoice;
+export const loadVirtualScreenSelection = loadPrivacySelection;
+export const saveVirtualScreenSelection = savePrivacySelection;
+export const virtualScreenForSelection = privacyScreenForSelection;

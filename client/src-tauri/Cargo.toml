@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.4.5-7"
+version = "0.5.7-1"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -20,12 +20,14 @@ pkg-config = "0.3"
 
 [dependencies]
 airhand-proto = { path = "../../crates/airhand-proto" }
+# RIV 收发共用 Hybrid；Core 由 Hybrid 引入。
+riv-hybrid = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 # 与中转服务器的连接、控制端会话，控制台的 WebSocket 协议（与网页控制台共用）
 airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 # 控制台窗口连本机的 WebSocket（只监听 127.0.0.1，见 src/console.rs）
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -53,6 +55,11 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+ring = "0.17"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+# 与 Hybrid 保持同一版本。运行时按采集设备选择 D3D11 / NVENC 或软件后端。
+riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 
 [target.'cfg(windows)'.dependencies]
 windows-capture = "2.0.1"
@@ -63,6 +70,12 @@ ureq = { version = "3", default-features = false, features = ["win-system-proxy"
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+  # Windows Graphics Capture：只采集选定的程序窗口，不截取桌面矩形
+  "Graphics_Capture",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Graphics_Dwm",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
   "Win32_Foundation",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Display",
@@ -101,6 +114,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
   "Win32_Media_MediaFoundation",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_System_StationsAndDesktops",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
@@ -118,9 +132,11 @@ windows = { version = "0.62", features = [
 dirs = "7"
 
 # 控制端的手柄插成本机的虚拟 Xbox 360 手柄（见 src/host/gamepad.rs）：Windows 经 usbip-win2，Linux 经 vhci-hcd 或 uinput。
-# Windows 上控制端的麦克风也是经 usbip-win2 插上的 USB 麦克风（见 src/host/mic/usb.rs）
+# USB 摄像头以及 Windows 的 USB 键鼠、麦克风共用这个 dock（见 src/host/dock.rs）。
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" }
+airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.5.0" }
+# 真彩模式：只有直接采集 BGRA 的被控端才提供 AV1 High（4:4:4）。
+libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_encoder"] }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。
@@ -129,6 +145,18 @@ airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" 
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+# Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
+gio = "0.18"
+# 通过 RemoteDesktop.ConnectToEIS 返回的套接字发送输入，不依赖系统 libei
+reis = "0.7.1"
+# 原生 Wayland 被控端（用户选择 wlr 时）：屏幕复制、输出布局、虚拟键鼠
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs", "event", "time"] }
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xtest", "xkb"] }
 # 剪贴板里的文件：对方复制的文件放在一个 FUSE 文件系统里，粘贴时才取（见 src/clipfiles/linux.rs）。
 # 不链接 libfuse：经 fusermount3 挂载
@@ -149,12 +177,12 @@ block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject",
-  "NSProcessInfo", "NSString", "NSURL", "NSValue",
+  "NSProcessInfo", "NSString", "NSURL", "NSValue", "NSNotification", "NSOperation", "block2",
 ] }
 # NSAlert 等：卸载时的确认对话框（src/uninstall.rs），NSApplication、NSButton 这些 Tauri 本来就打开了
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std", "NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSCursor", "NSGraphics", "NSGraphicsContext",
-  "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation",
+  "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation",
   "objc2-core-graphics",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = [
@@ -191,7 +219,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 tempfile = "3"
 
 [profile.release]

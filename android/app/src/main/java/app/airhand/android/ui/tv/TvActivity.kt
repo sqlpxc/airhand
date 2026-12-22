@@ -3,15 +3,17 @@ package app.airhand.android.ui.tv
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent as AndroidKeyEvent
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -24,12 +26,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -62,6 +66,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,16 +82,28 @@ import app.airhand.android.core.NetworkMode
 import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.core.RoutePolicy
+import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.withRelay
+import app.airhand.android.ui.AirhandActivity
+import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.UpdateProxyDialog
+import app.airhand.android.ui.languageName
+import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.phone.validServer
+import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.updateProxyName
 import kotlinx.coroutines.delay
 
 /**
@@ -94,9 +111,9 @@ import kotlinx.coroutines.delay
  *
  * 左边输入控制码（屏幕上的数字键盘，遥控器的数字键也可以直接输），右边是最近连接过的设备
  * （右边的垃圾桶 / 长按确认键 / 菜单键删除）。
- * 全部可以用方向键 + 确认键操作；右上角是设置（服务器、本机名称）。
+ * 全部可以用方向键 + 确认键操作；右上角是设置（服务器、本机名称、语言等）。
  */
-class TvActivity : ComponentActivity() {
+class TvActivity : AirhandActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 自动检查更新（打开了的话，最多 6 小时一次）：找到了的话设置按钮上写着，设置里更新
@@ -117,10 +134,16 @@ class TvActivity : ComponentActivity() {
 private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
-    val server by app.controller.server.collectAsState()
+    val client = app.controller
+    val address = client.address
     val settings by app.settings.flow.collectAsState()
     val networkMode = settings.networkMode
-    val devices by app.devices.flow.collectAsState()
+    val server by androidx.compose.runtime.key(client) { client.server.collectAsState() }
+    val presence by androidx.compose.runtime.key(client) { client.devicePresence.collectAsState() }
+    val allDevices by app.devices.flow.collectAsState()
+    val devices = allDevices.filter {
+        it.networkMode == NetworkMode.OFFLINE || it.server.equals(address, true)
+    }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
@@ -161,6 +184,8 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 
     val busy = phase is RemoteSession.Phase.Connecting
+    val activeId = session?.deviceId
+    val waitingId = activeId?.takeIf { phase is RemoteSession.Phase.WaitingHost }
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
     fun switchMode(mode: NetworkMode) {
@@ -181,7 +206,7 @@ private fun TvHome(onSettings: () -> Unit) {
             code = ""
             app.startSession(
                 target,
-                viewOnly = true,
+                RemoteSession.Mode.TV,
                 pairing = c.takeIf { pairingMode == NetworkMode.ONLINE },
                 networkMode = pairingMode,
                 authCode = c.takeIf { pairingMode == NetworkMode.OFFLINE } ?: pairingAuth,
@@ -197,7 +222,7 @@ private fun TvHome(onSettings: () -> Unit) {
             return
         }
         error = null
-        app.startSession(parsed, viewOnly = true, networkMode = mode, authCode = auth)
+        app.startSession(parsed, RemoteSession.Mode.TV, networkMode = mode, authCode = auth)
     }
 
     fun type(d: Char) {
@@ -217,13 +242,13 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 
     fun delete(d: SavedDevice) {
-        val i = devices.indexOfFirst { it.code == d.code }
-        val rest = devices.filter { it.code != d.code }
+        val i = devices.indexOfFirst { it.id == d.id }
+        val rest = devices.filter { it.id != d.id }
         // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
-        if (session?.code == d.code) app.endSession()
-        app.devices.delete(d.code)
-        cardFocus.remove(d.code)
-        refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.code ?: ""
+        if (session?.deviceId == d.id) app.endSession()
+        app.devices.delete(d.id)
+        cardFocus.remove(d.id)
+        refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.id ?: ""
     }
 
     LaunchedEffect(refocus) {
@@ -391,17 +416,18 @@ private fun TvHome(onSettings: () -> Unit) {
                 Text(stringResource(R.string.tv_recent_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(devices, key = { it.code }) { d ->
-                    val focus = cardFocus.getOrPut(d.code) { FocusRequester() }
+                items(devices, key = { it.id }) { d ->
+                    val focus = cardFocus.getOrPut(d.id) { FocusRequester() }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvDeviceCard(
                             d,
-                            waiting = waitingCode == d.code,
-                            connecting = busy && session?.code == d.code,
+                            online = if (d.networkMode == NetworkMode.OFFLINE) null else presence[d.code],
+                            waiting = waitingId == d.id,
+                            connecting = busy && activeId == d.id,
                             modifier = Modifier.weight(1f).focusRequester(focus),
                             onDelete = { deleting = d },
                         ) {
-                            if (waitingCode == d.code) app.endSession() else connect(d.code, d.networkMode, d.authCode)
+                            if (waitingId == d.id) app.endSession() else connect(d.code, d.networkMode, d.authCode)
                         }
                         Spacer(Modifier.width(14.dp))
                         TvKey(icon = Icons.Outlined.DeleteOutline) { deleting = d }
@@ -420,7 +446,7 @@ private fun TvHome(onSettings: () -> Unit) {
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.device_delete_title)) },
-            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) })) },
+            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { ConnectionTarget.display(d.networkMode, d.code) })) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -446,6 +472,7 @@ private fun TvHome(onSettings: () -> Unit) {
 @Composable
 private fun TvDeviceCard(
     d: SavedDevice,
+    online: Boolean?,
     waiting: Boolean,
     connecting: Boolean,
     modifier: Modifier = Modifier,
@@ -488,12 +515,12 @@ private fun TvDeviceCard(
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs, 52.dp)
+        OsAvatar(d.hostOs, 52.dp, online = if (waiting || connecting) null else online)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
-            Text(d.title().ifBlank { Code.format(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(d.title().ifBlank { ConnectionTarget.display(d.networkMode, d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                listOf(Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · "),
+                listOf(ConnectionTarget.display(d.networkMode, d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · "),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
@@ -560,13 +587,25 @@ private fun TvKey(
 @Composable
 private fun TvSettings(onBack: () -> Unit) {
     val app = AirhandApp.instance
+    val ctx = LocalContext.current
     val s = app.settings.value
     var server by remember { mutableStateOf(s.server) }
+    var route by remember { mutableStateOf(s.route) }
     var fp by remember { mutableStateOf(s.fingerprint) }
     var name by remember { mutableStateOf(s.deviceName) }
-    val serverOk = validServer(server)
-    val fpError = Native.checkFingerprint(fp)
+    val currentLanguage by rememberAppLanguage()
+    var language by remember(currentLanguage) { mutableStateOf(currentLanguage) }
+    val defaultName = remember { SettingsStore.defaultDeviceName(app) }
+    fun serverError(v: String) = when {
+        !validServer(v) -> ctx.getString(R.string.server_address_invalid)
+        s.relays.any { it.server.equals(v.trim(), true) } -> ctx.getString(R.string.server_duplicate)
+        else -> null
+    }
+    fun fpError(v: String) = Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) }
+    // 从首页的「发现新版本」进入时直接选中更新；后台检查稍后完成时不要抢焦点。
+    val focusUpdate = remember { app.updater.enabled && app.updater.state.value is UpdateState.Available }
     val first = remember { FocusRequester() }
+    val save = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
     BackHandler(onBack = onBack)
 
@@ -577,36 +616,48 @@ private fun TvSettings(onBack: () -> Unit) {
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 96.dp, vertical = 28.dp),
     ) {
-        Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(24.dp))
-        OutlinedTextField(
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.tab_settings), style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.width(24.dp))
+            Text(stringResource(R.string.tv_edit_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        TvTextSetting(
+            title = stringResource(R.string.server_address),
             value = server,
-            onValueChange = { server = it },
-            label = { Text(stringResource(R.string.server_address)) },
-            isError = !serverOk,
-            supportingText = { Text(if (serverOk) stringResource(R.string.server_address_hint) else stringResource(R.string.server_address_invalid)) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            modifier = Modifier.fillMaxWidth().focusRequester(first),
-        )
-        OutlinedTextField(
+            supporting = stringResource(R.string.server_address_hint),
+            keyboardType = KeyboardType.Uri,
+            validate = ::serverError,
+            modifier = if (focusUpdate) Modifier else Modifier.focusRequester(first),
+        ) { server = it }
+        TvTextSetting(
+            title = stringResource(R.string.server_fingerprint),
             value = fp,
-            onValueChange = { fp = it },
-            label = { Text(stringResource(R.string.server_fingerprint)) },
-            isError = fpError != null,
-            supportingText = { Text(if (fpError != null) stringResource(R.string.fingerprint_invalid) else stringResource(R.string.fingerprint_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        OutlinedTextField(
+            emptyText = stringResource(R.string.fingerprint_none),
+            supporting = stringResource(R.string.fingerprint_hint),
+            validate = ::fpError,
+        ) { fp = it }
+        TvTextSetting(
+            title = stringResource(R.string.device_name),
             value = name,
-            onValueChange = { name = it },
-            label = { Text(stringResource(R.string.device_name)) },
-            placeholder = { Text(app.settings.deviceName()) },
-            supportingText = { Text(stringResource(R.string.device_name_hint)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
+            emptyText = defaultName,
+            supporting = stringResource(R.string.device_name_hint),
+        ) { name = it }
+        Spacer(Modifier.height(12.dp))
+        TvOptions(stringResource(R.string.route_preference)) {
+            RoutePolicy.entries.forEach { option ->
+                TvOption(stringResource(Messages.routeName(option)), route == option, Modifier) { route = option }
+            }
+        }
+        Text(stringResource(Messages.routeHint(route)), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        TvOptions(stringResource(R.string.settings_language)) {
+            AppLanguage.entries.forEach { option ->
+                TvOption(languageName(option), language == option, Modifier.focusProperties { down = save }) {
+                    language = option
+                }
+            }
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             TvKey(stringResource(R.string.server_restore_official), wide = true) {
@@ -621,60 +672,127 @@ private fun TvSettings(onBack: () -> Unit) {
                     )
                 }
             }
-            TvKey(stringResource(R.string.save), accent = true, enabled = serverOk && fpError == null, wide = true) {
+            TvKey(
+                stringResource(R.string.save),
+                modifier = Modifier.focusRequester(save),
+                accent = true,
+                enabled = serverError(server) == null && fpError(fp) == null,
+                wide = true,
+            ) {
                 app.updateSettings {
-                    // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
-                    val reset = fp.trim() != it.fingerprint
-                    it.copy(
-                        server = server.trim(),
-                        fingerprint = fp.trim(),
-                        deviceName = name.trim(),
-                        trustedServer = if (reset) "" else it.trustedServer,
-                        trustedFp = if (reset) "" else it.trustedFp,
-                    )
+                    it.withRelay(it.server, server, fp).copy(route = route, deviceName = name.trim())
                 }
+                if (language != currentLanguage) app.language = language
                 onBack()
             }
             TvKey(stringResource(R.string.cancel), wide = true) { onBack() }
         }
-        if (app.updater.enabled) TvUpdate()
+        if (app.updater.enabled) TvUpdate(if (focusUpdate) Modifier.focusRequester(first) else Modifier)
         Spacer(Modifier.height(24.dp))
         Text(stringResource(R.string.data_note), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             stringResource(R.string.version_value, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "", Native.protocolVersion()),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(12.dp))
+        TvKey(PROJECT_URL, wide = true) { openProjectPage(ctx) }
+    }
+}
+
+/** 浏览时只聚焦普通按钮。按确认才创建输入框；完成后只改草稿，整页保存时再一起重连。 */
+@Composable
+private fun TvTextSetting(
+    title: String,
+    value: String,
+    supporting: String,
+    modifier: Modifier = Modifier,
+    emptyText: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    validate: (String) -> String? = { null },
+    onChange: (String) -> Unit,
+) {
+    var editing by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val fg = if (focused) colors.background else colors.onSurface
+    val error = validate(value)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (focused) Color.White else colors.surfaceContainerHigh)
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(role = Role.Button) { editing = true }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(end = 16.dp)) {
+            Text(title, color = fg, style = MaterialTheme.typography.titleMedium)
+            Text(
+                error ?: value.ifBlank { emptyText },
+                color = if (error != null) colors.error else fg.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(Icons.Outlined.Edit, null, tint = fg)
+    }
+    if (editing) {
+        EditTextDialog(
+            title = title,
+            initial = value,
+            supporting = supporting,
+            placeholder = emptyText,
+            keyboardType = keyboardType,
+            validate = validate,
+            confirmLabel = stringResource(R.string.tv_done),
+            onDismiss = { editing = false },
+            onSave = {
+                onChange(it.trim())
+                editing = false
+            },
+        )
     }
 }
 
 /** 电视的设置里的自动更新（见 core/Update.kt）：现在怎么样、一个按钮（检查 / 更新 / 继续安装）、更新通道、自动检查（马上生效） */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TvUpdate() {
+private fun TvUpdate(actionModifier: Modifier) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val updater = app.updater
     val state by updater.state.collectAsState()
     val s by app.settings.flow.collectAsState()
     val release = state.release
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    var proxyDialog by remember { mutableStateOf(false) }
+    if (proxyDialog) UpdateProxyDialog(s.updateProxy) { proxyDialog = false }
     Spacer(Modifier.height(24.dp))
     Text(stringResource(R.string.update_title), style = MaterialTheme.typography.titleLarge)
     Spacer(Modifier.height(8.dp))
     Text(Messages.update(ctx, state), color = if (state is UpdateState.Failed) Brand.warn else MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val action = when {
             state is UpdateState.Installing -> stringResource(R.string.update_continue)
             release != null && updater.canInstall -> stringResource(R.string.update_install, release.version)
             release != null -> stringResource(R.string.update_download, release.version)
             else -> stringResource(R.string.update_check)
         }
-        TvKey(action, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
+        TvKey(action, actionModifier, accent = release != null, enabled = state !is UpdateState.Checking && state !is UpdateState.Downloading, wide = true) {
             if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
         }
         val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease
-        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true) {
+        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true, enabled = editable) {
             app.updateSettings {
                 it.copy(updateChannel = if (it.updateChannel == UpdateChannel.STABLE) UpdateChannel.PRERELEASE else UpdateChannel.STABLE)
+            }
+        }
+        if (updater.supportsProxy) {
+            TvKey("${stringResource(R.string.update_proxy)}: ${updateProxyName(s.updateProxy)}", wide = true, enabled = editable) {
+                proxyDialog = true
             }
         }
         TvKey("${stringResource(R.string.update_auto)}: ${stringResource(if (s.checkUpdates) R.string.on else R.string.off)}", wide = true) {

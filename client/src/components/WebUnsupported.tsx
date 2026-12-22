@@ -7,13 +7,16 @@ import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { IconWarn } from "./Icons";
 import { LangSwitch } from "./SettingsView";
+import smoke from "./smoke.webp";
 
 export type Unsupported = "insecure" | "noWebCodecs";
 
 export function webUnsupported(): Unsupported | null {
   if (api.kind !== "web") return null;
   if (!window.isSecureContext) return "insecure";
-  if (typeof VideoDecoder === "undefined" || typeof OffscreenCanvas === "undefined") return "noWebCodecs";
+  // 没有 WebCodecs 时，Wasm 仍能解 RIV 纯无损桌面。
+  if (typeof OffscreenCanvas === "undefined" ||
+      (typeof VideoDecoder === "undefined" && typeof WebAssembly === "undefined")) return "noWebCodecs";
   return null;
 }
 
@@ -23,6 +26,7 @@ export function WebUnsupported({ reason }: { reason: Unsupported }) {
   https.protocol = "https:";
   return (
     <div className="app">
+      <div className="wallpaper" aria-hidden><img className="scene" src={smoke} alt="" /></div>
       <main className="main">
         <div className="home">
           <div className="home-inner">

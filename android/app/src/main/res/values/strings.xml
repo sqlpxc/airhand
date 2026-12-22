@@ -26,6 +26,12 @@
     <string name="off">Off</string>
     <string name="unknown_device">Unknown device</string>
     <string name="connect">Connect</string>
+    <string name="control">Control</string>
+    <string name="view_only">View only</string>
+    <string name="view_only_locked">Host allows viewing only</string>
+    <string name="share_view_only">Allow viewing only</string>
+    <string name="share_view_only_hint">Others can watch and listen, but can’t control this phone or sync the clipboard. Applies to current and future connections.</string>
+    <string name="view_only_hint">Watch and listen without remote control or clipboard sync.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>
@@ -56,7 +62,25 @@
 
     <!-- Remote tab -->
     <string name="connect_title">Connect to a device</string>
-    <string name="connect_hint">Enter the 6-digit control code shown in Airhand on the other device</string>
+    <string name="connect_hint">6-digit code · connects automatically</string>
+    <string name="control_hint">See the screen and control the remote device.</string>
+    <string name="settings_media">Media</string>
+    <string name="settings_input">Input</string>
+    <string name="settings_network">Relay</string>
+    <string name="quality_custom">Custom</string>
+    <string name="quality_presets">Presets</string>
+    <string name="quality_auto">Auto</string>
+    <string name="quality_native">Native</string>
+    <string name="quality_short">Short side (px)</string>
+    <string name="quality_short_hint">0 for native, or 64–65535 px. Keeps the aspect ratio and never upscales.</string>
+    <string name="quality_fps_hint">1–120 fps. The host may send fewer frames when idle.</string>
+    <string name="quality_bitrate_hint">0.1–100 Mbps, up to three decimal places.</string>
+    <string name="quality_adaptive">Adaptive bitrate</string>
+    <string name="quality_adaptive_hint">Reduce bitrate on a slow link and recover up to the limit above.</string>
+    <string name="quality_codec_hint">Auto prefers AV1, then HEVC, then H.264. Unsupported codecs are dimmed.</string>
+    <string name="quality_live_hint">Requesting %1$s. Changes are saved for future sessions. Automatic fallback never changes your preference.</string>
+    <string name="decoder_fallback">%1$s decoding failed. Switched to %2$s for this session.</string>
+    <string name="decoder_failed">Cannot decode %1$s. Try a lower resolution in Quality.</string>
     <string name="lan_connect_hint">Enter the host IP address and its 6-digit LAN authentication code</string>
     <string name="lan_address">Host IP address</string>
     <string name="lan_auth_code">LAN authentication code</string>
@@ -66,20 +90,35 @@
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
+    <string name="device_online">Device online</string>
+    <string name="device_offline">Device offline</string>
     <string name="my_devices_empty">Devices you connect to are saved here, so next time it\'s a single tap</string>
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
+    <string name="device_auto_privacy">Start privacy mode when connecting</string>
+    <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="copy_code">Copy control code</string>
     <string name="copy_address">Copy LAN address</string>
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
     <string name="device_deleted">Removed</string>
+    <string name="action_restart">Restart</string>
+    <string name="action_shutdown">Shut down</string>
+    <string name="device_lock_confirm">Lock the screen on “%1$s”? You may need to unlock it in person.</string>
+    <string name="device_restart_confirm">Restart “%1$s”? Connections will drop and unsaved work may be lost.</string>
+    <string name="device_shutdown_confirm">Shut down “%1$s”? Unsaved work may be lost. You cannot reconnect until it is turned back on.</string>
+    <string name="device_power_menu_confirm">Show the system power menu on “%1$s”? This won’t restart or shut down the device.</string>
+    <string name="device_action_received">“%1$s” received the request: %2$s</string>
+    <string name="device_action_unavailable">The remote device doesn’t support this action or remote input is off.</string>
+    <string name="device_action_failed">The remote system couldn’t perform this action. Check its permissions and device state.</string>
+    <string name="device_action_unknown">No confirmation received. Check the remote device and its Airhand version. The request won’t be retried.</string>
 
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
-    <string name="share_intro_title">Let someone help you remotely</string>
-    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in Airhand (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
+    <string name="share_intro_title">Get remote help</string>
+    <string name="share_intro_body">Others enter your control code in Airhand to see your screen. They also need a pairing code the first time. Only share these codes with people you trust.</string>
+    <string name="share_control_active">Remote control is on. Others can operate this phone.</string>
     <string name="share_start">Start sharing screen</string>
     <string name="share_cancelled">Cancelled, sharing didn\'t start</string>
     <string name="share_your_code">Your control code</string>
@@ -173,17 +212,26 @@
     <string name="cat_mouse_touch">Mouse &amp; touch</string>
     <string name="cat_keyboard">Keyboard &amp; input</string>
     <string name="cat_on_screen_keys">On-screen keys</string>
-    <string name="cat_network_device">Network &amp; device</string>
-    <string name="cat_about_data">About &amp; data</string>
-    <string name="on_screen_keys_game_note">Game keys for computers are in the session menu → On-screen keys, remembered for each computer</string>
+    <string name="menu_gaming">Game</string>
+    <string name="on_screen_keys_game_note">Set up gamepads and on-screen keys in the session menu → Game. Layouts are remembered for each computer.</string>
     <string name="settings_server">Server</string>
+    <string name="server_primary">Primary server</string>
+    <string name="server_add">Add server</string>
+    <string name="server_edit">Edit server</string>
+    <string name="server_name">Label (optional)</string>
+    <string name="server_duplicate">This server address is already configured.</string>
+    <string name="server_multi_hint">Switch servers and device lists on the Remote tab without interrupting open sessions. Screen sharing always uses the primary server.</string>
+    <string name="server_in_use">Close sessions on this server or stop sharing before changing connection settings or removing the server.</string>
+    <string name="server_remove">Remove server</string>
+    <string name="server_remove_text">Remove %1$s and its certificate record? Saved devices will reappear if you add the same address again.</string>
+    <string name="server_forget">Forget remembered certificate</string>
     <string name="server_address">Server address</string>
     <string name="server_address_hint">The relay server\'s host:port, e.g. relay.example.com:4433</string>
     <string name="server_address_invalid">Use host:port</string>
     <string name="server_fingerprint">Certificate fingerprint</string>
     <string name="fingerprint_none">Not set: the server\'s certificate is remembered on the first connection</string>
-    <string name="fingerprint_learned">Not set, remembered on the first connection (%1$s…)</string>
-    <string name="fingerprint_hint">The SHA-256 fingerprint printed in the server log (64 hex digits, colons allowed). Empty = remember the server\'s certificate on the first connection and refuse a different one later (saving again forgets the remembered one)</string>
+    <string name="fingerprint_learned">Remembered on first connection (%1$s)</string>
+    <string name="fingerprint_hint">SHA-256 fingerprint from the server log (64 hex digits, colons allowed). Leave blank to remember the first certificate and reject changes.</string>
     <string name="fingerprint_invalid">The fingerprint must be 64 hex digits</string>
     <string name="settings_this_device">This device</string>
     <string name="device_name">Device name</string>
@@ -205,13 +253,16 @@
     <string name="play_audio">Play the remote sound</string>
     <string name="play_audio_desc">Turn on sound when connected</string>
     <string name="av_sync">A/V sync</string>
+    <string name="host_mute">Mute host speakers</string>
+    <string name="host_mute_desc">Mute the host’s default output without stopping audio streaming. Restored on disconnect.</string>
+    <string name="host_mute_failed">Couldn’t mute the host. Check its default output device.</string>
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
     <string name="show_stats">Show stats overlay</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
     <string name="auto_rotate">Auto-rotate screen</string>
     <string name="auto_rotate_desc">Follow your phone\'s physical orientation automatically; you can still rotate manually in the menu</string>
-    <string name="double_tap_keyboard">Double-tap menu button for keyboard</string>
-    <string name="double_tap_keyboard_desc">Double-tap the floating button to toggle the keyboard (single-tap still opens the menu)</string>
+    <string name="double_tap_keyboard">Double-tap edge line for keyboard</string>
+    <string name="double_tap_keyboard_desc">Double-tap the edge line to show or hide the keyboard. Tap or swipe inward to open the menu.</string>
     <string name="nav_keys">Navigation keys for phones</string>
     <string name="nav_keys_desc">Back, Home and Recents below the screen when controlling a phone</string>
     <string name="local_cursor">Local cursor while dragging windows</string>
@@ -230,14 +281,20 @@
     <string name="touch_scroll_fling">Two-finger scroll inertia</string>
     <string name="touch_scroll_fling_desc">Keep gliding briefly after lifting two fingers; off stops immediately</string>
     <string name="percent" translatable="false">%1$d%%</string>
+    <string name="settings_general">General</string>
+    <string name="settings_language">Language / 语言</string>
+    <string name="language_system">Follow system</string>
+    <string name="language_english" translatable="false">English</string>
+    <string name="language_chinese" translatable="false">简体中文</string>
     <string name="settings_data">Data</string>
     <string name="clear_devices">Clear saved devices</string>
     <string name="clear_devices_desc">%1$d saved</string>
-    <string name="clear_devices_confirm">All devices in My devices will be removed.</string>
+    <string name="clear_devices_confirm">Saved devices from all servers will be removed, including devices on servers you removed.</string>
     <string name="data_note">All data (settings, saved devices, this phone\'s control code, crash log) stays in the app\'s private folder. It is never backed up elsewhere and is deleted when you uninstall the app.</string>
     <string name="settings_about">About</string>
     <string name="version">Version</string>
     <string name="version_value">%1$s · protocol %2$d</string>
+    <string name="open_link_failed">Couldn\'t open the link. Check that a browser is installed.</string>
     <string name="crash_log">Crash log</string>
     <string name="crash_log_none">Nothing recorded</string>
     <plurals name="crash_log_count">
@@ -246,7 +303,7 @@
     </plurals>
     <string name="crash_log_text">Recorded when Airhand crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. It stays in the app\'s private folder and is deleted when you uninstall.</string>
     <string name="crash_log_cleared">Crash log cleared</string>
-    <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About &amp; data</string>
+    <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About</string>
     <string name="crash_log_view">View</string>
 
     <!-- Updates (see core/Update.kt) -->
@@ -274,27 +331,29 @@
     <string name="update_channel_stable_desc">Only released versions (recommended)</string>
     <string name="update_channel_prerelease">Pre-release</string>
     <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
+    <string name="update_proxy">Update proxy</string>
+    <string name="update_proxy_direct">GitHub (direct)</string>
+    <string name="update_proxy_custom">Custom proxy</string>
+    <string name="update_proxy_label">HTTPS URL prefix</string>
+    <string name="update_proxy_hint">A third party handles checks and downloads and can see your IP, version and platform. Airhand verifies the publisher signature and installer.</string>
+    <string name="update_proxy_format">Use an HTTPS prefix supporting the GitHub API and release assets, without credentials, query or fragment.</string>
     <string name="update_auto">Check automatically</string>
     <string name="update_auto_desc">When Airhand opens, at most every 6 hours. Nothing is installed until you tap Update</string>
     <string name="update_found">Airhand %1$s is available</string>
     <string name="update_now">Update</string>
-    <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
+    <string name="update_problem_network">can\'t reach the update source (%1$s)</string>
+    <string name="update_problem_manifest">missing or invalid signed update manifest. Update stopped. Change the source or try again later</string>
     <string name="update_problem_corrupted">the download failed verification</string>
     <string name="update_problem_declined">installation was cancelled</string>
     <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand first, then install it from the release page</string>
     <string name="update_problem_install">installation failed (%1$s)</string>
 
     <!-- Quality presets (same as the desktop console) -->
-    <string name="preset_saver">Data saver</string>
-    <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps, for mobile data</string>
+    <string name="preset_saver">Saver</string>
     <string name="preset_balanced">Balanced</string>
-    <string name="preset_balanced_desc">1080p · 30 fps · 4 Mbps</string>
     <string name="preset_smooth">Smooth</string>
-    <string name="preset_smooth_desc">1080p · 60 fps · 8 Mbps</string>
     <string name="preset_hd">HD</string>
-    <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
-    <string name="preset_native">Original</string>
-    <string name="preset_native_desc">Native resolution · 60 fps · 30 Mbps</string>
+    <string name="preset_native">Native</string>
     <string name="codec">Video format</string>
     <string name="encoder_info">Using %1$s %2$d×%3$d (%4$s, %5$s)</string>
 
@@ -309,9 +368,9 @@
 
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
-    <string name="terminal_open">Open a terminal (no screen)</string>
-    <string name="terminal_connect_hint">Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen</string>
-    <string name="terminal_active">Terminal · tap to return</string>
+    <string name="terminal_open">Open terminal</string>
+    <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
+    <string name="terminal_active">Terminal × %1$d · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
     <string name="terminal_exited">The program in the terminal exited</string>
     <string name="terminal_exited_code">The program in the terminal exited (exit code %1$d)</string>
@@ -319,8 +378,8 @@
     <string name="terminal_restart">Open the terminal again</string>
     <string name="terminal_gap">… some output while disconnected was too much to keep …</string>
     <string name="terminal_new_shell">(The previous terminal is gone, this is a new one)</string>
-    <string name="terminal_expired">The previous terminal is gone (disconnected for too long, or the remote computer restarted), opening a new one…</string>
-    <string name="terminal_redrawn">(The display restarted, earlier output isn\'t shown)</string>
+    <string name="terminal_new_tab">New terminal</string>
+    <string name="terminal_rename">Rename tab</string>
     <string name="terminal_font_smaller">Smaller text</string>
     <string name="terminal_font_larger">Larger text</string>
     <string name="terminal_font_size">Text size %1$d</string>
@@ -331,12 +390,32 @@
     <string name="terminal_paste">Paste</string>
     <string name="terminal_bottom">Jump to the latest output</string>
     <string name="terminal_minimize">Back (the terminal stays open)</string>
-    <string name="terminal_close">Close terminal</string>
-    <string name="terminal_close_title">Close the terminal?</string>
+    <string name="terminal_close">End terminal</string>
+    <string name="terminal_close_title">End the terminal?</string>
     <string name="terminal_close_text">Programs running in the terminal on “%1$s” will end.</string>
-    <string name="terminal_replace_title">Close the open terminal?</string>
-    <string name="terminal_replace_text">Only one terminal can be open at a time. Programs running in the terminal on “%1$s” will end.</string>
-    <string name="terminal_help">Swipe to scroll back, pinch to change the text size, long-press to copy text. Ctrl and Alt on the key bar apply to the next key (tap twice to lock). If the connection drops it reconnects by itself: the programs keep running and the output catches up</string>
+    <string name="terminal_disconnect">Disconnect and keep all terminals</string>
+    <string name="terminal_close_all_text">Terminal tabs on “%1$s” (%2$d) will keep running and resume next time you connect.</string>
+    <string name="terminal_auto_keyboard">Open keyboard on entry</string>
+    <string name="terminal_auto_keyboard_desc">Start typing as soon as the terminal is ready.</string>
+    <string name="terminal_haptics">Haptic feedback</string>
+    <string name="terminal_haptics_desc">Feel key taps, long presses and the terminal bell.</string>
+    <string name="terminal_help">Tap + for another shell (up to 8 per computer). Tap a tab to switch or hold to rename. A green dot means new output. Back keeps all tabs running.\n\nTap to type. Swipe to scroll, pinch to zoom, long-press to copy or search.\n\nCtrl and Alt affect the next key. Tap twice to lock, again to release. Hold arrows to repeat. Fn opens more keys.\n\nUse the pencil to draft locally. Insert pastes; Run also sends Enter.</string>
+    <string name="terminal_edit">Compose locally</string>
+    <string name="terminal_draft">Draft · not sent</string>
+    <string name="terminal_insert">Insert</string>
+    <string name="terminal_run">Run</string>
+    <string name="terminal_history">Command history</string>
+    <string name="terminal_history_hint">Only single-line commands run from the editor in this session. Start with a space to skip history.</string>
+    <string name="terminal_history_empty">No commands yet</string>
+    <string name="terminal_paste_review">Review before sending</string>
+    <string name="terminal_paste_warning">Line breaks and control characters may execute commands immediately, even without pressing Enter.</string>
+    <string name="terminal_too_long">Text is too long. Send it in smaller parts.</string>
+    <string name="terminal_search">Filter output lines</string>
+    <string name="terminal_no_match">No matching lines</string>
+    <string name="terminal_more_keys">More keys</string>
+    <string name="terminal_direct">Back to direct input</string>
+    <string name="terminal_once">Next key</string>
+    <string name="terminal_locked">Locked</string>
     <string name="terminal_error_unavailable">The remote computer can\'t open a terminal (%1$s)</string>
     <string name="terminal_error_no_user">Nobody is signed in on the remote computer (it\'s at the sign-in screen): the terminal runs as the signed-in user</string>
     <string name="terminal_error_too_many">Too many terminals are open on the remote computer, close some first</string>
@@ -348,6 +427,20 @@
     <!-- 画面走的路：直连不经过服务器，中转经过服务器 -->
     <string name="path_direct">Direct</string>
     <string name="path_relayed">Relayed</string>
+    <string name="route_preference">Connection preference</string>
+    <string name="route_auto">Automatic</string>
+    <string name="route_prefer">Prefer direct</string>
+    <string name="route_only">Relay only</string>
+    <string name="route_auto_hint">Compare latency and prefer direct when close</string>
+    <string name="route_prefer_hint">Use a stable direct path and fall back to the relay if it drops</string>
+    <string name="route_only_hint">Use the relay without trying a direct connection</string>
+    <string name="route_trying">Trying a direct connection</string>
+    <string name="route_punch_failed">Hole punching failed: no matching UDP probes</string>
+    <string name="route_handshake_failed">Peer traffic detected, direct handshake failed</string>
+    <string name="route_relay_faster">Direct available, relay is faster</string>
+    <string name="route_standby">Direct connected, not in use yet</string>
+    <string name="route_lost">Direct lost, back on relay</string>
+    <string name="route_unavailable">Direct negotiation unavailable</string>
     <string name="hud_connection">Link</string>
     <string name="hud_path_direct">Direct UDP</string>
     <string name="hud_path_relayed">Relayed UDP</string>
@@ -364,6 +457,13 @@
     <string name="hud_stall">Stalled</string>
     <string name="clipboard_received">Copied the remote clipboard</string>
     <string name="audio_playback_failed">Can\'t play the sound: %1$s</string>
+    <string name="menu_swap_edge">Move to the other edge</string>
+    <string name="menu_quick">Quick</string>
+    <string name="menu_gestures">Help</string>
+    <string name="menu_keys">Keys</string>
+    <string name="menu_pointer">Pointer</string>
+    <string name="virtual_mouse">Virtual mouse</string>
+    <string name="virtual_mouse_desc">Drag the top bar to move the panel. Swipe up or down in the middle to scroll. To drag, hold the left button and move the pointer with another finger.</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
@@ -378,6 +478,46 @@
     <string name="scroll_section_touch">Two-finger touch scroll</string>
     <string name="menu_clipboard">Clipboard</string>
     <string name="menu_displays">Displays</string>
+    <string name="virtual_title">Virtual display settings</string>
+    <string name="virtual_resolution">Desktop resolution</string>
+    <string name="virtual_primary">Match host primary display</string>
+    <string name="virtual_follow">Follow this screen</string>
+    <string name="virtual_scale">Windows display scale</string>
+    <string name="virtual_recommended">Windows recommended</string>
+    <string name="virtual_apply">Apply to virtual display</string>
+    <string name="virtual_prepared">Applies to display isolation or a headless desktop during this session, not physical monitors or the privacy screen.</string>
+    <string name="virtual_applying">Adjusting virtual display…</string>
+    <string name="virtual_ready">Current virtual display. Changes may briefly pause video.</string>
+    <string name="virtual_deferred">To keep the display isolated, the driver won’t restart. This resolution takes effect next time you enable isolation in this session.</string>
+    <string name="virtual_failed">Couldn’t apply this resolution. Try another size.</string>
+    <string name="virtual_scale_failed">Windows couldn’t apply this scale. Try the recommended value or check custom scaling in Windows.</string>
+    <string name="virtual_shared">Changes are unavailable while multiple controllers share the display.</string>
+    <string name="extension_mode">Extend display</string>
+    <string name="extension_short">Extend</string>
+    <string name="extension_resolution">Second display resolution</string>
+    <string name="extension_local">Match this screen</string>
+    <string name="extension_custom">Custom</string>
+    <string name="extension_presets">Choose a resolution preset</string>
+    <string name="extension_native">Native</string>
+    <string name="extension_follow">Auto-rotate</string>
+    <string name="extension_landscape">Landscape</string>
+    <string name="extension_portrait">Portrait</string>
+    <string name="extension_auto">Rotate the second display with this device</string>
+    <string name="extension_position">Second display position</string>
+    <string name="extension_left">Left</string>
+    <string name="extension_right">Right</string>
+    <string name="extension_above">Above</string>
+    <string name="extension_below">Below</string>
+    <string name="extension_shared">Position and orientation are locked while sharing this display.</string>
+    <string name="extension_update">Update the host to move and rotate the second display.</string>
+    <string name="extension_width">Width (px)</string>
+    <string name="extension_height">Height (px)</string>
+    <string name="extension_invalid">Use whole numbers from 320 to 8192 and no more than 8192 × 4320 pixels in total.</string>
+    <string name="extension_off">Use this device as an extra monitor without changing what you see on the computer</string>
+    <string name="extension_starting">Adding a display. The picture will switch automatically</string>
+    <string name="extension_privacy">Turn off privacy mode and reconnect to extend the display.</string>
+    <string name="extension_failed">Could not extend at this resolution. Check that the main display is on and other second display sessions use the same resolution, then reconnect.</string>
+    <string name="problem_extension_unavailable">Use a Mac or a Windows host with Airhand and the virtual display driver installed for all users. Update Airhand on both devices.</string>
     <string name="menu_fit">Fit screen</string>
     <string name="menu_fit_desc">Reset zoomed view to fit the screen</string>
     <string name="menu_to_landscape">To landscape</string>
@@ -392,7 +532,7 @@
     <string name="clipboard_type">Type it in</string>
     <string name="clipboard_type_desc">Types the text you copied into the focused field on the other side</string>
 
-    <!-- Privacy mode (Windows and Mac hosts): the remote monitors go blank and its keyboard and mouse stop working, only you see and control it -->
+    <!-- Privacy mode (Windows and Mac hosts) -->
     <string name="privacy_toggle">Privacy mode</string>
     <string name="privacy_display_mode">Virtual display resolution and refresh rate</string>
     <string name="privacy_resolution">Resolution</string>
@@ -401,16 +541,31 @@
     <string name="privacy_controller_refresh">Match this controller (%1$d Hz)</string>
     <string name="privacy_controller_mode">Match this controller (%1$d ? %2$d @ %3$d Hz)</string>
     <string name="privacy_mode_hint">Resolution and refresh rate are selected independently. Unsupported refresh rates fall back automatically.</string>
-    <string name="privacy_off">Blanks all of the remote computer\'s monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect</string>
+    <string name="privacy_off">Isolates the remote monitors or covers them with a privacy screen, as set on the host. The privacy screen doesn\'t hide the lock screen or UAC prompts, or block local input when using USB HID</string>
     <string name="privacy_off_mac">Blanks all of the remote Mac\'s displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect</string>
-    <string name="privacy_starting">Turning on: the remote computer is switching to a virtual display, this takes a few seconds</string>
+    <string name="privacy_starting">Waiting for privacy mode. The privacy screen doesn\'t cover the lock screen or UAC prompts</string>
     <string name="privacy_starting_mac">Turning on</string>
-    <string name="privacy_on">On: the remote monitors are blank and its keyboard and mouse don\'t work. Turns off after you disconnect; if the connection drops it waits 30 seconds for you to reconnect and stays on if you do</string>
-    <string name="privacy_failed">Couldn\'t turn on privacy mode (%1$s), the remote screen is back to normal. You can try again</string>
-    <string name="privacy_unavailable">Not available on the remote computer: Airhand has to be installed for all users, together with the virtual display driver</string>
-    <string name="privacy_unavailable_mac">Not available on the remote Mac: someone at that Mac has to allow Airhand in System Settings → Privacy &amp; Security → Accessibility first (it\'s needed to block its keyboard and mouse)</string>
-    <string name="privacy_not_allowed">The remote computer\'s settings don\'t allow privacy mode (privacy_mode in config.toml)</string>
+    <string name="privacy_on">On: the remote keyboard and mouse are disabled. Turns off when you disconnect; if the connection drops, waits 30 seconds for you to reconnect</string>
+    <string name="privacy_screen_only">Privacy screen on. USB HID is preferred, so the keyboard and mouse at the remote computer still work</string>
+    <string name="privacy_failed">Privacy mode is off. The remote screen may still be visible (%1$s)</string>
+    <string name="privacy_unavailable">The selected privacy method is unavailable. Isolation requires the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → This device on the host</string>
+    <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Airhand in System Settings → Privacy &amp; Security → Accessibility on that Mac</string>
+    <string name="privacy_not_allowed">Privacy mode is disabled on the remote computer</string>
+    <string name="privacy_not_started">Privacy mode is off. The remote screen may still be visible.</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
+    <string name="extension_virtual_screen">Turn off the virtual screen and reconnect to extend the display.</string>
+    <string name="virtual_screen_toggle">Virtual screen</string>
+    <string name="virtual_screen_off">Turns on a virtual display and turns off the remote computer\'s local screen. Resolution and refresh rate are chosen separately</string>
+    <string name="virtual_screen_starting">Turning on the virtual screen and turning off the remote computer\'s screen</string>
+    <string name="virtual_screen_on">Virtual screen on. The remote computer\'s local screen is off</string>
+    <string name="virtual_screen_failed">Virtual screen is off. The remote computer\'s local screen is restored (%1$s)</string>
+    <string name="virtual_screen_unavailable">The remote computer can\'t use the virtual screen. Airhand and the virtual display driver must be installed for all users</string>
+    <string name="virtual_screen_resolution">Resolution</string>
+    <string name="virtual_screen_refresh_rate">Refresh rate</string>
+    <string name="virtual_screen_controller_resolution">Match this controller (%1$d × %2$d)</string>
+    <string name="virtual_screen_controller_refresh">Match this controller (%1$d Hz)</string>
+    <string name="virtual_screen_mode_hint">Resolution and refresh rate are chosen separately. Turning on the virtual screen initializes it with both values; an unsupported refresh rate falls back automatically.</string>
+    <string name="virtual_screen_note">Turning off the virtual screen or disconnecting restores the remote computer\'s local screen</string>
 
     <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
     <string name="gamepads">Gamepads</string>
@@ -428,11 +583,11 @@
     <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
     <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
     <string name="gamepad_screen">On-screen gamepad (game keys)</string>
-    <string name="gamepad_screen_off">The on-screen gamepad isn\'t sent: Gamepads is turned off in the menu (Keyboard &amp; input)</string>
+    <string name="gamepad_screen_off">To send gamepad input, turn on Gamepads in Game → Gamepads.</string>
     <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
-    <string name="game_show">Show on the screen</string>
+    <string name="game_show">Show game keys</string>
     <string name="game_show_desc">Hold a button to hold its key. Everywhere else works as usual; when a game hides the cursor, dragging turns the view</string>
     <string name="game_layouts">Layouts</string>
     <string name="game_no_layouts">No layouts yet. Create one to get started</string>
@@ -522,7 +677,7 @@
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
     <string name="game_tip_pad">Gamepad buttons</string>
     <string name="game_tip_pad_desc">A B X Y, sticks, D-pad: an on-screen Xbox controller plugged into the remote computer</string>
-    <string name="game_tip_edit">Menu → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
+    <string name="game_tip_edit">Game → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
 
     <!-- Shortcuts -->
     <string name="shortcut_add">Add shortcut</string>
@@ -572,11 +727,12 @@
     <string name="tips_trackpad">Trackpad mode</string>
     <string name="tips_touch">Touch mode</string>
     <string name="tips_passthrough">Just like using your own phone</string>
-    <string name="tips_menu">The round button on the side is the menu: keyboard, shortcuts, touch input, quality… You can drag it out of the way.</string>
+    <string name="tips_menu">Swipe inward from the edge line or tap it to open the menu. Swipe outward to close. Drag the line up or down to move it, or hold to switch sides.</string>
     <string name="g_slide">Slide one finger</string>
     <string name="g_tap">Tap</string>
     <string name="g_long_press">Long press</string>
-    <string name="g_tap_then_drag">Tap, then hold and drag</string>
+    <string name="g_hold_release">Hold, then release</string>
+    <string name="g_hold_slide">Hold, then slide</string>
     <string name="g_two_tap">Two-finger tap</string>
     <string name="g_two_slide">Two-finger drag</string>
     <string name="g_pinch">Pinch</string>
@@ -598,11 +754,13 @@
     <string name="g_nav_keys_desc">Back, Home, Recent apps</string>
     <string name="g_fingers">Two or more fingers</string>
     <string name="g_fingers_desc">Passed through as well: pinch to zoom, multi-finger gestures</string>
-    <string name="g_menu_keyboard">Menu → Keyboard</string>
+    <string name="g_menu_keyboard">Quick → Keyboard</string>
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>
-    <string name="notice_wayland">The other computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Log in with an X11 (Xorg) session there</string>
+    <string name="notice_wayland">Wayland screen sharing failed. Check the sharing mode and compositor support on the remote computer. For portal sharing, also check PipeWire and gstreamer1.0-pipewire, then reconnect</string>
+    <string name="notice_wayland_waiting">Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog</string>
+    <string name="notice_wayland_input">Full keyboard and mouse control is unavailable. Check the Wayland sharing mode, input permissions and compositor support on the remote computer</string>
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>
@@ -614,7 +772,7 @@
 
     <!-- Problems (types, see problem.rs in Rust) -->
     <string name="problem_server_unreachable">Can\'t connect to the server: %1$s</string>
-    <string name="problem_cert_mismatch">The server certificate doesn\'t match the fingerprint in Settings (or the one remembered on the first connection); the connection may be intercepted. If the server really got a new certificate, save the fingerprint in Settings again</string>
+    <string name="problem_cert_mismatch">The certificate differs from the saved or remembered fingerprint. The connection may be intercepted. If you have confirmed the server changed certificates, enter the new fingerprint in Settings.</string>
     <string name="problem_incompatible_update_app">Incompatible with the server: the server is newer, please update Airhand</string>
     <string name="problem_incompatible_update_server">Incompatible with the server: the server is older, please update the server</string>
     <string name="problem_server_lost">Lost the connection to the server: %1$s</string>
@@ -631,6 +789,7 @@
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand on this phone</string>
     <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand</string>
+    <string name="problem_application_unavailable">The other device does not support remote applications.</string>
     <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand\'s Settings → This device), or it can\'t (phones)</string>
     <string name="problem_host_ended">The other side ended the session</string>
     <string name="problem_host_unresponsive">The other device stopped responding</string>
@@ -646,12 +805,17 @@
     <string name="tv_enter_code_hint">Use the remote\'s number keys or the keypad below</string>
     <string name="tv_recent">Recent</string>
     <string name="tv_recent_empty">Devices you connect to show up here</string>
+    <string name="tv_edit_hint">Press OK to edit, then select Save to apply your changes</string>
+    <string name="tv_done">Done</string>
+    <string name="tv_quality_preset">Preset</string>
+    <string name="tv_quality_hint">Use the arrows to choose · OK to apply</string>
     <string name="tv_session_hint">Press OK for the menu · Back to disconnect</string>
     <string name="tv_sound">Sound</string>
     <string name="tv_info">Connection info</string>
     <string name="tv_device_delete_hint">To remove a device, use the delete button next to it, or hold OK / press Menu on it</string>
-    <string name="codec_auto_value">Auto (%1$s)</string>
     <string name="tv_scale">Picture size</string>
+    <string name="tv_scale_auto">Auto crop</string>
+    <string name="tv_lock_crop">Lock current crop</string>
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>

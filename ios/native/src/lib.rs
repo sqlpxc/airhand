@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use airhand_mobile::ctl::{Ctl, LinkSettings};
 use airhand_mobile::host::{Host, HostConfig};
-use airhand_mobile::files;
+use airhand_mobile::{files, terminal};
 use airhand_proto::session::Codec;
 
 pub use airhand_mobile::{hex, unhex};
@@ -44,7 +44,10 @@ unsafe fn read_str(s: *const c_char) -> Option<String> {
     if s.is_null() {
         return None;
     }
-    unsafe { CStr::from_ptr(s) }.to_str().ok().map(str::to_owned)
+    unsafe { CStr::from_ptr(s) }
+        .to_str()
+        .ok()
+        .map(str::to_owned)
 }
 
 fn out_str(s: Option<String>) -> *mut c_char {
@@ -310,6 +313,35 @@ pub unsafe extern "C" fn ah_ctl_poll_session(
     }
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_create(cols: i32, rows: i32) -> i64 {
+    guard(0, || terminal::create(cols as usize, rows as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_release(id: i64) {
+    guard((), || terminal::release(id));
+}
+
+/// # Safety
+/// `json` is a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_action(id: i64, json: *const c_char) -> *mut c_char {
+    let json = unsafe { read_str(json) }.unwrap_or_default();
+    out_str(guard(None, || terminal::action(id, &json)))
+}
+
+/// # Safety
+/// `len` is writable. Release the result once with `ah_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_frame(id: i64, full: bool, len: *mut usize) -> *mut u8 {
+    let Some(b) = guard(None, || terminal::frame(id, full)) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { *len = b.len() };
+    Box::into_raw(b.into_boxed_slice()).cast()
+}
+
 /// 界面收到了这一帧（累积确认）
 #[unsafe(no_mangle)]
 pub extern "C" fn ah_ctl_ack(h: i64, sid: u32, seq: u32) {
@@ -337,7 +369,11 @@ pub unsafe extern "C" fn ah_ctl_mic(h: i64, sid: u32, data: *const u8, len: usiz
 /// # Safety
 /// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ah_files_list(key: i64, path: *const c_char, recursive: bool) -> *mut c_char {
+pub unsafe extern "C" fn ah_files_list(
+    key: i64,
+    path: *const c_char,
+    recursive: bool,
+) -> *mut c_char {
     let path = unsafe { read_str(path) }.unwrap_or_default();
     out_str(Some(guard(r#"{"error":"io"}"#.to_string(), || {
         files::list(key, &path, recursive)
@@ -349,7 +385,12 @@ pub unsafe extern "C" fn ah_files_list(key: i64, path: *const c_char, recursive:
 /// # Safety
 /// `path` 是以 0 结尾的字符串
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ah_files_open(key: i64, path: *const c_char, size: i64, mtime: i64) -> i64 {
+pub unsafe extern "C" fn ah_files_open(
+    key: i64,
+    path: *const c_char,
+    size: i64,
+    mtime: i64,
+) -> i64 {
     let path = unsafe { read_str(path) }.unwrap_or_default();
     guard(0, || files::open(key, &path, size, mtime))
 }

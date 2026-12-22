@@ -1,9 +1,9 @@
-// 画面只缩放一次：按画面在窗口里实际显示的大小向被控端请求分辨率，控制端再按 1:1 显示。
+// 默认适应窗口：按显示大小请求分辨率（viewMaxShort），尽量只缩放一次。保留串流分辨率时只用 fitSize 做本地布局。
 //
 // 被控端把屏幕缩到"短边上限"再编码，控制端如果再把解出来的画面缩放到窗口里，就缩放了两次。
-// 第二次是浏览器的 GPU 双线性采样，比例接近 1 时（例如 1728×1080 显示成 1600×1000）每个像素都和邻居混在一起，
-// 文字明显发虚。所以显示区域比用户选的分辨率上限还小时，请求的短边上限就按显示区域算（被控端一次缩到位，
-// 用的是 Catmull-Rom），收到的画面和显示区域差不多大时按 1:1 显示，并对齐到设备像素。
+// 为避免文字发虚，默认在显示区域比用户选的分辨率上限还小时，按显示区域请求短边上限，让被控端一次缩到位。
+// 收到的画面和显示区域差不多大时按 1:1 显示，对齐到设备像素。仍需本地缩小（例如保留串流分辨率）时，
+// 由 Worker 重采样到 fitSize 算出的大小（见 enhance.ts）。
 // 顺带也省带宽：不再发比窗口能显示的更多的像素。
 
 /**
@@ -17,6 +17,13 @@ export const SNAP = 1.04;
 // 与被控端 encoder::target_size 相同：硬件编码器普遍支持的最大分辨率
 const MAX_LONG = 3840;
 const MAX_SHORT = 2160;
+
+/** 正常情况直接用解码帧；解码器把填充区也暴露出来时，用裁掉填充区的画布。 */
+export type VideoImage = VideoFrame | OffscreenCanvas;
+
+export function imageSize(image: VideoImage): [number, number] {
+  return "displayWidth" in image ? [image.displayWidth, image.displayHeight] : [image.width, image.height];
+}
 
 /** 被控端（桌面）按短边上限 `maxShort`（0 = 不限）编出来的尺寸，与 encoder::target_size 一致 */
 export function targetSize(w: number, h: number, maxShort: number): [number, number] {

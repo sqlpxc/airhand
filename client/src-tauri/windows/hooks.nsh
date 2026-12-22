@@ -15,7 +15,7 @@
 ; （普通账户卸载为所有用户安装的那份时它会猜成仅为我安装）；为所有用户安装的那份需要管理员权限，没有就以管理员身份重新运行。
 ;
 ; airhand.exe 的命令行（src/winsvc/mod.rs）：
-; * 安装：复制完文件后运行 `--install`（注册并启动系统服务，按 config.toml 设置开机自动启动）或 `--install-user`
+; * 安装：复制完文件后运行 `--install`（注册系统服务，config.toml 里开启开机自动启动时才启动服务）或 `--install-user`
 ;   （记下安装位置，按 config.toml 设置登录时自动启动）；config.toml 不存在时新建；
 ; * 升级：复制文件之前运行旧版本的 `--stop`：停下这一份 Airhand（它的服务、托盘），否则 airhand.exe 正在使用，无法覆盖。
 ;   升级前本会话里开着托盘的话（它等着的命名事件 Local\Airhand.Quit 在），装好后以登录的用户的身份重新打开：
@@ -37,7 +37,7 @@
 ; 删除配置文件时服务已经停了（PREUNINSTALL），服务里"配置文件被删掉就重新生成"的检查不会再把它写回来。
 ;
 ; 虚拟显示器驱动（MttVDD，随包带在安装目录的 vdd\ 里，见 windows/vdd/README.md 和 src/host/virtual_display/）：
-; 显示器关了电源也能远程控制、防窥模式都靠它。只在为所有用户安装时有用（被控端是 SYSTEM，才能启用、停用它）：
+; 关屏补屏、无线扩展屏和物理屏幕隔离都靠它。只在为所有用户安装时有用（被控端是 SYSTEM，才能启用、停用它）：
 ; * 安装：Airhand 装过它（注册表里有记录）就升级；没装过、也没问过就问一次（不管答什么都记下问过了，升级时不再问）。
 ;   静默、被动安装不问、不装。装的时候 Windows 可能弹出"要安装这个设备软件吗"（驱动不是微软签名的），
 ;   所以用 ExecWait 在前台运行 `--install-vdd`（nsExec 会把窗口藏起来），在启动服务之前；
@@ -46,8 +46,8 @@
 ;   防窥撤下的显示器放回去。模板自己的确认页上加不了勾选框（它的 un.ConfirmShow 画了"删除应用程序数据"），
 ;   这个文件又在模板声明页面之前引入，所以这一页排在确认页前面。
 ;
-; 手柄和麦克风的驱动 usbip-win2（它自己的安装程序，打包前由 scripts/fetch-usbip-win2.mjs 下载到 windows/usbip/，见那里的 README.md）：
-; 控制端的手柄、麦克风插到这台电脑上要用它（src/host/gamepad.rs、src/host/mic/usb.rs）。两种安装方式都能用（装好之后不要管理员权限）：
+; 虚拟 USB 设备的驱动 usbip-win2（它自己的安装程序，打包前由 scripts/fetch-usbip-win2.mjs 下载到 windows/usbip/，见那里的 README.md）：
+; 控制端的键鼠、手柄和麦克风共用它；没装时键鼠走 SendInput。两种安装方式都能用（装好之后不要管理员权限）：
 ; * 这台电脑没装、是 x64 的 Windows 10 1903 以上：交互安装时问一次（不记住答案：当时没装的话，重新运行安装程序还会问，
 ;   这就是以后再装的办法）。静默、被动安装（自动更新）不问不装，命令行里有 /USBIP 就不问直接装；
 ; * 装的时候解压到临时目录，很安静地运行它（只装驱动和命令行工具，不重启）。它要管理员权限：安装程序没有提升权限时
@@ -118,28 +118,28 @@ LangString AirhandServiceFailed 2052 "无法安装 Airhand 系统服务（$0）�
 LangString AirhandServiceFailed 1033 "Can't install the Airhand system service ($0), this computer can't be controlled remotely."
 
 ; 虚拟显示器驱动（见文件开头）
-LangString AirhandAskVdd 2052 "要安装虚拟显示器驱动吗？$\r$\n$\r$\n装上之后：$\r$\n• 这台电脑的显示器关了电源（或者没接显示器）也能被远程控制；$\r$\n• 控制端可以打开防窥模式：这台电脑的显示器全部黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了。$\r$\n$\r$\n驱动来自开源项目 Virtual Display Driver（MIT 许可），平时停用着，不显示任何东西。Windows 可能会问是否安装发布者为$\"SignPath Foundation$\"的设备软件，请选择安装。$\r$\n$\r$\n以后也可以以管理员身份运行 airhand.exe --install-vdd 安装；卸载 Airhand 时可以选择一起删除。"
-LangString AirhandAskVdd 1033 "Install the virtual display driver?$\r$\n$\r$\nWith it:$\r$\n• this computer can be controlled remotely even when its monitor is switched off (or there's no monitor);$\r$\n• controllers can turn on privacy mode: this computer's monitors go blank and its keyboard and mouse stop working, so only the controller can see and control it.$\r$\n$\r$\nThe driver comes from the open-source Virtual Display Driver project (MIT license) and stays disabled, showing nothing, until it's needed. Windows may ask whether to install device software from $\"SignPath Foundation$\": choose Install.$\r$\n$\r$\nYou can also install it later by running airhand.exe --install-vdd as administrator, and remove it when uninstalling Airhand."
-LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器关了电源时不能远程控制，也不能使用防窥模式。$\r$\n$\r$\n以后可以以管理员身份运行 airhand.exe --install-vdd 重试。"
-LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: this computer can't be controlled while its monitor is off, and privacy mode isn't available.$\r$\n$\r$\nYou can retry later by running airhand.exe --install-vdd as administrator."
-LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand 不改动它，所以不能使用防窥模式，显示器关了电源时也不能远程控制。"
-LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand leaves it alone, so privacy mode isn't available and this computer can't be controlled while its monitor is off."
+LangString AirhandAskVdd 2052 "要安装虚拟显示器驱动吗？$\r$\n$\r$\n装上之后：$\r$\n• 可以把手机、平板等用作这台电脑的无线扩展屏；$\r$\n• 这台电脑的显示器关了电源（或者没接显示器）也能被远程控制；$\r$\n• 防窥时可选物理屏幕隔离，连锁屏和 UAC 提示也能隐藏。隐私屏保不需要这个驱动。$\r$\n$\r$\n驱动来自开源项目 Virtual Display Driver（MIT 许可），平时停用着，不显示任何东西。Windows 可能会问是否安装发布者为$\"SignPath Foundation$\"的设备软件，请选择安装。$\r$\n$\r$\n以后也可以以管理员身份运行 airhand.exe --install-vdd 安装；卸载 Airhand 时可以选择一起删除。"
+LangString AirhandAskVdd 1033 "Install the virtual display driver?$\r$\n$\r$\nWith it:$\r$\n• a phone or tablet can act as a wireless second display for this computer;$\r$\n• this computer can be controlled remotely even when its monitor is switched off (or there's no monitor);$\r$\n• you can choose physical display isolation to hide even the lock screen and UAC prompts. The privacy screen doesn't need this driver.$\r$\n$\r$\nThe driver comes from the open-source Virtual Display Driver project (MIT license) and stays disabled, showing nothing, until it's needed. Windows may ask whether to install device software from $\"SignPath Foundation$\": choose Install.$\r$\n$\r$\nYou can also install it later by running airhand.exe --install-vdd as administrator, and remove it when uninstalling Airhand."
+LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器关了电源时不能远程控制，也不能使用无线扩展屏和物理屏幕隔离。$\r$\n$\r$\n以后可以以管理员身份运行 airhand.exe --install-vdd 重试。"
+LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: wireless second display, remote control with the monitor off and physical display isolation aren't available.$\r$\n$\r$\nYou can retry later by running airhand.exe --install-vdd as administrator."
+LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand 不改动它，所以不能使用物理屏幕隔离，显示器关了电源时也不能远程控制。"
+LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand leaves it alone, so physical display isolation isn't available and this computer can't be controlled while its monitor is off."
 LangString AirhandVddPageTitle 2052 "虚拟显示器驱动"
 LangString AirhandVddPageTitle 1033 "Virtual display driver"
 LangString AirhandVddPageSubtitle 2052 "选择是否一起删除"
 LangString AirhandVddPageSubtitle 1033 "Choose whether to remove it too"
-LangString AirhandVddPageText 2052 "安装 Airhand 时装了虚拟显示器驱动（Virtual Display Driver），显示器关了电源时的远程控制和防窥模式用的就是它。$\r$\n$\r$\n它平时停用着，不显示任何东西。留着的话，以后重新安装 Airhand 时不用再装；也可以之后在设备管理器的$\"显示适配器$\"里卸载它。"
-LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand: remote control while the monitor is off and privacy mode use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
+LangString AirhandVddPageText 2052 "安装 Airhand 时装了虚拟显示器驱动（Virtual Display Driver），无线扩展屏、显示器关了电源时的远程控制和物理屏幕隔离用的就是它。$\r$\n$\r$\n它平时停用着，不显示任何东西。留着的话，以后重新安装 Airhand 时不用再装；也可以之后在设备管理器的$\"显示适配器$\"里卸载它。"
+LangString AirhandVddPageText 1033 "The virtual display driver (Virtual Display Driver) was installed with Airhand: wireless second display, remote control while the monitor is off and physical display isolation use it.$\r$\n$\r$\nIt stays disabled and shows nothing. If you keep it, reinstalling Airhand later won't need to install it again; you can also uninstall it later under $\"Display adapters$\" in Device Manager."
 LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
 
-; 手柄和麦克风的驱动 usbip-win2（见文件开头）
-LangString AirhandAskUsbip 2052 "要安装手柄和麦克风的驱动 usbip-win2 吗？$\r$\n$\r$\n装上之后，控制端接着的手柄（电脑、手机、平板上的）和手机屏幕上的虚拟手柄可以作为 Xbox 360 手柄插到这台电脑上玩游戏，游戏也能让手柄震动；控制端的麦克风也能作为录音设备 Airhand Microphone 插到这台电脑上，供会议软件和语音输入使用。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
-LangString AirhandAskUsbip 1033 "Install the gamepad and microphone driver usbip-win2?$\r$\n$\r$\nWith it, gamepads on the controller's side (on a computer, phone or tablet) and the on-screen gamepad of the phone app are plugged into this computer as Xbox 360 controllers for games, and games can make them vibrate; the controller's microphone is plugged in as the recording device Airhand Microphone, for meeting apps and voice typing.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
+; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）
+LangString AirhandAskUsbip 2052 "要安装虚拟 USB 设备驱动 usbip-win2 吗？$\r$\n$\r$\n装上后，Windows 会把远程键鼠识别为 USB 键盘和鼠标。不装也能用普通的远程键鼠输入。$\r$\n$\r$\n这台电脑要接收远程手柄、麦克风和摄像头，或把远程画面输出给本机 OBS 等软件，需要这个驱动。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
+LangString AirhandAskUsbip 1033 "Install the virtual USB device driver usbip-win2?$\r$\n$\r$\nWith it, Windows sees the remote keyboard and mouse as USB devices. Ordinary remote keyboard and mouse input also works without it.$\r$\n$\r$\nThis computer needs the driver to receive remote gamepads, microphones and cameras, or to make the remote screen available to local apps such as OBS.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
 LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
 LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
-LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能接控制端的手柄和麦克风。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
-LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0), so this computer can't take the controller's gamepads and microphone for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
+LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能使用虚拟 USB 手柄、麦克风和摄像头。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
+LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0). Virtual USB gamepads, microphones and cameras are unavailable for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
 LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
@@ -452,7 +452,7 @@ FunctionEnd
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; 手柄和麦克风的驱动 usbip-win2（见文件开头）：在启动服务、托盘之前装好
+  ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）：在启动服务、托盘之前装好
   !ifdef AIRHAND_USBIP_VERSION
     Call AirhandUsbipMissing
     ${If} $0 == 1
@@ -472,7 +472,7 @@ FunctionEnd
         airhand_usbip_asked:
       ${EndIf}
       ${If} $1 == 1
-        DetailPrint "Installing usbip-win2 ${AIRHAND_USBIP_VERSION} (the gamepad and microphone driver)…"
+        DetailPrint "Installing usbip-win2 ${AIRHAND_USBIP_VERSION} (the virtual USB device driver)…"
         InitPluginsDir
         File "/oname=$PLUGINSDIR\usbip-win2-setup.exe" "${AIRHAND_USBIP_SETUP}"
         ; 只装驱动和命令行工具（main、client），不装图形界面、SDK、调试符号；不重启。要重启时它也返回 0
@@ -662,6 +662,8 @@ FunctionEnd
   ${AndIf} $0 != "1"
     Delete "$INSTDIR\config.toml"
     Delete "$INSTDIR\config.toml.tmp"
+    Delete "$INSTDIR\airhand-privacy.png"
+    Delete "$INSTDIR\airhand-privacy.png.tmp"
     RMDir "$INSTDIR"
     ; 安装程序记下的安装位置和语言（Tauri 只在勾选"删除应用程序数据"时删除）
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
@@ -680,7 +682,7 @@ FunctionEnd
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（Tauri 同样只在勾选"删除应用程序数据"时删除；Airhand 不用它们，以防万一）。
+    ; Tauri 的应用数据目录（含当前用户的主页背景；升级时保留）。
     ; 要在上面按 SHCTX 删完之后再切换到当前用户
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"

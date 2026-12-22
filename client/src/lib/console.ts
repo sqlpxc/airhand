@@ -13,13 +13,17 @@ import type {
   Codec,
   Command,
   ConnectOptions,
+  DevicePresence,
   FileEntry,
   FileError,
   Problem,
+  ResumeToken,
+  SavedDevice,
   ServerState,
   SessionEvent,
   SessionInfo,
 } from "./api";
+import { validControlCode } from "./connection-form";
 import { FILE_ERRORS, type LocalFiles } from "./files";
 
 /** 读文件时抛出来的东西变成 FileError（不认识的当作读不了） */
@@ -30,15 +34,28 @@ import type { AvSyncStats } from "./avsync";
 import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
+import { rivBackend } from "./riv-module";
+
+/** 仅桌面版主窗口，坐标相对 WebView 的宽高。 */
+export interface VideoRect { x: number; y: number; w: number; h: number }
+export type NativeVideoStatus =
+  | { state: "prepared" }
+  | { state: "ready"; width: number; height: number }
+  | { state: "stats"; decodeMs: number; presentedFps: number }
+  | { state: "failed" };
 
 /** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
+  nativeVideo(generation: number, status: NativeVideoStatus): void;
+  screenOutput(generation: number, state: import("./api").CameraState): void;
   /** 第 stream 路画面的大小（像素）变了 */
-  size(stream: number, w: number, h: number): void;
+  size(stream: number, w: number, h: number, firstSeq?: number): void;
   /** 光标包（见 media.ts） */
   cursor(pkt: Uint8Array): void;
   /** 本机实际解不了这种格式 */
-  undecodable(codec: Codec): void;
+  undecodable(codec: Codec, rivVideo?: Codec): void;
+  /** 实际播放的 Worker 探测到的格式，用来协商 RIV 视频层。 */
+  rivDecoders(codecs: Codec[]): void;
   /** 解出了画面（之前的解码问题没了） */
   recovered(): void;
   /** 约每秒一次：平均解码耗时、音画同步 */
@@ -54,14 +71,17 @@ export interface MediaView {
   setAudio(port: MessagePort | null): void;
   /** 本机麦克风：采集它的音频线程的端口（见 mic.ts），Worker 编码之后发给被控端；null = 不发 */
   setMic(port: MessagePort | null): void;
+  setCamera(generation: number, port: MessagePort | null): void;
+  setScreenOutput(generation: number): void;
   /** 声音时钟（见 avsync.ts）：`localMs` 是主线程 performance.now() 的时基 */
   audioClock(hostUs: number, localMs: number, appliedMs: number): void;
   /** 请被控端给每一路画面编一个关键帧（例如刚切回这个会话）。和解码出错时 Worker 自己要的一起限流 */
   requestKeyframe(): void;
   /** 第 stream 路画面（多屏）画在 canvas 上：要看这一路之前交过去（之后主线程不能再画它） */
-  addCanvas(stream: number, canvas: HTMLCanvasElement): void;
+  addCanvas(stream: number, canvas: HTMLCanvasElement, firstSeq?: number): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
+  setNativeVideo(generation: number, rect: VideoRect | null, webDecoders?: Codec[]): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -70,7 +90,9 @@ type Incoming =
   | { type: "reply"; id: number; ok?: unknown; err?: Problem }
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
+  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus }
   | { type: "hostOnline"; code: number }
+  | { type: "devicePresence"; generation: number; online: number[]; offline: number[] }
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
@@ -90,10 +112,18 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>;
 }
 
+interface DeviceWatch {
+  server: string;
+  devices: { code: number; resume: ResumeToken }[];
+  update: (presence: DevicePresence) => void;
+  generation?: number;
+}
+
 /** 会话的一次连接（connect 时选的 ch） */
 interface Chan {
   /** connect 返回之后才知道 */
   sid: number | null;
+  view: MediaView | null;
   onEvent: (ev: SessionEvent) => void;
 }
 
@@ -107,6 +137,9 @@ const MAX_PENDING = 128;
 export class ConsoleLink {
   private readonly url: () => Promise<string>;
   private readonly worker: Worker;
+  private readonly pingTimer: ReturnType<typeof setInterval>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
   private connected = false;
   private retries = 0;
   private nextId = 1;
@@ -119,6 +152,8 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  private deviceWatch?: DeviceWatch;
+  private watchGeneration = 0;
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -132,15 +167,34 @@ export class ConsoleLink {
     this.url = url;
     this.worker = new ConsoleWorker();
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
+    void rivBackend.then((backend) => {
+      if (!backend || this.disposed) return;
+      try { this.post({ t: "riv", backend }); }
+      catch (error) { console.warn("can't share RIV decoder with Worker", error); }
+    });
     void this.open();
-    setInterval(() => void this.ping(), PING_MS);
+    this.pingTimer = setInterval(() => void this.ping(), PING_MS);
+  }
+
+  /** 不再使用的附加服务器：停止重试，释放 Worker 和它的 WebSocket。 */
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.pingTimer);
+    clearTimeout(this.retryTimer);
+    this.statusListeners.clear();
+    this.onlineListeners.clear();
+    this.worker.terminate();
+    this.onClose();
+    this.deviceWatch = undefined;
   }
 
   // ───────────────────────── 连接 ─────────────────────────
 
   private async open() {
     try {
-      this.post({ t: "open", url: await this.url() });
+      const url = await this.url();
+      if (!this.disposed) this.post({ t: "open", url });
     } catch (e) {
       console.warn("can't get the console's address", e);
       this.reopen();
@@ -148,9 +202,10 @@ export class ConsoleLink {
   }
 
   private reopen() {
+    if (this.disposed) return;
     const delay = Math.min(500 * 2 ** this.retries, RECONNECT_MAX_MS);
     this.retries++;
-    setTimeout(() => void this.open(), delay);
+    this.retryTimer = setTimeout(() => void this.open(), delay);
   }
 
   private onClose() {
@@ -210,7 +265,9 @@ export class ConsoleLink {
   }
 
   private setStatus(s: ServerState) {
+    const wasConnected = this.status.state === "connected";
     this.status = s;
+    if (this.deviceWatch && wasConnected !== (s.state === "connected")) this.setDeviceWatch(this.deviceWatch);
     for (const l of this.statusListeners) l(s);
   }
 
@@ -229,6 +286,7 @@ export class ConsoleLink {
   // ───────────────────────── 收到的 ─────────────────────────
 
   private onWorker(m: FromWorker) {
+    if (this.disposed) return;
     switch (m.t) {
       case "open": {
         this.connected = true;
@@ -248,13 +306,19 @@ export class ConsoleLink {
         this.views.get(m.id)?.cursor(m.pkt);
         return;
       case "size":
-        this.views.get(m.id)?.size(m.stream, m.w, m.h);
+        this.views.get(m.id)?.size(m.stream, m.w, m.h, m.firstSeq);
+        return;
+      case "rivDecoders":
+        this.views.get(m.id)?.rivDecoders(m.codecs);
         return;
       case "undecodable":
-        this.views.get(m.id)?.undecodable(m.codec);
+        this.views.get(m.id)?.undecodable(m.codec, m.rivVideo);
         return;
       case "recovered":
         this.views.get(m.id)?.recovered();
+        return;
+      case "screenOutput":
+        this.views.get(m.id)?.screenOutput(m.generation, m.state);
         return;
       case "stats":
         this.views.get(m.id)?.stats(m.decodeMs, m.sync);
@@ -294,9 +358,32 @@ export class ConsoleLink {
       case "event":
         this.onEvent(msg.ch, msg.event);
         return;
+      case "nativeVideo": {
+        const view = this.chans.get(msg.ch)?.view;
+        if (!view) return;
+        // 如果要启用只有原生能解的格式，先按新格式发 settings，再让 Worker 请求关键帧。
+        this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
+        if (msg.status.state === "prepared") {
+          this.post({ t: "nativePrepared", id: view.id, ch: msg.ch, generation: msg.generation });
+        }
+        return;
+      }
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
+      case "devicePresence": {
+        const watch = this.deviceWatch;
+        if (!watch || watch.generation === undefined || msg.generation !== watch.generation
+          || !Array.isArray(msg.online) || !Array.isArray(msg.offline)) return;
+        const online = new Set(msg.online);
+        const offline = new Set(msg.offline);
+        const presence = new Map<string, boolean>();
+        for (const { code } of watch.devices) {
+          if (online.has(code) !== offline.has(code)) presence.set(String(code), online.has(code));
+        }
+        watch.update(presence);
+        return;
+      }
       case "fileList":
         void this.answerList(msg.req, msg.path);
         return;
@@ -384,6 +471,50 @@ export class ConsoleLink {
     return () => void this.onlineListeners.delete(cb);
   }
 
+  watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void) {
+    const devices: DeviceWatch["devices"] = [];
+    const seen = new Set<string>();
+    for (const { server: address, code, resume } of saved) {
+      if (!server || address !== server || !validControlCode(code) || seen.has(code)
+        || !Array.isArray(resume) || resume.length !== 16
+        || !resume.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) continue;
+      seen.add(code);
+      devices.push({ code: Number(code), resume });
+      if (devices.length === 128) break;
+    }
+    const watch = { server, devices, update };
+    this.setDeviceWatch(watch);
+    return () => {
+      if (this.deviceWatch === watch) this.setDeviceWatch(undefined);
+    };
+  }
+
+  private nextWatchGeneration() {
+    this.watchGeneration = (this.watchGeneration + 1) >>> 0;
+    return this.watchGeneration;
+  }
+
+  private setDeviceWatch(watch: DeviceWatch | undefined) {
+    // 中转断开时本地 WebSocket 可能仍然连着。清除 Rust 端的订阅，避免离开列表后还重发旧凭证。
+    if (this.connected && this.deviceWatch?.generation !== undefined) {
+      const generation = this.nextWatchGeneration();
+      this.post({ t: "send", text: JSON.stringify({ cmd: "watchDevices", generation, devices: [] }) });
+    }
+    this.deviceWatch = watch;
+    if (!watch) return;
+    watch.generation = undefined;
+    watch.update(new Map());
+    const generation = this.nextWatchGeneration();
+    if (!watch.devices.length || !this.connected || this.status.state !== "connected") return;
+    // 修改主服务器时设置可能已经更新，原 WebSocket 却还没断开。用当前连接的
+    // appInfo 核对目标，不能用跨连接重试的 appInfo()，也不能把旧凭证发给新中转。
+    void this.call<AppInfo>("appInfo").then(({ server }) => {
+      if (watch !== this.deviceWatch || generation !== this.watchGeneration || server !== watch.server) return;
+      watch.generation = generation;
+      this.post({ t: "send", text: JSON.stringify({ cmd: "watchDevices", generation, devices: watch.devices }) });
+    }).catch(() => { /* 断开时清空，重连后再订阅 */ });
+  }
+
   view(canvas: HTMLCanvasElement, out: ViewOutput): MediaView {
     const id = this.nextView++;
     const offscreen = canvas.transferControlToOffscreen();
@@ -394,15 +525,18 @@ export class ConsoleLink {
       setSync: (on) => this.post({ t: "sync", id, on }),
       setAudio: (port) => this.post({ t: "audio", id, port }, port ? [port] : []),
       setMic: (port) => this.post({ t: "mic", id, port }, port ? [port] : []),
+      setCamera: (generation, port) => this.post({ t: "camera", id, generation, port }, port ? [port] : []),
+      setScreenOutput: (generation) => this.post({ t: "screenOutput", id, generation }),
       // Worker 的 performance.now() 从它自己创建时算起：换成绝对时间交过去
       audioClock: (hostUs, localMs, appliedMs) =>
         this.post({ t: "clock", id, hostUs, at: performance.timeOrigin + localMs, appliedMs }),
       requestKeyframe: () => this.post({ t: "keyframe", id }),
-      addCanvas: (stream, canvas) => {
+      addCanvas: (stream, canvas, firstSeq) => {
         const offscreen = canvas.transferControlToOffscreen();
-        this.post({ t: "canvas", id, stream, canvas: offscreen }, [offscreen]);
+        this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
+      setNativeVideo: (generation, rect, webDecoders) => this.post({ t: "nativeVideo", id, generation, rect, webDecoders }),
       dispose: () => {
         this.views.delete(id);
         this.post({ t: "drop", id });
@@ -419,7 +553,7 @@ export class ConsoleLink {
     mode: "online" | "offline" = "online",
   ): Promise<SessionInfo> {
     const ch = this.nextCh++;
-    const chan: Chan = { sid: null, onEvent };
+    const chan: Chan = { sid: null, view, onEvent };
     this.chans.set(ch, chan);
     // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
     if (view) this.post({ t: "bind", ch, id: view.id });

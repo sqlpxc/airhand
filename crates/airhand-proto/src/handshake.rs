@@ -226,10 +226,145 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
-    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
-    /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
-    #[cbor(n(7), skip_if = "crate::session::is_false")]
-    pub terminal: bool,
+    /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
+    #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
+    pub mode: SessionMode,
+    /// 只在建立会话时商定。省略仍按时延自动选路。
+    #[n(8)]
+    pub route: Option<RoutePolicy>,
+    /// 独立扩展屏相对本机桌面的位置。单独追加，旧被控端仍能读原来的 [4, 宽, 高]。
+    #[n(9)]
+    pub extension_position: Option<ExtensionPosition>,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutePolicy {
+    #[default]
+    #[n(0)]
+    Auto,
+    #[n(1)]
+    PreferDirect,
+    #[n(2)]
+    RelayOnly,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionPosition {
+    #[default]
+    #[n(0)]
+    Right,
+    #[n(1)]
+    Left,
+    #[n(2)]
+    Above,
+    #[n(3)]
+    Below,
+}
+
+/// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct ExtensionResolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ExtensionResolution {
+    pub fn valid(self) -> bool {
+        (320..=8192).contains(&self.width)
+            && (320..=8192).contains(&self.height)
+            && self.width * self.height <= 8192 * 4320
+    }
+}
+
+/// 一次只允许一个明确的设备操作，不接受命令行或额外参数。不认识的操作必须拒绝。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Deserialize)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceAction {
+    #[n(0)]
+    LockScreen,
+    #[n(1)]
+    Restart,
+    #[n(2)]
+    Shutdown,
+    /// 在 Android 上显示系统电源菜单，不等于关机。
+    #[n(3)]
+    PowerMenu,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数，扩展屏用 [4, 宽, 高]，设备操作用 [5, 操作]：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Desktop,
+    Terminal,
+    Application,
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
+    /// 只传独立扩展屏，不在启动中或失败后回退到主屏。
+    Extension(ExtensionResolution),
+    /// 仅限已配对的双方，解开本次握手的 Confirm 后执行一次，返回结果就结束。
+    DeviceAction(DeviceAction),
+}
+
+impl SessionMode {
+    fn is_desktop(&self) -> bool {
+        *self == Self::Desktop
+    }
+}
+
+impl<C> Encode<C> for SessionMode {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match self {
+            Self::Desktop => e.bool(false)?,
+            Self::Terminal => e.bool(true)?,
+            Self::Application => e.u8(2)?,
+            Self::ViewOnly => e.u8(3)?,
+            Self::Extension(size) => e.array(3)?.u8(4)?.u32(size.width)?.u32(size.height)?,
+            Self::DeviceAction(action) => e.array(2)?.u8(5)?.encode(action)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for SessionMode {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == minicbor::data::Type::Bool {
+            return Ok(if d.bool()? {
+                Self::Terminal
+            } else {
+                Self::Desktop
+            });
+        }
+        if d.datatype()? == minicbor::data::Type::Array {
+            return match (d.array()?, d.u8()?) {
+                (Some(3), 4) => Ok(Self::Extension(ExtensionResolution {
+                    width: d.u32()?,
+                    height: d.u32()?,
+                })),
+                (Some(2), 5) => Ok(Self::DeviceAction(d.decode()?)),
+                _ => Err(minicbor::decode::Error::message("unknown session mode")),
+            };
+        }
+        match d.u8()? {
+            2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
+            _ => Err(minicbor::decode::Error::message("unknown session mode")),
+        }
+    }
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -250,8 +385,10 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
-        /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
+        /// 要的是终端会话，被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
+        ApplicationUnavailable = 3 => "applicationUnavailable",
+        ExtensionUnavailable = 4 => "extensionUnavailable",
     }
 }
 

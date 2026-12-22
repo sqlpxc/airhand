@@ -2,7 +2,6 @@ package app.airhand.android.ui
 
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
@@ -29,7 +28,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -40,6 +42,7 @@ import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
+import app.airhand.android.ui.phone.SettingsCategory
 import app.airhand.android.ui.phone.SettingsTab
 import app.airhand.android.ui.phone.ShareTab
 import app.airhand.android.ui.session.SessionActivity
@@ -59,7 +62,7 @@ import kotlinx.coroutines.withContext
  *
  * 从电视的桌面打开（或者在电视上点了手机图标）时转到 [TvActivity]。
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : AirhandActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,13 +72,18 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
-        intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
+        tab.intValue = savedInstanceState?.getInt(EXTRA_TAB) ?: intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
         enableEdgeToEdge()
         setContent {
             AirhandTheme {
                 PhoneHome(tab.intValue) { tab.intValue = it }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(EXTRA_TAB, tab.intValue)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -99,13 +107,14 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val host by HostState.flow.collectAsState()
     val session by app.session.collectAsState()
     val terminal by app.terminal.collectAsState()
+    var category by rememberSaveable { mutableStateOf(SettingsCategory.VIDEO) }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面
     LaunchedEffect(session) {
         val s = session ?: return@LaunchedEffect
         var opened = false
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
+            if (p is RemoteSession.Phase.Live && !opened && s.server == app.controller.address) {
                 opened = true
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
@@ -115,10 +124,9 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     // 远程终端也一样：连上了（或者等的电脑上线了）打开终端界面
     LaunchedEffect(terminal) {
         val s = terminal ?: return@LaunchedEffect
-        var opened = false
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
-                opened = true
+            if (p is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s && s.server == app.controller.address) {
+                s.presented = true
                 ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
             }
         }
@@ -150,7 +158,10 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             withDismissAction = true,
             duration = SnackbarDuration.Long,
         )
-        if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
+        if (r == SnackbarResult.ActionPerformed) {
+            category = SettingsCategory.ABOUT
+            onTab(MainActivity.TAB_SETTINGS)
+        }
     }
 
     Scaffold(
@@ -186,8 +197,11 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val m = Modifier.padding(padding)
         when (tab) {
             MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
-            else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
+            else -> ConnectTab(m, snackbar, onOpenSettings = {
+                category = SettingsCategory.NETWORK_DEVICE
+                onTab(MainActivity.TAB_SETTINGS)
+            })
         }
     }
 }

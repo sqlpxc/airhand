@@ -1,9 +1,12 @@
 // "我的设备"的列表操作（纯函数）。保存在 config.toml 的 [[device]] 里（见 Rust 端 devices.rs），
 // 每次变化都把整个列表交给 api.saveDevices（见 actions.ts）。
-import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api";
+import type { MouseMode, Platform, QualitySettings, ResumeToken, SavedDevice } from "./api";
 
 /** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
 export const MAX_DEVICES = 50;
+
+export type DeviceId = Pick<SavedDevice, "server" | "code">;
+export const sameDevice = (a: DeviceId, b: DeviceId) => a.server === b.server && a.code === b.code;
 
 /** 控制码显示成 "123 456" */
 export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
@@ -32,14 +35,23 @@ export function primaryLanAddress(addresses: string[]): string | null {
 /** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
 export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() || fmtCode(d.code);
 
+/** 历史记录只有系统名称，Linux 上可能是发行版的 PRETTY_NAME（例如 Ubuntu 24.04 LTS）。 */
+export function devicePlatform(os: string): Platform | "unknown" {
+  if (/android/i.test(os)) return "android";
+  if (/\b(ios|ipados|iphone|ipad)\b/i.test(os)) return "ios";
+  if (/\b(mac|macos|macintosh|os x|darwin|apple)\b/i.test(os)) return "mac";
+  if (/\bwin(dows|32|64|\d+|\b)/i.test(os)) return "windows";
+  if (/linux|ubuntu|debian|fedora|centos|red hat|suse|manjaro|nixos|pop!_os|deepin|kylin|统信|麒麟|\b(arch|mint|uos|rhel)\b/i.test(os)) return "linux";
+  return "unknown";
+}
+
 /** 最近连过的在前面 */
 export const sortDevices = (list: SavedDevice[]) => [...list].sort((a, b) => b.lastUsed - a.lastUsed);
 
 /** 连上了：记下（或更新）这台电脑。自己起的名字保留，对方的名字、系统、凭证、画质、鼠标模式用这次的 */
 export function remember(
   list: SavedDevice[],
-  seen: {
-    code: string;
+  seen: DeviceId & {
     name: string;
     os: string;
     resume: ResumeToken | null;
@@ -51,8 +63,9 @@ export function remember(
   },
   now: number,
 ): SavedDevice[] {
-  const old = list.find((d) => d.code === seen.code);
+  const old = list.find((d) => sameDevice(d, seen));
   const d: SavedDevice = {
+    server: seen.server,
     code: seen.code,
     alias: old?.alias ?? null,
     name: seen.name.trim() || old?.name || "",
@@ -62,36 +75,43 @@ export function remember(
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
+    // 只在用户更改时更新，连接和重连（包括终端、扩展屏）不覆盖。
+    autoPrivacy: old?.autoPrivacy ?? false,
+    autoHostMute: old?.autoHostMute ?? false,
+    viewStyle: old?.viewStyle ?? null,
+    virtualDisplay: old?.virtualDisplay ?? null,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
     authCode: seen.authCode ?? old?.authCode ?? null,
   };
-  return sortDevices([d, ...list.filter((x) => x.code !== seen.code)]).slice(0, MAX_DEVICES);
+  return restoreDevice(list, d);
 }
 
 /** 更新设备名或会话偏好（列表里没有就什么也不变） */
 export function patchDevice(
   list: SavedDevice[],
-  code: string,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand">>,
+  id: DeviceId,
+  patch: Partial<Pick<SavedDevice,
+    "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy" | "autoHostMute" | "viewStyle" | "virtualDisplay"
+  >>,
 ) {
-  if (!list.some((d) => d.code === code)) return list;
-  return list.map((d) => (d.code === code ? { ...d, ...patch } : d));
+  if (!list.some((d) => sameDevice(d, id))) return list;
+  return list.map((d) => (sameDevice(d, id) ? { ...d, ...patch } : d));
 }
 
 /** 重命名：和对方的设备名一样、或者清空，就是不另起名字 */
-export function renameDevice(list: SavedDevice[], code: string, name: string) {
-  const d = list.find((x) => x.code === code);
+export function renameDevice(list: SavedDevice[], id: DeviceId, name: string) {
+  const d = list.find((x) => sameDevice(x, id));
   if (!d) return list;
   const n = name.trim();
-  return patchDevice(list, code, { alias: n && n !== d.name ? n : null });
+  return patchDevice(list, id, { alias: n && n !== d.name ? n : null });
 }
 
-export const forgetDevice = (list: SavedDevice[], code: string) => list.filter((d) => d.code !== code);
+export const forgetDevice = (list: SavedDevice[], id: DeviceId) => list.filter((d) => !sameDevice(d, id));
 
 /** 撤销移除：放回原来的位置（按最后连接时间） */
 export const restoreDevice = (list: SavedDevice[], d: SavedDevice) =>
-  sortDevices([d, ...list.filter((x) => x.code !== d.code)]).slice(0, MAX_DEVICES);
+  sortDevices([d, ...forgetDevice(list, d)]).slice(0, MAX_DEVICES);
 
 /** 搜索：名字（不分大小写）或控制码（可以带空格） */
 export function matchDevice(d: SavedDevice, query: string): boolean {

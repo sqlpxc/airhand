@@ -9,29 +9,32 @@
 //!   * **内存**：BGRA 直接转换进 MF 缓冲区（NV12），编码器自己再传到显卡上。
 
 use std::mem::ManuallyDrop;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{Codec, EncoderInfo};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::IDXGIAdapter1;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
-use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
-use crate::host::capture::{D3dSource, GpuFrame};
+use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types, av1};
+use crate::host::capture::{
+    D3dSource, GpuFrame, Rotation, adapter_luid, create_device, hardware_adapters,
+};
 
 fn subtype(c: Codec) -> GUID {
     match c {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
-        Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
-        Codec::AV1 => MFVideoFormat_AV1,
+        Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
 }
 
@@ -66,9 +69,20 @@ fn ensure_init() -> Result<()> {
 }
 
 fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
-    if ensure_init().is_err() {
-        return Vec::new();
-    }
+    enum_mfts(codec, None).unwrap_or_default()
+}
+
+/// `MFTEnumEx` 列的是整机的编码器，返回的 IMFActivate 不一定带显卡的 LUID。
+/// 要找某一块卡上的编码器，按 `MFTEnum2` 的约定把 LUID 当作 8 字节的 blob 传进去。
+fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    ensure!(
+        !matches!(codec, Codec::AV1High | Codec::Riv),
+        "MFT input is NV12"
+    );
+    ensure_init()?;
+    let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: subtype(codec),
@@ -76,30 +90,141 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
     let mut pp: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut n = 0u32;
     unsafe {
-        if MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            None,
-            Some(&output),
-            &mut pp,
-            &mut n,
-        )
-        .is_err()
-            || pp.is_null()
-        {
-            return Vec::new();
+        if let Some(luid) = luid {
+            // 早期的 Windows 10 没有这个入口，延迟加载前先检查（同 mf_available）。
+            let module = GetModuleHandleW(windows::core::w!("mfplat.dll"))?;
+            ensure!(
+                GetProcAddress(module, windows::core::s!("MFTEnum2")).is_some(),
+                "MFTEnum2 is unavailable"
+            );
+            let mut attrs = None;
+            MFCreateAttributes(&mut attrs, 1)?;
+            let attrs = attrs.context("MFCreateAttributes returned null")?;
+            attrs.SetBlob(&MFT_ENUM_ADAPTER_LUID, &luid.to_le_bytes())?;
+            MFTEnum2(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&output),
+                &attrs,
+                &mut pp,
+                &mut n,
+            )?;
+        } else {
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&output),
+                &mut pp,
+                &mut n,
+            )?;
+        }
+        if pp.is_null() {
+            return Ok(Vec::new());
         }
         let list = std::slice::from_raw_parts_mut(pp, n as usize)
             .iter_mut()
             .filter_map(Option::take)
             .collect();
         CoTaskMemFree(Some(pp as *const _));
-        list
+        Ok(list)
     }
 }
 
+/// 虚拟显示器选卡和会话能力探测共用。用这块卡自己的 D3D11 纹理试编，不回退到内存或别的显卡。
+pub(crate) fn probe_adapter(adapter: &IDXGIAdapter1, codec: Codec) -> Result<bool> {
+    let encoders = enum_mfts(codec, Some(adapter_luid(adapter)?))?;
+    if encoders.is_empty() {
+        return Ok(false);
+    }
+    let (device, ctx, video) = create_device(adapter)?;
+    if !video {
+        return Ok(false);
+    }
+    let source = Arc::new(D3dSource::new(device, ctx)?);
+    probe_encoders(encoders, codec, Some(source))?;
+    Ok(true)
+}
+
+/// 只试指定格式的硬件 MFT，不能把 Encoder::new 回退成功的 H.264 当成 AV1。
+fn probe_encoders(
+    encoders: Vec<IMFActivate>,
+    codec: Codec,
+    source: Option<Arc<D3dSource>>,
+) -> Result<()> {
+    let (w, h) = (1280, 720);
+    let frame = source
+        .map(|src| GpuFrame::new(src, w, h, Rotation::None))
+        .transpose()?;
+    MfEncoder::open_first(encoders, codec, w, h, 30, 3000, frame.as_ref()).map(drop)
+}
+
 pub fn has_hardware(codec: Codec) -> bool {
-    !enum_hardware(codec).is_empty()
+    if codec != Codec::AV1 {
+        return !enum_hardware(codec).is_empty();
+    }
+    // Intel UHD 等只有 AV1 解码能力的显卡也可能注册 AV1 编码器（#92）。
+    // available_codecs 缓存结果。只在首次协商时试编，不让卡在显卡驱动里的调用堵住握手。
+    match probe_av1_with_timeout() {
+        Ok(supported) => supported,
+        Err(e) => {
+            tracing::warn!("not offering AV1 hardware encoding: {e:#}");
+            false
+        }
+    }
+}
+
+fn probe_av1_with_timeout() -> Result<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("airhand-av1-probe".into())
+        .spawn(move || {
+            let _ = tx.send(probe_av1());
+        })?;
+    rx.recv_timeout(Duration::from_secs(3))
+        .context("waiting for the AV1 encoder probe")?
+}
+
+fn probe_av1() -> Result<bool> {
+    let encoders = enum_mfts(Codec::AV1, None)?;
+    if encoders.is_empty() {
+        return Ok(false);
+    }
+    let adapters = hardware_adapters().unwrap_or_default();
+    probe_av1_paths(&adapters, probe_adapter, || {
+        probe_encoders(encoders, Codec::AV1, None)
+    })?;
+    Ok(true)
+}
+
+fn probe_av1_paths<T>(
+    adapters: &[(String, T)],
+    mut gpu: impl FnMut(&T, Codec) -> Result<bool>,
+    memory: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // 和实际编码一样，优先 GPU 零拷贝。一块卡失败不代表另一块也不行。
+    for (name, adapter) in adapters {
+        match gpu(adapter, Codec::AV1) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => tracing::debug!(gpu = name, "AV1 GPU probe failed: {e:#}"),
+        }
+    }
+    // 旧系统可能没有 MFTEnum2，有的硬件编码器也只能收内存里的画面。
+    memory()
+}
+
+/// 首帧和请求恢复时都必须拿到能独立解码的 AV1 关键帧。不能只信 MFT 的 CleanPoint 标志：
+/// 冒烟测试的输出不会发送，之后的关键帧也必须自带序列头。
+fn av1_keyframe(output: Option<EncodedFrame>) -> Result<EncodedFrame> {
+    let mut frame = output.context("the AV1 encoder produced no output")?;
+    ensure!(
+        av1::is_keyframe(&frame.data),
+        "the AV1 encoder didn't produce a keyframe with a sequence header"
+    );
+    frame.key = true;
+    Ok(frame)
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -152,12 +277,23 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
     }
 }
 
 fn pack(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | lo as u64
+}
+
+/// Intel 的 H.264 MFT 在恒定码率下会用零把静止画面也填到接近每帧的预算。
+/// Annex-B 的 NAL 内部有防竞争字节，不可能有连续三个零。保守地留下两个，
+/// 其余帧尾填充不复制、不计入补画质的大小，也不发给控制端。
+fn without_cbr_padding(codec: Codec, data: &[u8]) -> &[u8] {
+    if codec != Codec::H264 || !matches!(data, [0, 0, 1, ..] | [0, 0, 0, 1, ..]) {
+        return data;
+    }
+    let zeros = data.iter().rev().take_while(|&&b| b == 0).count();
+    &data[..data.len() - zeros.saturating_sub(2)]
 }
 
 // ───────────────────────────── GPU 零拷贝 ─────────────────────────────
@@ -168,21 +304,26 @@ const GPU_TARGETS: usize = 3;
 /// GPU 零拷贝：采集的纹理（BGRA，没有旋转过）在同一个设备上用视频处理器缩放、旋转、转成 NV12（BT.709 有限范围，
 /// 和内存那条路一样），直接交给编码器。
 pub(crate) struct GpuInput {
-    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
-    source: u64,
     manager: IMFDXGIDeviceManager,
-    video_device: ID3D11VideoDevice,
-    video_ctx: ID3D11VideoContext,
-    proc_enum: ID3D11VideoProcessorEnumerator,
-    processor: ID3D11VideoProcessor,
+    blit: VideoBlit,
     targets: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     next: usize,
 }
 
-impl GpuInput {
+/// 同一条 D3D11 缩放、旋转路径。MFT 要 NV12；RIV 在分析桌面前必须保留 BGRA。
+pub(super) struct VideoBlit {
+    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
+    source: u64,
+    video_device: ID3D11VideoDevice,
+    video_ctx: ID3D11VideoContext,
+    proc_enum: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+}
+
+impl VideoBlit {
     /// 处理 `g` 这样的画面（同一路采集、同样的尺寸和旋转方向），输出 `w`×`h`。
     /// 显卡的视频处理器不支持需要的格式、旋转时出错
-    pub(crate) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
+    pub(super) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8, format: DXGI_FORMAT) -> Result<Self> {
         let d3d: &D3dSource = g.d3d();
         let (in_w, in_h) = g.texture_size();
         let degrees = g.rotation_degrees();
@@ -211,9 +352,9 @@ impl GpuInput {
             if input & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT.0 as u32 == 0 {
                 bail!("the video processor can't read BGRA");
             }
-            let output = proc_enum.CheckVideoProcessorFormat(DXGI_FORMAT_NV12)?;
+            let output = proc_enum.CheckVideoProcessorFormat(format)?;
             if output & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
-                bail!("the video processor can't write NV12");
+                bail!("the video processor can't write {format:?}");
             }
             if degrees != 0 {
                 let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
@@ -274,7 +415,8 @@ impl GpuInput {
                 };
                 video_ctx.VideoProcessorSetStreamRotation(vp, 0, true, r);
             }
-            // 桌面是全范围的 sRGB；输出 BT.709 有限范围（和内存那条路、控制端的解码器一致）
+            // 缩放 BGRA 时保留全范围 RGB；转 NV12 时输出 BT.709 有限范围。
+            let rgb = format == DXGI_FORMAT_B8G8R8A8_UNORM;
             match video_ctx.cast::<ID3D11VideoContext1>() {
                 Ok(c1) => {
                     c1.VideoProcessorSetStreamColorSpace1(
@@ -284,7 +426,11 @@ impl GpuInput {
                     );
                     c1.VideoProcessorSetOutputColorSpace1(
                         vp,
-                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                        if rgb {
+                            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                        } else {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                        },
                     );
                 }
                 Err(_) => {
@@ -294,55 +440,50 @@ impl GpuInput {
                         _bitfield: (1 << 2) | (1 << 4),
                     };
                     video_ctx.VideoProcessorSetStreamColorSpace(vp, 0, &rgb_full);
-                    video_ctx.VideoProcessorSetOutputColorSpace(vp, &bt709_limited);
+                    video_ctx.VideoProcessorSetOutputColorSpace(
+                        vp,
+                        if rgb { &rgb_full } else { &bt709_limited },
+                    );
                 }
             }
 
-            let mut targets = Vec::with_capacity(GPU_TARGETS);
-            for _ in 0..GPU_TARGETS {
-                let tex = nv12_texture(d3d.device(), w, h)?;
-                let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                    },
-                };
-                let mut view = None;
-                video_device
-                    .CreateVideoProcessorOutputView(&tex, &proc_enum, &desc, Some(&mut view))
-                    .context("CreateVideoProcessorOutputView")?;
-                let view = view.ok_or_else(|| anyhow!("the output view is null"))?;
-                targets.push((tex, view));
-            }
-
-            let mut token = 0u32;
-            let mut manager = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)
-                .context("MFCreateDXGIDeviceManager")?;
-            let manager = manager.ok_or_else(|| anyhow!("the device manager is null"))?;
-            manager
-                .ResetDevice(d3d.device(), token)
-                .context("IMFDXGIDeviceManager::ResetDevice")?;
             Ok(Self {
                 source: g.source(),
-                manager,
                 video_device,
                 video_ctx,
                 proc_enum,
                 processor,
-                targets,
-                next: 0,
             })
         }
     }
 
-    /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
-    pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+    pub(super) fn output_view(
+        &self,
+        tex: &ID3D11Texture2D,
+    ) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        unsafe {
+            self.video_device
+                .CreateVideoProcessorOutputView(tex, &self.proc_enum, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.ok_or_else(|| anyhow!("the output view is null"))
+    }
+
+    pub(super) fn render(
+        &self,
+        g: &GpuFrame,
+        out_view: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
         if g.source() != self.source {
             bail!("the frame comes from another capture device");
         }
-        let (tex, out_view) = &self.targets[self.next];
-        self.next = (self.next + 1) % self.targets.len();
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -378,6 +519,42 @@ impl GpuInput {
             ManuallyDrop::drop(&mut stream.pInputSurface);
             r.context("VideoProcessorBlt")?;
         }
+        Ok(())
+    }
+}
+
+impl GpuInput {
+    pub(crate) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
+        let blit = VideoBlit::new(g, w, h, fps, DXGI_FORMAT_NV12)?;
+        let mut targets = Vec::with_capacity(GPU_TARGETS);
+        for _ in 0..GPU_TARGETS {
+            let tex = nv12_texture(g.d3d().device(), w, h)?;
+            let view = blit.output_view(&tex)?;
+            targets.push((tex, view));
+        }
+        unsafe {
+            let mut token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)
+                .context("MFCreateDXGIDeviceManager")?;
+            let manager = manager.ok_or_else(|| anyhow!("the device manager is null"))?;
+            manager
+                .ResetDevice(g.d3d().device(), token)
+                .context("IMFDXGIDeviceManager::ResetDevice")?;
+            Ok(Self {
+                manager,
+                blit,
+                targets,
+                next: 0,
+            })
+        }
+    }
+
+    /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
+    pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+        let (tex, out_view) = &self.targets[self.next];
+        self.next = (self.next + 1) % self.targets.len();
+        self.blit.render(g, out_view)?;
         Ok(tex.clone())
     }
 }
@@ -473,8 +650,24 @@ impl MfEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
+        // GPU 零拷贝和虚拟显示器选卡用同一套枚举。旧系统不能按显卡枚举时仍按原来的方式试。
+        let encoders = gpu
+            .and_then(|g| enum_mfts(codec, Some(g.d3d().luid())).ok())
+            .unwrap_or_else(|| enum_hardware(codec));
+        Self::open_first(encoders, codec, w, h, fps, kbps, gpu)
+    }
+
+    fn open_first(
+        encoders: Vec<IMFActivate>,
+        codec: Codec,
+        w: u32,
+        h: u32,
+        fps: u8,
+        kbps: u32,
+        gpu: Option<&GpuFrame>,
+    ) -> Result<Self> {
         let mut last_err = anyhow!("no hardware encoder available");
-        for activate in enum_hardware(codec) {
+        for activate in encoders {
             let name = friendly_name(&activate);
             // GPU 零拷贝只能用同一块显卡上的编码器（不知道在哪块显卡上的也试试）
             if let Some(g) = gpu
@@ -600,7 +793,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?
                 }
-                Codec::AV1 | Codec::Unknown(_) => {}
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => {}
             }
             transform
                 .SetOutputType(0, &out, 0)
@@ -830,6 +1023,18 @@ impl MfEncoder {
 
     /// 交给编码器一帧，等它编完
     fn submit(&mut self, sample: IMFSample, force_key: bool) -> Result<Option<EncodedFrame>> {
+        let frame = self.process_sample(sample, force_key)?;
+        if force_key && self.info.codec == Codec::AV1 {
+            return av1_keyframe(frame).map(Some);
+        }
+        Ok(frame)
+    }
+
+    fn process_sample(
+        &mut self,
+        sample: IMFSample,
+        force_key: bool,
+    ) -> Result<Option<EncodedFrame>> {
         let ltr = std::mem::take(&mut self.next_ltr);
         if let Some(api) = &self.codec_api {
             unsafe {
@@ -927,7 +1132,8 @@ impl MfEncoder {
             let mut ptr = std::ptr::null_mut();
             let mut len = 0u32;
             buf.Lock(&mut ptr, None, Some(&mut len))?;
-            let mut data = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+            let bytes = std::slice::from_raw_parts(ptr, len as usize);
+            let mut data = without_cbr_padding(self.info.codec, bytes).to_vec();
             buf.Unlock()?;
             let clean = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
             // 低 16 位：这一帧标进了哪个槽位（0xFFFF：没有标）；高 16 位：参考了哪些槽位
@@ -943,7 +1149,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
-                Codec::AV1 | Codec::Unknown(_) => clean,
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => clean,
             };
             // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
@@ -951,7 +1157,7 @@ impl MfEncoder {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
                     Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
                     // AV1 编码器会在关键帧中自带 Sequence Header OBU
-                    Codec::AV1 | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -1038,36 +1244,73 @@ impl Drop for MfEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::capture::{Rotation, create_device};
-    use std::sync::Arc;
-    use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
-    };
+
+    #[test]
+    fn registered_av1_encoder_must_work_on_at_least_one_input_path() {
+        let adapters = [("UHD".into(), 0), ("discrete".into(), 1)];
+        let probe = |&id: &u8, codec| {
+            assert_eq!(codec, Codec::AV1);
+            if id == 0 {
+                bail!("registered but unusable");
+            }
+            Ok(true)
+        };
+        // 只有核显，两个输入路径都打不开 MFT（#92）。独显可用时则保留 AV1。
+        assert!(probe_av1_paths(&adapters[..1], probe, || bail!("no encoder")).is_err());
+        probe_av1_paths(&adapters, probe, || panic!("unnecessary fallback")).unwrap();
+        // 没有零拷贝路径或不能按 LUID 枚举，内存输入仍可用。
+        probe_av1_paths(&adapters, |_, _| Ok(false), || Ok(())).unwrap();
+        probe_av1_paths(&[], probe, || Ok(())).unwrap();
+    }
+
+    #[test]
+    fn av1_requires_a_keyframe_with_headers_even_when_marked_clean() {
+        let clean = |data: &[u8]| {
+            Some(EncodedFrame {
+                data: data.to_vec(),
+                key: true,
+                ltr: None,
+            })
+        };
+        assert!(av1_keyframe(None).is_err());
+        assert!(av1_keyframe(clean(&[])).is_err());
+        assert!(av1_keyframe(clean(&[0x32, 1, 0x10])).is_err()); // 没有序列头
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0])).is_err()); // 只有序列头
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0, 0x32, 1, 0x20])).is_err()); // 帧间帧
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0, 0x32, 2, 0x10])).is_err()); // 截断
+        // 反过来，码流确实有序列头和关键帧就不依赖 CleanPoint。
+        let frame = EncodedFrame {
+            data: vec![0x12, 0, 0x0a, 1, 0, 0x32, 1, 0x10],
+            ..Default::default()
+        };
+        assert!(av1_keyframe(Some(frame)).unwrap().key);
+    }
+
+    #[test]
+    fn only_h264_annex_b_tail_padding_is_removed() {
+        // 保留帧内的起始码和防竞争字节，也不动只有一两个零的短尾。
+        let frame = [0, 0, 0, 1, 9, 0xf0, 0, 0, 1, 0x41, 0x80, 0, 0, 3, 0, 0];
+        for data in [&frame[..], &frame[1..]] {
+            assert_eq!(without_cbr_padding(Codec::H264, data), data);
+            let mut padded = data.to_vec();
+            padded.resize(300_000, 0);
+            assert_eq!(without_cbr_padding(Codec::H264, &padded), data);
+            for codec in [Codec::H265, Codec::AV1] {
+                assert_eq!(without_cbr_padding(codec, &padded), padded);
+            }
+        }
+        let other = [0, 0, 0, 5, 0x41, 0x80, 0, 0, 0];
+        assert_eq!(without_cbr_padding(Codec::H264, &other), other);
+    }
 
     /// 每块显卡（不含软件渲染）上带视频支持的设备。没有显卡的机器上为空
     fn sources() -> Vec<(String, Arc<D3dSource>)> {
         let mut out = Vec::new();
-        unsafe {
-            let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
-                return out;
-            };
-            let mut i = 0;
-            while let Ok(adapter) = factory.EnumAdapters1(i) {
-                i += 1;
-                let Ok(desc) = adapter.GetDesc1() else {
-                    continue;
-                };
-                if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                    continue;
-                }
-                let name = String::from_utf16_lossy(&desc.Description)
-                    .trim_end_matches('\0')
-                    .to_string();
-                match create_device(&adapter) {
-                    Ok((d, c, true)) => out.push((name, Arc::new(D3dSource::new(d, c).unwrap()))),
-                    Ok(_) => println!("{name}: no video support"),
-                    Err(e) => println!("{name}: {e:#}"),
-                }
+        for (name, adapter) in hardware_adapters().unwrap_or_default() {
+            match create_device(&adapter) {
+                Ok((d, c, true)) => out.push((name, Arc::new(D3dSource::new(d, c).unwrap()))),
+                Ok(_) => println!("{name}: no video support"),
+                Err(e) => println!("{name}: {e:#}"),
             }
         }
         out

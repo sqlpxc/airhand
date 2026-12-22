@@ -1,0 +1,5 @@
+{
+  "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEvpKWpszAqM0Q3FJAz7TRKgy+G/puES/ftypobt6R8dBJkBdHqGBKIg6DBwN3yHCiBa2QrCrNUDQ/55jKrcD3Rg==",
+  "payload": "{\"format\":\"airhand-update-v1\",\"repo\":\"sqlpxc/airhand\",\"version\":\"1.2.3\",\"prerelease\":false,\"assets\":{\"Airhand-1.2.3-x64-Win-Installer.exe\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},\"Airhand_1.2.3_macos-arm64.dmg\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},\"Airhand_1.2.3_macos-x64.dmg\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},\"Airhand_1.2.3_linux-x64.deb\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},\"Airhand_1.2.3_linux-arm64.deb\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"},\"Airhand_1.2.3_android.apk\":{\"size\":3,\"sha256\":\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"}}}",
+  "signature": "MEUCIQDI45mYrTTgghJcO/p9Q63bhlkt5OBIYItFE+77qev6XwIgLrp1Em101B2W/CGN7eoVgZg5XPuUIHBrlJ3//mvl+0E="
+}

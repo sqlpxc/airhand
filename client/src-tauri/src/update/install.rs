@@ -16,14 +16,17 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
-use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
+use super::{
+    ASSET_SUFFIX, Asset, Channel, GhRelease, Release, UpdateProblem, manifest, pick, sum_of,
+};
 
 /// 下载目录的前缀（见 [`download_root`]）
 pub(super) const DIR_PREFIX: &str = "airhand-update-";
 /// 安装包不会有这么大：超过了就不是它
-const MAX_SIZE: u64 = 512 << 20;
+pub(super) const MAX_SIZE: u64 = 512 << 20;
 
 /// 这一份 Airhand 怎么装新版本
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +45,9 @@ pub enum Target {
     /// Linux：用 deb 装的，这是装好的程序（`/usr/bin/airhand`）
     #[cfg(target_os = "linux")]
     Deb(PathBuf),
+    /// 测试重试流程，不实际运行安装包
+    #[cfg(test)]
+    Decline,
 }
 
 impl Target {
@@ -123,9 +129,9 @@ fn describe(e: ureq::Error) -> String {
     match e {
         // 不登录的 API 每个 IP 每小时 60 次
         ureq::Error::StatusCode(c @ (403 | 429)) => {
-            format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
+            format!("request refused (HTTP {c}, rate limited?), try again later")
         }
-        ureq::Error::StatusCode(c) => format!("GitHub answered HTTP {c}"),
+        ureq::Error::StatusCode(c) => format!("HTTP {c}"),
         e => e.to_string(),
     }
 }
@@ -135,20 +141,23 @@ pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
     channel: Channel,
+    proxy: &str,
 ) -> Result<Vec<GhRelease>, String> {
     let url = match channel {
         Channel::Stable => format!("https://api.github.com/repos/{repo}/releases/latest"),
         Channel::Prerelease => format!("https://api.github.com/repos/{repo}/releases?per_page=30"),
     };
     let resp = agent
-        .get(&url)
+        .get(format!("{proxy}{url}"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call();
     let mut resp = match resp {
         Ok(r) => r,
         // 还没有正式版
-        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
+        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable && proxy.is_empty() => {
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(describe(e)),
     };
     let text = resp
@@ -162,6 +171,52 @@ pub(super) fn releases(
         Channel::Prerelease => serde_json::from_str::<Vec<GhRelease>>(&text),
     };
     parsed.map_err(|e| format!("unexpected answer from GitHub: {e}"))
+}
+
+/// 只有没编入公钥、且直连时才使用旧的 GitHub 摘要校验。签名清单缺失或不匹配绝不回退。
+pub(super) fn check(
+    agent: &ureq::Agent,
+    repo: &str,
+    channel: Channel,
+    current: &semver::Version,
+    proxy: &str,
+    key: Option<&str>,
+) -> Result<Option<Release>, UpdateProblem> {
+    if !proxy.is_empty()
+        && (key.is_none() || super::normalize_proxy(proxy).as_deref() != Some(proxy))
+    {
+        return Err(UpdateProblem::Manifest);
+    }
+    let list = releases(agent, repo, channel, proxy)
+        .map_err(|detail| UpdateProblem::Network { detail })?;
+    let Some(candidate) = pick(list, channel, current, repo, ASSET_SUFFIX) else {
+        return Ok(None);
+    };
+    let Some(key) = key else {
+        return Ok(Some(candidate));
+    };
+    let url = format!(
+        "{proxy}https://github.com/{repo}/releases/download/v{}/Airhand-update.json",
+        candidate.version
+    );
+    let net = |e| match e {
+        ureq::Error::StatusCode(404) => UpdateProblem::Manifest,
+        _ => UpdateProblem::Network {
+            detail: describe(e),
+        },
+    };
+    let text = agent
+        .get(url)
+        .call()
+        .map_err(net)?
+        .body_mut()
+        .with_config()
+        .limit(64 << 10)
+        .read_to_string()
+        .map_err(net)?;
+    manifest::verify(&text, key, repo, &candidate, ASSET_SUFFIX, proxy)
+        .map(Some)
+        .ok_or(UpdateProblem::Manifest)
 }
 
 /// 下载目录在哪里：临时目录；Linux 上是只有本用户能进的 `XDG_RUNTIME_DIR`（`/tmp` 里别的用户可能抢先建同名的东西）
@@ -189,13 +244,52 @@ fn new_download_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 已经校验过的安装包。即使校验值来自 SHA256SUMS.txt，重试时也不用再联网取一次。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Download {
+    pub(super) path: PathBuf,
+    asset: Asset,
+    expected: [u8; 32],
+}
+
+impl Download {
+    /// 用户上次没有授权：只复用同一个发布文件，而且要重新校验磁盘上的内容。
+    pub(super) fn reuse(self, asset: &Asset) -> Option<Self> {
+        let dir = self.path.parent()?;
+        if !dir.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        if self.asset == *asset && self.verify().unwrap_or(false) {
+            debug!("reusing {}", self.path.display());
+            return Some(self);
+        }
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(dir);
+        None
+    }
+
+    fn verify(&self) -> std::io::Result<bool> {
+        let meta = self.path.symlink_metadata()?;
+        if !meta.is_file()
+            || meta.len() > MAX_SIZE
+            || (self.asset.size != 0 && meta.len() != self.asset.size)
+        {
+            return Ok(false);
+        }
+        let file = std::fs::File::open(&self.path)?;
+        let mut hasher = Sha256::new();
+        let read = std::io::copy(&mut file.take(meta.len() + 1), &mut hasher)?;
+        let got: [u8; 32] = hasher.finalize().into();
+        Ok(read == meta.len() && got == self.expected)
+    }
+}
+
 /// 下载 `asset`，边下边算 SHA-256，和发布时记下的对不上就不要。`progress(已收到, 总共)`
 pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,
     mut progress: impl FnMut(u64, u64),
-) -> Result<PathBuf, UpdateProblem> {
-    use sha2::{Digest, Sha256};
+) -> Result<Download, UpdateProblem> {
     let net = |e: ureq::Error| UpdateProblem::Network {
         detail: describe(e),
     };
@@ -265,7 +359,11 @@ pub(super) fn download(
         return Err(UpdateProblem::Corrupted);
     }
     debug!("downloaded {}", path.display());
-    Ok(path)
+    Ok(Download {
+        path,
+        asset: asset.clone(),
+        expected,
+    })
 }
 
 /// 删掉之前下载的文件（装完了就没用了），macOS 上还有换 App 时没删掉的旧 App
@@ -314,6 +412,8 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
         Target::Manual => Err(UpdateProblem::Install {
             detail: "this copy of Airhand can't update itself".into(),
         }),
+        #[cfg(test)]
+        Target::Decline => Err(UpdateProblem::Declined),
         #[cfg(windows)]
         Target::WindowsAllUsers => windows::run_installer(file, true),
         #[cfg(windows)]
@@ -325,7 +425,7 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
     }
 }
 
-/// 在浏览器里打开发布页面。只打开 GitHub 的地址
+/// 在浏览器里打开项目或发布页面。只打开 GitHub 的地址
 pub fn open_url(url: &str) {
     if !url.starts_with("https://github.com/") {
         return;

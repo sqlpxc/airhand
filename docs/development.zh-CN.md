@@ -27,15 +27,24 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # 声音环回采集（需要声音输出设备，会以 -60 dBFS 播放 1.5 秒测试音，几乎听不见）
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# 被控端静音（临时静音默认输出，单独运行）：多会话释放后恢复；Windows 11 / Linux 下静音期间仍能采集测试音
+cargo test --lib mute_until_last_session_leaves -- --ignored
+cargo test --lib muted_output_still_captures_tone -- --ignored --nocapture
+# Windows：两个会话经 usbip-win2 共用一套 USB 键鼠，最后一个会话结束后拔掉（不发送按键或移动）
+cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
 # 关掉之后还插着，会话结束了才拔掉。AIRHAND_TEST_MIC_SERIAL=<新的序列号> 当作这台电脑没见过的麦克风（Windows 要先装好它）
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
+# Windows + usbip-win2 + FFmpeg：1080p 合成帧经本机 WebSocket → Airhand Screen → DirectShow，逐字节检查
+cargo test --lib screen_camera_directshow -- --ignored --nocapture
 # 经 airhand-dock 插上、拔掉一个虚拟的 Xbox 360 手柄（Windows 要装好 usbip-win2；Linux 要 root 或者能用 /dev/uinput）
 cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux（PipeWire、pactl）：检查强退后的清理、断开和转发期间卸载
 cargo test --lib native_mic_cleanup -- --ignored --nocapture
 # Windows：列出现在的显示器、哪些是虚拟显示器、本机主显示器的分辨率（只读，不改显示设置）
 cargo test --lib list_displays -- --ignored --nocapture
+# Windows 10 2004+ 已解锁桌面：仅遮盖测试窗口，检查黑底和图片在本机可见、DXGI 和鼠标命中仍是下层窗口，不拦截键鼠
+cargo test --lib privacy_screen_is_not_captured -- --ignored --nocapture
 # macOS 防窥：主显示器调黑 1 秒，读回来是黑的、恢复之后不是；调黑时采集到的画面不变（需要屏幕录制权限）。本机屏幕会黑一下
 cargo test --lib blanks_and_restores -- --ignored --nocapture
 cargo test --lib gamma_is_not_captured -- --ignored --nocapture
@@ -70,6 +79,7 @@ cargo test --lib e2e_roundtrip -- --ignored --nocapture   # 视频帧流/ 编码
 cargo test --lib e2e_reconnect -- --ignored --nocapture   # 服务器重启后取回控制码、更换控制码
 cargo test --lib e2e_multi_display -- --ignored --nocapture  # 同时看两个显示器、再改回只看一个（只有一个显示器时跳过）
 cargo test --lib e2e_mic -- --ignored --nocapture         # 从录音设备录回 1 kHz。Mac 用系统 Swift 工具，Linux 用 pipewire-pulse 和 parec，Windows 要装好 usbip-win2
+cargo test --lib e2e_camera -- --ignored --nocapture      # Windows + usbip-win2 + FFmpeg：合成 JPEG 经控制端、中转、被控端，到 Airhand Camera 读回
 cargo test --lib e2e_terminal -- --ignored --nocapture    # 远程终端：关掉时被拒绝，打开后跑一条命令、退出
 ```
 
@@ -100,22 +110,44 @@ cargo run --release --example encode_bench
 # macOS：远程控制时暂停隔空投送的组件（src/awdl/helper.c，以 root 运行）的日志。暂停着的时候 `ifconfig awdl0` 的 flags 里没有 UP
 # （cargo test --lib awdl 以普通用户运行编译进来的组件，只检查协议：不是 root 关不上 awdl0）
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug
+
+# macOS 登录项（#194）：从“应用程序”运行打包的 Airhand.app，启动完成后只留菜单栏图标。
+# 空闲时不应每隔约 2 秒就出现一批读取。停在“设置 → 本机”不操作时再测一次，结果应相同。
+sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/MacOS/airhand'
 ```
+
+在 macOS 系统设置中关掉 Airhand 的“登录时打开”，切回 Airhand 的“设置 → 本机”，确认开关随之关闭，重启 Airhand 后也不会自行打开。`npm run tauri dev` 不从 App 包运行，无法验证登录项。
 
 测画面流畅度或音画同步时请用 release 构建：被控端回退到 CPU 缩放时，调试构建从 4K 缩到 1080p 每帧可能要约 0.5 秒。
 
+**macOS 控制端的 Metal 验证（#188）**：用 120 Hz 屏幕，主窗口只看一个显示器，关闭画面增强和音画同步，选择 4K / 120 fps、HEVC 和持续运动的测试画面。工具栏显示的是**接收**帧率，指向它时 `Metal: … fps` 提示显示的是 **drawable 实际呈现**速率（不是解码或提交次数；静止桌面可以为 0）。确认缩放、全屏、切标签、重连、移动到另一块屏幕后，光标、标注和画面仍对齐。打开增强或音画同步应退回 Canvas，关闭后应恢复 Metal，静止桌面也要能切换。完全退出后用 `AIRHAND_DISABLE_METAL=1 /Applications/Airhand.app/Contents/MacOS/airhand` 启动同一版本，以相同设置对照。
+
 ## 调试 Windows 服务
+
+先在已解锁的普通用户桌面测试两种窗口采集路径和终端助手（PowerShell，`client/src-tauri/`）。用当前用户的令牌启动实际的助手，不注册或停止服务。采集测试只使用测试自己的窗口，检查完全遮挡、同尺寸更新、调整大小、窗口身份不符和退出：
+
+```powershell
+node ../scripts/fetch-conpty.mjs
+cargo test --lib bundled_conpty_forwards_tui_requests -- --ignored
+cargo build --bin airhand
+$env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand.exe).Path
+cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1
+```
+
+验证实际服务时，在为所有用户安装的被控端登录 Windows，打开两个测试窗口。连接远程应用，检查选择、切换、锁屏后重新选择和断开；`--agent` 应以 SYSTEM 运行，`--capture-window` 以登录用户运行，结束采集后退出。桌面连接仍应能显示锁屏。
 
 调试构建在托盘进程里运行被控端，`npm run tauri dev` 不需要安装。要调试服务本身，可以装上安装程序，或者在管理员终端里直接注册某个构建：
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # 为这个 airhand.exe 注册并启动服务（在它旁边生成 config.toml）
+target\release\airhand.exe --install       # 注册服务，开启自动启动时启动服务（在程序旁生成 config.toml）
 target\release\airhand.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
 target\release\airhand.exe --uninstall     # 删除服务和开机启动项
 ```
 
 服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+
+验证 Windows 快速启动（#105）：在为所有用户安装的电脑上启用 Windows 快速启动，关闭 Airhand 的**开机自动启动**。分别在托盘仍运行和已选**退出 Airhand** 两种情况下，从开始菜单关机再开机（不是重启）。登录前、登录后都用已配对的设备尝试连接，应始终连不上；登录后 `Get-Service Airhand` 应显示 `Stopped`。手动打开 Airhand 后应能连接，锁屏不影响连接。再打开开机自动启动，关机再开机，登录前应可连接。
 
 ## 网页控制台
 
@@ -132,6 +164,10 @@ cd web && cargo run
 
 `bash client/scripts/linux-test.sh` 一次跑完上面所有测试（单元、X11 采集与输入注入、声音环回、端到端、前端）。X11 相关测试会开全屏窗口、注入键鼠，所以脚本自己开一个 Xvfb 虚拟屏幕，不影响当前桌面；没有 PulseAudio / PipeWire 时跳过声音测试。需要 `sudo apt install xvfb x11-apps`。
 
+在登录的 Wayland 桌面上，从 `client/src-tauri/` 运行 `cargo test --lib wayland_capture -- --ignored --nocapture`，在系统提示里选一块屏并允许共享。测试打印门户授予的设备和实际首帧尺寸，不发送输入。启动本地中转服务器后，还可以在同一桌面运行 `cargo test --lib e2e_roundtrip -- --ignored --nocapture` 验证授权、编码和传输（Wayland 下跳过剪贴板检查）。用另一个控制端实测时，检查拒绝不会反复弹窗、缩放后鼠标位置准确、从系统停止共享后控制端断开。
+
+`cargo test --lib portal_restore -- --ignored` 使用私有 `dbus-daemon` 和模拟门户检查授权参数及令牌轮换。`cargo test --lib wlr_headless -- --ignored` 需要 `sway` 和 `swaymsg`，在单独启动的无头桌面上检查双屏、缩放、仅观看、键鼠和布局变化，不操作当前桌面。
+
 在 Windows 上可以用 WSL2（Ubuntu 24.04 测过，WSLg 自带 PulseAudio）：
 
 ```bash
@@ -141,7 +177,7 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 ```
 
 - 控制台可以在 WSLg 里运行：`AIRHAND_DEV_CONTROLLER=1 npm run tauri dev`，窗口出现在 Windows 桌面上
-- 运行被控端：`Xvfb :99 &`，然后 `DISPLAY=:99 cargo run --example headless_host`（WSLg 自己的桌面是 Wayland）
+- 运行被控端：`Xvfb :99 &`，然后 `XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY= DISPLAY=:99 cargo run --example headless_host`（WSLg 自己的桌面是 Wayland）
 - WSL2 默认是 NAT 网络：Windows 上的程序要通过 WSL 的 IP（`ip addr show eth0`）连 WSL 里的服务器，例如 `AIRHAND_SERVER=172.30.x.x:4433`
 
 ## 约定

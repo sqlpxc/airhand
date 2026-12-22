@@ -6,8 +6,13 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.Codec
 import app.airhand.android.core.NetworkMode
+import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateProxy
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +46,19 @@ internal object JsonFile {
     }
 }
 
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
+
+    companion object {
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
 /** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 */
 enum class TouchMode(val id: String) {
     AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch");
@@ -50,12 +68,12 @@ enum class TouchMode(val id: String) {
     }
 }
 
-/** 电视上画面怎样放进屏幕：完整显示（比例不同时有黑边）/ 铺满（保持比例，裁掉超出的部分）/ 拉伸（填满，不保持比例） */
+/** 电视上画面怎样放进屏幕：自动裁黑边 / 完整显示 / 铺满（保持比例，裁掉超出的部分）/ 拉伸 */
 enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -69,19 +87,27 @@ enum class WheelMode(val id: String) {
 }
 
 data class Settings(
-    /** 中转服务器 host:port */
-    val server: String = BuildConfig.DEFAULT_SERVER,
+    /** 主服务器 host:port，共享本机始终用它。 */
+    val server: String = BuildConfig.DEFAULT_SERVER.trim(),
     /** 首页默认使用的网络模式：中转或局域网直连 */
     val networkMode: NetworkMode = NetworkMode.ONLINE,
+    val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
     val trustedServer: String = "",
     val trustedFp: String = "",
+    val relays: List<Relay> = emptyList(),
+    /** 远程页选中的额外服务器；空表示主服务器。 */
+    val selectedServer: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
-    /** 默认画质预设 */
-    val preset: String = "balanced",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
+    val fps: Int = Preset.DEFAULT.fps,
+    val kbps: Int = Preset.DEFAULT.kbps,
+    val maxShort: Int = Preset.DEFAULT.maxShort,
+    val adaptive: Boolean = true,
     val touchMode: TouchMode = TouchMode.AUTO,
     /** 连接后播放对方的声音 */
     val audio: Boolean = true,
@@ -90,14 +116,14 @@ data class Settings(
     /** 视频编码格式：空字符串表示自动（双方都支持的压缩率最高的格式），否则是 `Codec.wire` */
     val codec: String = "",
     /** 电视上画面的缩放方式 */
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     /** 控制手机时显示返回 / 主页 / 最近任务按钮 */
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
     val showStats: Boolean = false,
     /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
     val autoRotate: Boolean = true,
-    /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
+    /** 双击侧边线直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
     /**
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
@@ -128,35 +154,51 @@ data class Settings(
     val identity: String = "",
     /** 更新通道：正式版（默认）/ 预发布版（见 core/Update.kt） */
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** 检查和下载更新用的 HTTPS 前缀；空串表示直连。 */
+    val updateProxy: String = "",
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
     /** 远程终端的字号（终端页面的 CSS 像素，[TERMINAL_FONT_MIN]..[TERMINAL_FONT_MAX]）：双指缩放、菜单里改，所有终端共用 */
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
-    /**
-     * 首页输满控制码（、粘贴控制码）时开终端而不是远程画面：跟着最近一次点的是"终端"还是"连接"
-     * （和桌面控制台按回车接着最近一次的连法一样）
-     */
+    val terminalAutoKeyboard: Boolean = false,
+    val terminalHaptics: Boolean = true,
+    /** 仅用于首页输入、粘贴控制码的连接偏好。保留旧版的三个 JSON 字段。 */
     val preferTerminal: Boolean = false,
     /** Privacy virtual-display resolution: "controller" or COMMON_PRIVACY_RESOLUTIONS id. */
     val privacyResolutionChoice: String = "controller",
     /** Privacy virtual-display refresh rate: "controller" or a numeric rate. */
     val privacyRefreshChoice: String = "controller",
+    /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
+    val preferViewOnly: Boolean = false,
+    val preferExtension: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
 ) {
+    fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
+        Quality(fps, kbps, maxShort, adaptive, effective)
+
+    /** 只存用户设置，不把协商结果、自动回退或屏幕缩放写成偏好。 */
+    fun withQuality(q: Quality) = copy(fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive)
+
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
-
-    /** 传给 Rust 的 `trust`（`airhand_android::ctl::LinkSettings`） */
-    fun trustJson(): Any =
-        if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
         .put("networkMode", networkMode.wire)
+        .put("route", route.wire)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
+        .put("relays", JSONArray(relays.map { it.toJson() }))
+        .put("selectedServer", selectedServer)
         .put("deviceName", deviceName)
-        .put("preset", preset)
+        .put("language", language.tag.ifEmpty { null })
+        .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
+        .put("fps", fps)
+        .put("bitrateKbps", kbps)
+        .put("maxShort", maxShort)
+        .put("adaptive", adaptive)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
         .put("avSync", avSync)
@@ -176,11 +218,17 @@ data class Settings(
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
+        .put("updateProxy", updateProxy)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
+        .put("terminalAutoKeyboard", terminalAutoKeyboard)
+        .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("privacyResolutionChoice", privacyResolutionChoice)
         .put("privacyRefreshChoice", privacyRefreshChoice)
+        .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
+        .put("preferExtension", preferExtension)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -192,7 +240,7 @@ data class Settings(
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
 
-        /** 远程终端的字号（和终端页面 client/mobile-terminal/terminal.js 的 FONT_MIN / FONT_MAX 一样） */
+        /** 远程终端的字号（dp） */
         const val TERMINAL_FONT_MIN = 8
         const val TERMINAL_FONT_MAX = 28
         const val TERMINAL_FONT_DEFAULT = 13
@@ -201,6 +249,7 @@ data class Settings(
 
         fun parse(o: JSONObject): Settings {
             val d = Settings()
+            val preset = Preset.of(o.optString("preset"))
             val tips = o.optJSONArray("tipsSeen")
             val storedServer = o.optString("server", d.server).trim().ifBlank { d.server }
             val storedFingerprint = o.optString("fingerprint", d.fingerprint)
@@ -214,6 +263,9 @@ data class Settings(
             val trustedFp = if (migrateLegacyLoopback) "" else storedTrustedFp
             // 0.4.4 上游源码里的 127.0.0.1:4433 只是占位符。Android 上的回环地址指向手机自身，
             // 不可能连接控制端电脑的中转；迁移时同时清掉旧证书固定记录。
+            val relays = Relay.parseList(o.optJSONArray("relays"), server).filterNot {
+                it.server == LEGACY_LOOPBACK_SERVER && server != LEGACY_LOOPBACK_SERVER
+            }
             // Migrate the -3 resolution+refresh combination to two independent choices.
             val legacy = o.optString("privacyScreenChoice", "controller")
             val legacyResolution = if (legacy == "controller") "controller" else legacy.substringBefore("@")
@@ -221,15 +273,22 @@ data class Settings(
             return Settings(
                 server = server,
                 networkMode = NetworkMode.of(o.optStringOrNull("networkMode")),
+                relays = relays,
+                selectedServer = relays.firstOrNull { it.server == o.optString("selectedServer") }?.server.orEmpty(),
+                route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = fingerprint,
                 trustedServer = trustedServer,
                 trustedFp = trustedFp,
                 deviceName = o.optString("deviceName", ""),
-                preset = o.optString("preset", d.preset),
+                language = AppLanguage.of(o.optStringOrNull("language")),
+                fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
+                kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
+                maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
+                adaptive = o.optBoolean("adaptive", d.adaptive),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),
-                codec = o.optString("codec", d.codec),
+                codec = o.optString("codec", d.codec).takeIf { Codec.fromWire(it) in Codec.ANDROID } ?: d.codec,
                 tvScale = ScaleMode.of(o.optStringOrNull("tvScale")),
                 navKeys = o.optBoolean("navKeys", d.navKeys),
                 showStats = o.optBoolean("showStats", d.showStats),
@@ -245,12 +304,18 @@ data class Settings(
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
+                updateProxy = UpdateProxy.normalize(o.optString("updateProxy", "")).orEmpty(),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
+                terminalAutoKeyboard = o.optBoolean("terminalAutoKeyboard", d.terminalAutoKeyboard),
+                terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 privacyResolutionChoice = o.optString("privacyResolutionChoice", legacyResolution),
                 privacyRefreshChoice = o.optString("privacyRefreshChoice", legacyRefresh),
+                preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
+                preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }
     }
@@ -275,10 +340,9 @@ class SettingsStore(context: Context) {
         JsonFile.write(file, next.toJson().toString())
     }
 
-    /** 第一次连上服务器时记下的证书指纹（Rust 的 serverTrust 事件）。设置里填了指纹时用不到，也照样记着 */
+    /** 第一次连上服务器时记下的证书指纹（Rust 的 serverTrust 事件）。 */
     fun learnTrust(server: String, fp: String) {
-        if (server.isBlank() || fp.isBlank()) return
-        update { it.copy(trustedServer = server, trustedFp = fp) }
+        update { it.withTrust(server, fp) }
     }
 
     /** 告诉对方的本机名称 */
@@ -315,6 +379,15 @@ class SettingsStore(context: Context) {
     }
 }
 
+/** 同一个控制码在不同中转服务器上是不同设备。只在本机存储用，协议里仍然传六位码。 */
+fun deviceKey(server: String, code: String) = "${server.trim().lowercase()}/$code"
+
+/** 同一台局域网设备与中转服务器无关，避免切换主服务器后丢失。 */
+fun offlineDeviceKey(code: String) = "lan/${code.trim().lowercase()}"
+
+fun savedDeviceKey(networkMode: NetworkMode, server: String, code: String): String =
+    if (networkMode == NetworkMode.OFFLINE) offlineDeviceKey(code) else deviceKey(server, code)
+
 /** 连接过的设备 */
 data class SavedDevice(
     /** 在线模式是 6 位控制码；局域网模式是 IP 或 IP:port */
@@ -334,10 +407,18 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 只在新建远程控制会话时请求防窥。 */
+    val autoPrivacy: Boolean = false,
+    /** 新建远程控制会话时请求静音对方的默认输出。 */
+    val autoHostMute: Boolean = false,
+    val server: String = "",
 ) {
+    val id get() = savedDeviceKey(networkMode, server, code)
+
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
     fun toJson(): JSONObject = JSONObject()
+        .put("server", server)
         .put("code", code)
         .put("networkMode", networkMode.wire)
         .put("authCode", authCode ?: JSONObject.NULL)
@@ -348,12 +429,15 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("autoPrivacy", autoPrivacy)
+        .put("autoHostMute", autoHostMute)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
             code = o.getString("code"),
             networkMode = NetworkMode.of(o.optStringOrNull("networkMode")),
             authCode = o.optStringOrNull("authCode")?.takeIf { it.length == 6 },
+            server = o.optString("server").trim(),
             alias = o.optStringOrNull("alias"),
             hostName = o.optString("hostName"),
             hostOs = o.optString("hostOs"),
@@ -361,17 +445,30 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            autoPrivacy = o.opt("autoPrivacy") == true,
+            autoHostMute = o.opt("autoHostMute") == true,
         )
     }
 }
 
-class DeviceStore(context: Context) {
-    private val file = File(context.filesDir, "devices.json")
-    private val _flow = MutableStateFlow(load())
+class DeviceStore internal constructor(primary: String, text: String?, private val write: (String) -> Unit) {
+    constructor(context: Context, primary: String) : this(primary, File(context.filesDir, "devices.json"))
+    private constructor(primary: String, file: File) : this(primary, JsonFile.read(file), { JsonFile.write(file, it) })
+
+    private val _flow = MutableStateFlow(load(text))
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
 
-    private fun load(): List<SavedDevice> {
-        val text = JsonFile.read(file) ?: return emptyList()
+    init {
+        // 更换主服务器前就固定旧设备的归属，不能把重连凭证发送给新服务器。
+        if (_flow.value.any { it.networkMode == NetworkMode.ONLINE && it.server.isEmpty() }) {
+            set(_flow.value.map {
+                if (it.networkMode == NetworkMode.ONLINE && it.server.isEmpty()) it.copy(server = primary) else it
+            })
+        }
+    }
+
+    private fun load(text: String?): List<SavedDevice> {
+        if (text == null) return emptyList()
         return runCatching {
             val a = JSONArray(text)
             (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
@@ -380,16 +477,23 @@ class DeviceStore(context: Context) {
 
     @Synchronized
     private fun set(list: List<SavedDevice>) {
-        val sorted = list.sortedByDescending { it.lastUsed }.take(MAX)
+        val counts = mutableMapOf<String, Int>()
+        val sorted = list.sortedByDescending { it.lastUsed }.distinctBy { it.id }.filter {
+            val server = if (it.networkMode == NetworkMode.OFFLINE) "lan" else it.server.lowercase()
+            val count = counts.getOrDefault(server, 0) + 1
+            counts[server] = count
+            count <= MAX
+        }
         _flow.value = sorted
-        JsonFile.write(file, JSONArray(sorted.map { it.toJson() }).toString())
+        write(JSONArray(sorted.map { it.toJson() }).toString())
     }
 
-    fun get(code: String): SavedDevice? = _flow.value.firstOrNull { it.code == code }
+    fun get(id: String): SavedDevice? = _flow.value.firstOrNull { it.id == id }
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
     fun connected(
+        server: String,
         code: String,
         hostName: String,
         hostOs: String,
@@ -398,35 +502,47 @@ class DeviceStore(context: Context) {
         networkMode: NetworkMode = NetworkMode.ONLINE,
         authCode: String? = null,
     ) {
-        val old = get(code)
-        val d = (old ?: SavedDevice(code)).copy(
+        val online = networkMode == NetworkMode.ONLINE
+        val old = get(savedDeviceKey(networkMode, server, code))
+        val d = (old ?: SavedDevice(code, networkMode = networkMode, server = if (online) server else "")).copy(
+            server = if (online) server else "",
             networkMode = networkMode,
             authCode = authCode?.takeIf { it.length == 6 } ?: old?.authCode,
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = if (networkMode == NetworkMode.ONLINE) resume else null,
+            resume = if (online) resume else null,
             lastUsed = System.currentTimeMillis(),
-            hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
+            hostKey = if (online) hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey else null,
         )
-        set(_flow.value.filter { it.code != code } + d)
+        restore(d)
     }
 
     @Synchronized
-    fun rename(code: String, alias: String?) {
-        set(_flow.value.map { if (it.code == code) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
+    fun rename(id: String, alias: String?) {
+        set(_flow.value.map { if (it.id == id) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
     }
 
     @Synchronized
-    fun setSwapCtrlCommand(code: String, on: Boolean) {
-        set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    fun setSwapCtrlCommand(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(swapCtrlCommand = on) else it })
     }
 
     @Synchronized
-    fun delete(code: String) = set(_flow.value.filter { it.code != code })
+    fun setAutoPrivacy(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoPrivacy = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoHostMute(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoHostMute = on) else it })
+    }
+
+    @Synchronized
+    fun delete(id: String) = set(_flow.value.filter { it.id != id })
 
     /** 撤销删除 */
     @Synchronized
-    fun restore(d: SavedDevice) = set(_flow.value.filter { it.code != d.code } + d)
+    fun restore(d: SavedDevice) = set(_flow.value.filter { it.id != d.id } + d)
 
     @Synchronized
     fun clear() = set(emptyList())

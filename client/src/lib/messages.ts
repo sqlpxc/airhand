@@ -16,7 +16,7 @@ import type { Session } from "./store";
 
 /** 本机产生的提示 */
 export type LocalNotice =
-  | { kind: "h264Undecodable" }
+  | { kind: "noCommonCodec" }
   | { kind: "codecFallback"; codec: string; to: string }
   | { kind: "noOpus" }
   /** 对方是 Android 手机，没有开启 Airhand 的"远程操作"（被控端发来的 missingPermissions） */
@@ -69,7 +69,10 @@ export function gamepadHint(state: GamepadSupport, platform: Platform | null, de
   }
 }
 
-export function noticeText(n: SessionNotice): string {
+export function noticeText(n: SessionNotice, platform: Platform | null = null): string {
+  if (n.kind === "missingPermissions" && platform === "linux") {
+    return t(n.screen ? "notice.waylandWaiting" : "notice.waylandInput");
+  }
   if (n.kind === "fileError") return t("notice.fileError", { name: n.name, reason: t(`fileError.${n.error}` as const) });
   if (n.kind === "gamepadUnavailable") {
     return t("notice.gamepadUnavailable", { reason: gamepadHint(n.state, n.platform, n.detail) });

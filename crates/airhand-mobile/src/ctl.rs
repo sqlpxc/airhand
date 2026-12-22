@@ -1,7 +1,7 @@
 //! 控制端：在 [`airhand_link::controller::ControllerService`] 外面包一层给手机界面（Kotlin / Swift）用的接口。
 //!
 //! * 服务事件（与服务器的连接状态、等待的被控端上线了）：JSON 字符串，[`Ctl::poll_event`] 取：
-//!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`（和网页控制台一样）；
+//!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`、`devicePresence` 快照（和网页控制台一样）；
 //! * 会话数据：每个会话一个队列，[`Ctl::poll_session`] 取。画面 / 光标 / 声音是媒体包
 //!   （`airhand_proto::media`，第一个字节是类型 1 / 2 / 3），会话事件是 JSON（第一个字节是 `{`）；
 //! * 命令：JSON（[`Cmd`]：`connect` 加上和桌面版、网页版一样的 [`Command`]），[`Ctl::call`] 执行。
@@ -14,10 +14,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::controller::{Command, ConnectOptions, ControllerService, Frontend, HostOnline};
+use airhand_link::controller::{
+    Command, ConnectOptions, ControllerService, Frontend, HostOnline, TerminalResume,
+};
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_proto::handshake::DeviceAction;
+use airhand_proto::signal::{ResumeToken, WatchedDevice};
+use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::json;
@@ -126,6 +131,11 @@ pub enum NetworkMode {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cmd {
+    /// 只替换列表，不等网络；快照由 `poll_event` 取。
+    WatchDevices {
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+    },
     /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
@@ -135,12 +145,27 @@ pub enum Cmd {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    /// 已保存设备的一次性请求。必须指定对方公钥，不能在这里配对。
+    DeviceAction {
+        code: String,
+        host_key: String,
+        resume: Option<ResumeToken>,
+        action: DeviceAction,
+    },
     /// 被控端复制的文件（会话事件 `clipboardFiles` 的 `clip`）：回复给 Kotlin 用的 `key`（见 crate::files）
     RemoteFiles { sid: u32, clip: u32 },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给被控端，它粘贴时才来取（见 crate::files）
     OfferFiles {
         sid: u32,
         files: Vec<crate::files::FdFile>,
+    },
+    /// Bind before sending Open: even the first prompt goes to the local emulator.
+    OpenScreen {
+        sid: u32,
+        term: u32,
+        screen: i64,
+        size: TermSize,
+        resume: Option<TerminalResume>,
     },
     /// 对会话的操作
     #[serde(untagged)]
@@ -207,7 +232,56 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
+            Cmd::WatchDevices {
+                generation,
+                devices,
+            } => {
+                let events = self.events.clone();
+                self.svc
+                    .watch_devices(generation, devices, move |snapshot| {
+                        events.push(
+                            json!({
+                                "type": "devicePresence", "generation": snapshot.generation,
+                                "online": snapshot.online, "offline": snapshot.offline,
+                            })
+                            .to_string(),
+                        );
+                    })
+            }
             Cmd::Connect { code, mode, opts } => return self.connect(&code, mode, opts),
+            Cmd::DeviceAction {
+                code,
+                host_key,
+                resume,
+                action,
+            } => {
+                return match rt().block_on(self.svc.device_action(&code, &host_key, resume, action))
+                {
+                    Ok(status) => json!({ "ok": status }).to_string(),
+                    Err(p) => err(p),
+                };
+            }
+            Cmd::OpenScreen {
+                sid,
+                term,
+                screen,
+                size,
+                resume,
+            } => {
+                let Some(screen) = crate::terminal::lookup(screen) else {
+                    return err(Problem::failed("terminal screen closed"));
+                };
+                let Some(queue) = self.sessions.lock().unwrap().get(&sid).cloned() else {
+                    return err(Problem::NoSession);
+                };
+                queue.bind(term, &screen);
+                self.svc.command(Command::TerminalOpen {
+                    sid,
+                    term,
+                    size,
+                    resume,
+                })
+            }
             Cmd::RemoteFiles { sid, clip } => {
                 return match self.svc.remote_files(sid, clip) {
                     Ok(o) => json!({ "ok": crate::files::register(o) }).to_string(),
@@ -223,6 +297,11 @@ impl Ctl {
                 }
             }
             Cmd::Session(c) => {
+                if let Command::TerminalClose { sid, term } = c
+                    && let Some(q) = self.sessions.lock().unwrap().get(&sid)
+                {
+                    q.unbind(term);
+                }
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
                 {
@@ -240,14 +319,21 @@ impl Ctl {
     fn connect(&self, code: &str, mode: NetworkMode, opts: ConnectOptions) -> String {
         let queue = Arc::new(SessionQueue::default());
         let result = match mode {
-            NetworkMode::Online => rt().block_on(
-                self.svc.connect(code, opts, queue.clone(), Frontend::Browser),
-            ),
+            NetworkMode::Online => {
+                rt().block_on(
+                    self.svc
+                        .connect(code, opts, queue.clone(), Frontend::Browser),
+                )
+            }
             NetworkMode::Offline => {
                 let auth = opts.pairing.clone().unwrap_or_default();
-                rt().block_on(
-                    self.svc.connect_lan(code, &auth, opts, queue.clone(), Frontend::Browser),
-                )
+                rt().block_on(self.svc.connect_lan(
+                    code,
+                    &auth,
+                    opts,
+                    queue.clone(),
+                    Frontend::Browser,
+                ))
             }
         };
         match result {
@@ -313,6 +399,41 @@ mod tests {
                 ..
             } if opts == ConnectOptions::default()
         ));
+    }
+
+    #[test]
+    fn watching_devices_requires_full_tokens() {
+        let mut cmd = json!({
+            "cmd": "watchDevices", "generation": 9,
+            "devices": [{"code": 123456, "resume": vec![7; 16]}],
+        });
+        assert!(
+            matches!(serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::WatchDevices { generation: 9, devices }
+            if devices == [WatchedDevice { code: 123456, resume: [7; 16] }])
+        );
+        cmd["devices"][0]["resume"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
+    }
+
+    #[test]
+    fn device_actions_are_typed_and_require_a_host_key() {
+        let mut cmd = json!({
+            "cmd": "deviceAction", "code": "123456", "hostKey": "ab".repeat(32), "action": "lockScreen",
+        });
+        assert!(matches!(
+            serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::DeviceAction {
+                action: DeviceAction::LockScreen,
+                resume: None,
+                ..
+            }
+        ));
+        cmd["action"] = json!("unknown");
+        assert!(serde_json::from_value::<Cmd>(cmd.clone()).is_err());
+        cmd["action"] = json!("shutdown");
+        cmd["hostKey"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
     }
 
     #[test]

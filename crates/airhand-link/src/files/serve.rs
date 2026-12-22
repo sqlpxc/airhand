@@ -77,6 +77,9 @@ pub(super) struct Request {
 }
 
 pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
+    if inner.is_closed() {
+        return None;
+    }
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
     // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
@@ -89,6 +92,9 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
     }
     let clip = {
         let mut l = inner.local.lock().unwrap();
+        if inner.is_closed() {
+            return None;
+        }
         l.next_clip = l.next_clip.wrapping_add(1).max(1);
         let clip = l.next_clip;
         l.offers.push_back(Arc::new(Offer {
@@ -101,10 +107,10 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
         while l.offers.len() > KEEP_OFFERS {
             l.offers.pop_front();
         }
+        inner.pending.send_replace(Some(clip));
         clip
     };
     debug!(clip, items = items.len(), "offering clipboard files");
-    inner.pending.send_replace(Some(clip));
     inner.send(FileMsg::Offer { clip, items, png });
     Some(clip)
 }
@@ -166,6 +172,16 @@ pub(super) fn list(
                 .await
                 .unwrap_or(Err(FileError::Io))
         };
+        if !inner
+            .local
+            .lock()
+            .unwrap()
+            .offers
+            .iter()
+            .any(|o| o.clip == clip)
+        {
+            return;
+        }
         let msg = match tree {
             Ok(all) => page(req, &all, cursor as usize),
             Err(e) => listing_error(req, e),
@@ -316,6 +332,9 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
         let (cancel, cancel_rx) = watch::channel(false);
         // 拿着锁开任务、登记：任务结束时才删得掉自己（很快就结束的任务不会留下一个删不掉的登记）
         let mut l = inner.local.lock().unwrap();
+        if !l.offers.iter().any(|o| o.clip == req.clip) {
+            return Err(FileError::Expired);
+        }
         let task = inner
             .rt
             .spawn(serve_one(inner.clone(), offer, req, credit_rx, cancel_rx));

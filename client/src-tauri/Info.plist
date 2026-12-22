@@ -6,11 +6,18 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Airhand asks System Events to restart or shut down this Mac when requested by a paired controller. 已配对的控制端请求重启或关机时，Airhand 会交给“系统事件”处理。</string>
+	<!-- 被控端：用 ScreenCaptureKit 共享本机画面和系统声音。 -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Airhand shares this Mac’s screen and system audio with the connected controller during remote control. 远程控制时，Airhand 将这台 Mac 的画面和系统声音共享给已连接的控制端。</string>
 	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Airhand routes the controller’s voice into Airhand Microphone when microphone forwarding is on. 打开麦克风转发时，Airhand 将控制端的语音送进 Airhand Microphone。</string>
 	<!-- 控制端：读取本机麦克风。 -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Airhand sends your voice to the remote computer when you turn on the microphone in a connection. 在连接里打开麦克风时，Airhand 把你的声音发给对方电脑。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Airhand sends your camera to the remote computer only when you enable camera forwarding. 在连接里主动开启摄像头转发后，Airhand 才会将本机摄像头画面发给对方电脑。</string>
 </dict>
 </plist>

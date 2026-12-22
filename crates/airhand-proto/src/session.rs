@@ -66,6 +66,7 @@
 //! 控制端回 [`ControllerMsg::Direct`]（它的），然后两端打洞、建直连（见 crate 说明的"直连"）。这些都在加密的控制通道上：
 //! 中转看不到局域网地址，也换不掉证书的指纹。直连断了被控端可以再发一轮（`round` 加 1），控制端按最新的一轮回答。
 //! 不想建直连的一端不发（被控端）/ 不回答（控制端）就是了。
+//! 建好直连并不表示画面、声音已经换路。被控端通过 [`HostMsg::MediaPath`] 同步媒体选路，静止画面也一样。
 //!
 //! # 关键帧
 //!
@@ -151,10 +152,19 @@
 //! 见 [`crate::files`]。消息包在 [`HostMsg::Files`] / [`ControllerMsg::Files`] 里，走哪条通道看里面的消息。
 //! 文字和文件互相取代：剪贴板里只有最近的一样。
 //!
+//! # 无线扩展屏
+//!
+//! 独立扩展屏会话在握手里指定分辨率和位置，确认后再建屏，只有独立屏就绪才采集。支持的被控端在 Hello 后用
+//! [`HostMsg::Extension`] 报告本会话的状态。报告了方向的独占扩展屏就绪后可用 [`ControllerMsg::OrientExtension`]
+//! 切换横竖屏，不改变长短边的像素数。报告了位置时可用 [`ControllerMsg::PositionExtension`] 移到桌面的另一侧。
+//! 旧控制端在普通桌面会话里用 [`ControllerMsg::Extend`]
+//! 申请一块独立的桌面，开好后被控端自动切过去（照常发 [`HostMsg::Displays`]），把本机鼠标画进画面。
+//! 关闭时回到原来的视图，最后一个使用它的会话关闭或离开就撤屏。防窥优先，不能用扩展屏解除防窥。
+//!
 //! # 防窥模式
 //!
-//! 控制端可以让被控端的本机屏幕看不到画面、本机的键盘鼠标不起作用，只有控制端能看、能操作
-//! （装了虚拟显示器驱动的 Windows 被控端、允许了"辅助功能"的 macOS 被控端支持）：
+//! 控制端可以让被控端隐藏本机桌面，默认同时阻止本机键盘鼠标操作。具体方式由被控端选择
+//! （Windows 物理屏幕隔离或隐私屏保、允许了"辅助功能"的 macOS 被控端）：
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Privacy`]，说明现在能不能开、开着没有（[`PrivacyState`]），
 //!   之后有变化再发。不支持的被控端不发，控制端也就不显示这个开关；
@@ -280,6 +290,226 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 本会话的无线扩展屏。没有这项功能的平台不发
+    #[n(18)]
+    Extension {
+        #[n(0)]
+        state: ExtensionState,
+        /// 当前请求的方向，切换时随 starting 确认。旧版本、普通桌面和正方形屏幕省略。
+        #[n(1)]
+        landscape: Option<bool>,
+        /// 共用期间不能切换方向或位置。
+        #[cbor(n(2), skip_if = "is_false")]
+        shared: bool,
+        /// 独立扩展屏的位置；省略表示不支持调整位置。
+        #[n(3)]
+        position: Option<crate::handshake::ExtensionPosition>,
+    },
+    /// 应用会话：选择时是可选窗口列表，选中后只报告该窗口。first_seq 是该窗口的首帧序号，
+    /// 控制和视频通道独立到达，换窗口时不能把上一窗口的在途帧显示在新窗口里。
+    #[n(19)]
+    Applications {
+        #[n(0)]
+        state: ApplicationState,
+        #[n(1)]
+        windows: Vec<AppWindow>,
+        #[n(2)]
+        first_seq: u32,
+    },
+    /// 画面和声音当前用哪条路。初始走中转，直连接上和每次换路时从可靠控制通道同步。
+    #[n(20)]
+    MediaPath {
+        #[n(0)]
+        direct: bool,
+    },
+    /// 设备操作会话的唯一回复，不发 Hello 或媒体。
+    #[n(21)]
+    DeviceAction(#[n(0)] DeviceActionStatus),
+    /// 支持本机输出静音的被控端先发一次（两个值都是 false）。`on` 是本会话的请求，
+    /// `failed` 表示请求还在，但没能静音，正在重试。多个会话都请求时，最后一个释放才恢复。
+    #[n(22)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        failed: bool,
+    },
+    /// Windows 被控端确认会话后才报告。None 撤回能力（例如改用了隐私屏保）。
+    #[n(23)]
+    VirtualDisplay(#[n(0)] Option<VirtualDisplayStatus>),
+    /// 诊断不决定选路，实际媒体路径仍只由 MediaPath 和直连存活状态决定。
+    #[n(24)]
+    PathReport(#[n(0)] PathReport),
+    /// 普通桌面的实际权限。首次发送也表示支持会话内切换；本机限制解除后仍等对方主动恢复控制。
+    #[n(25)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        locked: bool,
+    },
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    #[n(26)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
+    /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(27)]
+    Annotation {
+        #[n(0)]
+        generation: u32,
+    },
+    /// Independent virtual screen state, distinct from privacy mode.
+    #[n(28)]
+    VirtualScreen {
+        #[n(0)]
+        state: VirtualScreenState,
+        #[n(1)]
+        detail: Option<String>,
+    },
+}
+
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
+
+/// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
+/// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplaySettings {
+    #[n(0)]
+    pub width: u32,
+    #[n(1)]
+    pub height: u32,
+    #[n(2)]
+    pub scale: u16,
+    /// 尺寸来自控制端；方向变化时由控制端发送新的绝对尺寸。
+    #[n(3)]
+    pub follow: bool,
+}
+
+impl VirtualDisplaySettings {
+    pub fn valid(self) -> bool {
+        let size = crate::handshake::ExtensionResolution {
+            width: self.width,
+            height: self.height,
+        };
+        (size.valid() || (!self.follow && self.width == 0 && self.height == 0))
+            && matches!(self.scale, 0 | 1 | 100 | 125 | 150 | 175 | 200)
+    }
+}
+
+open_enum! {
+    pub enum VirtualDisplayState {
+        Prepared = 0 => "prepared",
+        Applying = 1 => "applying",
+        Ready = 2 => "ready",
+        Deferred = 3 => "deferred",
+        Failed = 4 => "failed",
+        ScaleFailed = 5 => "scaleFailed",
+        Shared = 6 => "shared",
+    }
+}
+
+/// 请求与读回值分开：没启用、还没有读到或 Windows 不支持时读回值为 0。
+#[derive(Encode, Decode, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplayStatus {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+    #[n(4)]
+    pub scale: u16,
+}
+
+open_enum! {
+    pub enum DeviceActionStatus {
+        /// 被控端已提交请求，不保证系统最终完成关机等操作。
+        Accepted = 0 => "accepted",
+        Unavailable = 1 => "unavailable",
+        Failed = 2 => "failed",
+    }
+}
+
+/// id 仅限本次会话和本次列举，不是系统窗口句柄。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AppWindow {
+    #[n(0)]
+    pub id: u32,
+    #[n(1)]
+    pub title: String,
+    #[n(2)]
+    pub width: u32,
+    #[n(3)]
+    pub height: u32,
+    /// 只在选中后提供。旧被控端没有此项，控制端只能在本地等比缩放。
+    #[n(4)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<AppFrame>,
+}
+
+/// 窗口自身的标题栏命中区域（相对于采集画面，物理像素），不暴露桌面位置或 HWND。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFrame {
+    #[n(0)]
+    pub resizable: bool,
+    #[n(1)]
+    pub maximized: bool,
+    #[n(2)]
+    pub caption_height: u32,
+    /// 可拖动的水平区间 [left, right)，不包括标签页和窗口按钮。
+    #[n(3)]
+    pub drag: Vec<[u32; 2]>,
+}
+
+open_enum! {
+    pub enum ApplicationState {
+        Choose = 0 => "choose",
+        Closed = 1 => "closed",
+        Locked = 2 => "locked",
+        Active = 3 => "active",
+        Inactive = 4 => "inactive",
+        Minimized = 5 => "minimized",
+        Failed = 6 => "failed",
+    }
+}
+
+open_enum! {
+    /// 无线扩展屏：不认识的状态按不可用处理
+    pub enum ExtensionState {
+        Unavailable = 0 => "unavailable",
+        Off = 1 => "off",
+        Starting = 2 => "starting",
+        On = 3 => "on",
+        /// 防窥模式占用了虚拟显示器
+        Privacy = 4 => "privacy",
+        /// 没得到可单独采集的第二块屏，已放弃，可以重试
+        Failed = 5 => "failed",
+        /// Independent virtual screen is using the virtual display.
+        VirtualScreen = 6 => "virtualScreen",
+    }
 }
 
 open_enum! {
@@ -324,19 +554,32 @@ pub mod gamepad_buttons {
 open_enum! {
     /// 被控端的防窥模式（见模块说明的"防窥模式"）。不认识的值（对方版本新增的）控制端当作不支持
     pub enum PrivacyState {
-        /// 这台被控端还不能开：Windows 没有装虚拟显示器驱动，或者 Airhand 不是为所有用户安装的；
+        /// 这台被控端还不能开：Windows 所选方式需要的驱动、系统版本或权限不满足；
         /// macOS 没有允许 Airhand 使用"辅助功能"（挡住本机的键盘鼠标要用到）
         Unavailable = 0 => "unavailable",
         /// 被控端的设置不允许
         NotAllowed = 1 => "notAllowed",
         /// 能开，现在关着
         Off = 2 => "off",
-        /// 正在打开（Windows 换成虚拟显示器要几秒钟）
+        /// 正在打开或等待恢复（Windows 隐私屏保无法覆盖安全桌面）
         Starting = 3 => "starting",
-        /// 开着：本机的显示器不显示画面，本机的键盘鼠标不起作用
+        /// 开着：本机桌面已隔离或遮盖，本机的键盘鼠标不起作用
         On = 4 => "on",
         /// 刚才没能打开（已经恢复原样），detail 给出原因
         Failed = 5 => "failed",
+        /// 桌面已遮盖，但本机键鼠也能操作（Windows 隐私屏保优先使用 USB HID）。
+        ScreenOnly = 6 => "screenOnly",
+    }
+}
+
+open_enum! {
+    /// Independent virtual screen state.
+    pub enum VirtualScreenState {
+        Unavailable = 0 => "unavailable",
+        Off = 1 => "off",
+        Starting = 2 => "starting",
+        On = 3 => "on",
+        Failed = 4 => "failed",
     }
 }
 
@@ -379,6 +622,43 @@ pub struct DirectOffer {
     /// 本端直连用的 TLS 证书（临时生成的、自签名的）的 SHA-256：对面只认它
     #[cbor(n(2), with = "minicbor::bytes")]
     pub cert: [u8; 32],
+    /// 双方分别为本轮随机生成，发包时带对方的标记，收包时据此识别端口改变的候选。
+    /// 只用于发现地址，不能代替直连的 TLS 双向认证。
+    #[cbor(n(3), with = "minicbor::bytes")]
+    pub punch: Option<[u8; 16]>,
+    /// 中转实际观察到的来源地址族：bit 0 为 IPv4，bit 1 为 IPv6。旧端不报告。
+    #[n(4)]
+    pub observed: Option<u8>,
+}
+
+open_enum! {
+    /// 本轮直连进度和选路原因，不传本机的错误文字或地址。
+    pub enum PathState {
+        Waiting = 0 => "waiting",
+        Punching = 1 => "punching",
+        PunchFailed = 2 => "punchFailed",
+        HandshakeFailed = 3 => "handshakeFailed",
+        Measuring = 4 => "measuring",
+        RelayFaster = 5 => "relayFaster",
+        Direct = 6 => "direct",
+        Lost = 7 => "lost",
+        RelayOnly = 8 => "relayOnly",
+        NoAnswer = 9 => "noAnswer",
+        Unavailable = 10 => "unavailable",
+        Standby = 11 => "standby",
+    }
+}
+
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathReport {
+    #[n(0)]
+    pub round: u32,
+    #[n(1)]
+    pub state: PathState,
+    #[n(2)]
+    pub relay_us: Option<u32>,
+    #[n(3)]
+    pub direct_us: Option<u32>,
 }
 
 /// [`DirectOffer`] 里最多这么多个地址（多出来的不用）
@@ -392,14 +672,25 @@ impl HostMsg {
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
+            | HostMsg::DeviceAction(_)
+            | HostMsg::Applications { .. }
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
             | HostMsg::Encoder(_)
             | HostMsg::Cursor { .. }
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
+            | HostMsg::MediaPath { .. }
+            | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::HostMute { .. }
+            | HostMsg::ViewOnly { .. }
+            | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualScreen { .. }
+            | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
             | HostMsg::Terminal(_) => SessionLane::Control,
@@ -422,7 +713,7 @@ pub enum Notice {
     /// 被控端没有可以采集的显示器
     #[n(0)]
     NoDisplays,
-    /// 被控端是 Wayland 桌面：只能采集和操作 X11（XWayland）程序
+    /// Wayland 被控端无法通过桌面门户共享屏幕，检查门户和 PipeWire 后需要重新连接
     #[n(1)]
     Wayland,
     /// 屏幕采集失败（被控端会自动重试）。`detail` 是给排查问题用的技术信息：英文，
@@ -448,7 +739,8 @@ pub enum Notice {
     AudioRecovered,
     /// 被控端缺少只能由那台设备的用户授予的权限：`screen` 缺了就没有画面和声音，`input` 缺了就不能操作。
     /// macOS 是"系统设置 → 隐私与安全性"里的"屏幕与系统录音"和"辅助功能"；Android 是 Airhand 的
-    /// "远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。
+    /// "远程操作"（无障碍服务），屏幕录制在开始共享时已经同意过，不会缺。Linux Wayland 是
+    /// 桌面门户正在等待屏幕共享授权，或只授予了部分键鼠权限。
     ///
     /// 会话开始时缺少权限就发一次，之后权限有变化再发；两项都为 false 表示已经全部授予，
     /// 控制端据此撤下之前的提示。
@@ -483,7 +775,7 @@ pub enum Notice {
 open_enum! {
     /// 被控端结束会话的原因
     pub enum ByeReason {
-        /// 被控端的用户断开了所有控制端
+        /// 被控端的用户主动断开（例如停止屏幕共享或断开所有控制端）
         Kicked = 0 => "kicked",
         /// 被控端的用户更换了控制码（所有控制端随之断开）
         CodeChanged = 1 => "codeChanged",
@@ -687,7 +979,7 @@ pub struct DisplayInfo {
 }
 
 open_enum! {
-    /// 视频编码格式。控制端统一使用 WebCodecs（GPU 硬件解码）。编号和媒体包头里的一样（见 [`crate::media`]）
+    /// 视频编码格式。编号和媒体包头里的一样（见 [`crate::media`]）
     #[derive(Default)]
     pub enum Codec {
         /// H.264 Annex-B：兼容性最好，支持软件编码兜底
@@ -695,8 +987,13 @@ open_enum! {
         H264 = 0 => "h264",
         /// H.265/HEVC Annex-B：同画质约节省 30~40% 带宽（需要硬件编码器）
         H265 = 1 => "h265",
-        /// AV1 OBU：同画质约节省 40~50% 带宽（需要较新的 GPU）
+        /// AV1 Main，8 位 4:2:0，OBU（需要较新的 GPU）
         AV1 = 2 => "av1",
+        /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
+        AV1High = 3 => "av1High",
+        /// RIV Hybrid（无损桌面 + 协商的视频层）。只在双方明确支持、用户选择时请求。
+        /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
+        Riv = 4 => "riv",
     }
 }
 
@@ -704,6 +1001,47 @@ impl Codec {
     /// 不认识的格式换成 H.264（谁都支持的）
     pub fn or_h264(self) -> Self {
         if self.is_known() { self } else { Codec::H264 }
+    }
+}
+
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
     }
 }
 
@@ -746,7 +1084,7 @@ pub enum ControllerMsg {
         #[n(0)]
         text: String,
     },
-    /// 开启/关闭被控端声音（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
+    /// 开启/关闭声音传输（开始时开不开在握手里，见 [`crate::handshake::ControllerIntro`]）
     #[n(8)]
     Audio {
         #[n(0)]
@@ -777,13 +1115,71 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
-    /// 防窥虚拟显示器希望使用的分辨率和刷新率。单独发送，旧版被控端会跳过这条消息，仍能处理上一条
-    /// [`ControllerMsg::Privacy`]；新版先收这条，再打开防窥，虚拟屏就会按控制端的模式初始化。
-    #[n(15)]
-    PrivacyScreen(#[n(0)] PrivacyScreen),
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 打开 / 关闭本会话的无线扩展屏（见模块说明）
+    #[n(15)]
+    Extend {
+        #[n(0)]
+        on: bool,
+    },
+    /// 只适用于应用会话。None 停止采集并重新列举；再次选择当前窗口将其还原、激活。
+    #[n(16)]
+    Application {
+        #[n(0)]
+        id: Option<u32>,
+        /// 仅在收到 AppWindow.frame 后发送。只改当前已选窗口的可见尺寸，不选择或激活窗口。
+        #[n(1)]
+        size: Option<[u32; 2]>,
+    },
+    /// 仅静音被控端的默认输出，不改变声音传输。只在收到 [`HostMsg::HostMute`] 后发送，断开时自动释放。
+    #[n(17)]
+    HostMute {
+        #[n(0)]
+        on: bool,
+    },
+    /// 只在独立扩展屏报告了方向且不共享时发送。用绝对方向，重复请求不会反复翻转。
+    #[n(18)]
+    OrientExtension {
+        #[n(0)]
+        landscape: bool,
+    },
+    /// 仅在收到 VirtualDisplay 能力后发送，不会打开防窥或切换显示器。
+    #[n(19)]
+    VirtualDisplay(#[n(0)] VirtualDisplaySettings),
+    /// 只在收到 [`HostMsg::ViewOnly`] 后请求切换。以被控端回报的实际权限为准。
+    #[n(20)]
+    ViewOnly {
+        #[n(0)]
+        on: bool,
+    },
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+    },
+    /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
+    #[n(22)]
+    Annotate {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        action: Annotation,
+    },
+    /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
+    #[n(23)]
+    PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
+    /// Open/close the host's independent virtual screen.
+    #[n(24)]
+    VirtualScreen {
+        #[n(0)]
+        on: bool,
+    },
+    /// Resolution and refresh rate requested for the virtual screen.
+    #[n(25)]
+    PrivacyScreen(#[n(0)] PrivacyScreen),
 }
 
 impl ControllerMsg {
@@ -797,17 +1193,27 @@ impl ControllerMsg {
             | Self::RequestKeyframe { .. }
             | Self::SelectDisplay { .. }
             | Self::View { .. }
+            | Self::Application { .. }
             | Self::Audio { .. }
+            | Self::HostMute { .. }
+            | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
+            | Self::Annotate { .. }
             | Self::Privacy { .. }
+            | Self::Extend { .. }
+            | Self::OrientExtension { .. }
+            | Self::PositionExtension(_)
+            | Self::VirtualDisplay(_)
+            | Self::VirtualScreen { .. }
             | Self::PrivacyScreen(_)
             | Self::Terminal(_) => SessionLane::Control,
         }
     }
 }
 
-/// 防窥虚拟显示器的模式。宽高和刷新率都做范围校验；`None` 表示不指定，被控端继续使用自己的配置。
+/// Virtual-screen resolution and refresh rate, used alongside upstream VirtualDisplaySettings.
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct PrivacyScreen {
@@ -959,9 +1365,19 @@ pub struct QualitySettings {
     #[cbor(n(5), skip_if = "is_false")]
     #[serde(default)]
     pub draw_cursor: bool,
+    /// 只暂停本会话的视频，保留选屏和其它通道；恢复时从关键帧开始。旧被控端忽略尾项，
+    /// 所以暂停时仍带上后台的帧率和码率。和光标一样是临时状态，不存入设备画质。
+    #[cbor(n(6), skip_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub video_paused: bool,
+    /// 透传 RIV VideoSet：每个视频格式都必须显式声明，空集只接收无损桌面。
+    /// 由实际解码器填写，不存入设备画质。
+    #[cbor(n(7), skip_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riv_video_mask: u8,
 }
 
-/// 默认是 false 的开关不写进线上的数组（光标、介绍里的防窥模式）
+/// 默认是 false 的开关在数组末尾时省略
 pub(crate) fn is_false(v: &bool) -> bool {
     !*v
 }
@@ -975,6 +1391,8 @@ impl Default for QualitySettings {
             adaptive: true,
             codec: Codec::H264,
             draw_cursor: false,
+            video_paused: false,
+            riv_video_mask: 0,
         }
     }
 }
@@ -985,6 +1403,9 @@ impl QualitySettings {
         self.fps = self.fps.clamp(1, 120);
         self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
         self.codec = self.codec.or_h264();
+        if self.codec != Codec::Riv {
+            self.riv_video_mask = 0;
+        }
         self
     }
 }
@@ -1068,6 +1489,12 @@ pub enum InputEvent {
         code: String,
         #[n(1)]
         down: bool,
+        /// 控制端在这个事件上读到的 Caps Lock 状态。普通键在按下前对齐；CapsLock 自身
+        /// 两个边沿都带，支持同步的被控端只按松开时的状态对齐，不再另外翻转一次。
+        /// 跟着按键走，丢弃过时输入后下一键也能校正。旧版本忽略这个字段，仍收到完整的按键。
+        #[n(2)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caps_lock: Option<bool>,
     },
     /// 直接输入一段 Unicode 文本
     #[n(5)]
@@ -1194,6 +1621,45 @@ impl InputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_caps_lock_is_optional_in_both_directions() {
+        // v10 原来的按键：旧被控端仍须收到 CapsLock 的按下和松开。
+        #[derive(Encode, Decode, Debug, PartialEq)]
+        enum OldInput {
+            #[n(4)]
+            Key {
+                #[n(0)]
+                code: String,
+                #[n(1)]
+                down: bool,
+            },
+        }
+        for down in [true, false] {
+            let old = OldInput::Key {
+                code: "CapsLock".into(),
+                down,
+            };
+            let key = |caps_lock| InputEvent::Key {
+                code: "CapsLock".into(),
+                down,
+                caps_lock,
+            };
+            let bytes = minicbor::to_vec(&old).unwrap();
+            assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), key(None));
+            assert_eq!(minicbor::to_vec(key(None)).unwrap(), bytes);
+            let mut json = serde_json::json!({"type":"key", "code":"CapsLock", "down":down});
+            assert_eq!(serde_json::to_value(key(None)).unwrap(), json);
+            for on in [true, false] {
+                json["capsLock"] = on.into();
+                let event: InputEvent = serde_json::from_value(json.clone()).unwrap();
+                assert_eq!(event, key(Some(on)));
+                let bytes = minicbor::to_vec(&event).unwrap();
+                assert_eq!(minicbor::decode::<InputEvent>(&bytes).unwrap(), event);
+                assert_eq!(minicbor::decode::<OldInput>(&bytes).unwrap(), old);
+            }
+        }
+    }
 
     #[test]
     fn coalesce_keeps_order_and_sums_deltas() {
@@ -1344,14 +1810,24 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        for (c, id) in [(Codec::H264, 0), (Codec::H265, 1), (Codec::AV1, 2)] {
+        let codecs = [
+            Codec::H264,
+            Codec::H265,
+            Codec::AV1,
+            Codec::AV1High,
+            Codec::Riv,
+        ];
+        assert_eq!(Codec::KNOWN, codecs);
+        for (id, c) in codecs.into_iter().enumerate() {
+            let id = id as u32;
             assert_eq!(c.code(), id);
             assert_eq!(Codec::from_code(id), c);
             // CBOR 里的编号和媒体包头里的一样
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(3), Codec::Unknown(3));
-        assert_eq!(Codec::KNOWN, [Codec::H264, Codec::H265, Codec::AV1]);
+        assert_eq!(Codec::from_code(5), Codec::Unknown(5));
+        assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
+        assert_eq!(serde_json::to_value(Codec::Riv).unwrap(), "riv");
     }
 
     /// 对方版本新增的编码格式、结束原因：认识的照用，不认识的留着原值，由收的一方决定怎么办
@@ -1370,6 +1846,7 @@ mod tests {
         let q: QualitySettings = minicbor::decode(&wire(2)).unwrap();
         assert_eq!(q.codec, Codec::AV1);
         assert!(!q.draw_cursor);
+        assert!(!q.video_paused);
 
         let report = VideoReport {
             frames: 60,
@@ -1484,6 +1961,7 @@ mod tests {
         assert_eq!(on.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&on).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::Privacy { on: true }));
+
         let screen = PrivacyScreen {
             width: 2560,
             height: 1440,
@@ -1494,13 +1972,18 @@ mod tests {
         assert_eq!(mode.lane(), SessionLane::Control);
         let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&mode).unwrap()).unwrap();
         assert!(matches!(back, ControllerMsg::PrivacyScreen(s) if s == screen));
+        let screen_on = ControllerMsg::VirtualScreen { on: true };
+        let back: ControllerMsg = minicbor::decode(&minicbor::to_vec(&screen_on).unwrap()).unwrap();
+        assert!(matches!(back, ControllerMsg::VirtualScreen { on: true }));
+        let vs = HostMsg::VirtualScreen {
+            state: VirtualScreenState::On,
+            detail: None,
+        };
+        assert_eq!(vs.lane(), SessionLane::Control);
+        let back: HostMsg = minicbor::decode(&minicbor::to_vec(&vs).unwrap()).unwrap();
+        assert!(matches!(back, HostMsg::VirtualScreen { state: VirtualScreenState::On, detail: None }));
         assert_eq!(
-            PrivacyScreen {
-                width: 0,
-                height: 1440,
-                hz: 60
-            }
-            .sanitized(),
+            PrivacyScreen { width: 0, height: 1440, hz: 60 }.sanitized(),
             None
         );
 
@@ -1526,10 +2009,12 @@ mod tests {
             adaptive: true,
             codec: Codec::AV1,
             draw_cursor: true,
+            video_paused: true,
+            riv_video_mask: 0,
         };
         assert_eq!(
             serde_json::to_value(q).unwrap(),
-            json!({ "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1", "drawCursor": true })
+            json!({ "fps": 60, "bitrateKbps": 8000, "maxShort": 1080, "adaptive": true, "codec": "av1", "drawCursor": true, "videoPaused": true })
         );
         // 省略光标设置时使用默认值
         let old: QualitySettings = serde_json::from_value(
@@ -1537,6 +2022,7 @@ mod tests {
         )
         .unwrap();
         assert!(!old.draw_cursor);
+        assert!(!old.video_paused);
         let events = vec![
             InputEvent::MouseMove {
                 x: 0.5,
@@ -1589,8 +2075,13 @@ mod tests {
             json!(["noDevice", "ready"])
         );
         assert_eq!(
-            serde_json::to_value([PrivacyState::NotAllowed, PrivacyState::On]).unwrap(),
-            json!(["notAllowed", "on"])
+            serde_json::to_value([
+                PrivacyState::NotAllowed,
+                PrivacyState::On,
+                PrivacyState::ScreenOnly
+            ])
+            .unwrap(),
+            json!(["notAllowed", "on", "screenOnly"])
         );
         assert_eq!(
             serde_json::to_value(StreamView {

@@ -14,18 +14,35 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import app.airhand.android.controller.TerminalCommands
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.ui.session.KeyboardController.Sticky
 
 /**
- * 远程终端的键盘：软键盘打的字、快捷键栏的特殊键、外接键盘，都交给 [TerminalSession]（页面里换成终端的字节）。
+ * 远程终端的键盘：一次输入连接只指向创建它时的标签，切换后不能把组字提交到另一个 shell。
  *
  * Ctrl / Alt 在快捷键栏上是"粘滞"的（和远程画面的快捷键栏一样）：点一下只对下一个键有效，再点一下锁定，再点取消。
  * 比如点 Ctrl 再在软键盘上打 c，发出去的就是 Ctrl+C（0x03）。
  */
-class TerminalKeys(private val session: TerminalSession) {
+class TerminalKeys(private val session: TerminalSession.Tab) {
     var ctrl by mutableStateOf(Sticky.OFF)
     var alt by mutableStateOf(Sticky.OFF)
+    var editing by mutableStateOf(session.editing)
+        private set
+    var onPaste: ((String?) -> Unit)? = null
+    var onCopy: (() -> Unit)? = null
+
+    fun edit(on: Boolean) {
+        session.editing = on
+        editing = on
+        resetInput()
+    }
+
+    fun resetInput() {
+        composing = ""
+        ctrl = Sticky.OFF
+        alt = Sticky.OFF
+    }
 
     /** 输入法正在组字（例如拼音）的内容，还没有发出去，界面上显示出来 */
     var composing by mutableStateOf("")
@@ -51,15 +68,24 @@ class TerminalKeys(private val session: TerminalSession) {
 
     /** 按一个特殊键（W3C 的 KeyboardEvent.key：Escape、ArrowUp……），带上快捷键栏上点了的修饰键 */
     fun key(name: String, shift: Boolean = false, ctrl: Boolean = false, alt: Boolean = false) {
+        if (editing) return
         session.key(name, ctrl || this.ctrl != Sticky.OFF, alt || this.alt != Sticky.OFF, shift)
         consumeOnce()
     }
 
     /** 打的字 */
     fun text(s: String, ctrl: Boolean = false, alt: Boolean = false) {
-        if (s.isEmpty()) return
+        if (editing || s.isEmpty()) return
         session.text(s, ctrl || this.ctrl != Sticky.OFF, alt || this.alt != Sticky.OFF)
         consumeOnce()
+    }
+
+    /** 有的输入法通过 commitText 直接粘贴整段文字，不能绕开多行预览。 */
+    fun commit(s: String) {
+        if (editing || !session.acceptsInput) return
+        if (s == "\n" || s == "\r") key("Enter")
+        else if (TerminalCommands.needsReview(s) || s.length > TerminalSession.MAX_PASTE) onPaste?.invoke(s)
+        else text(s)
     }
 
     /**
@@ -67,11 +93,18 @@ class TerminalKeys(private val session: TerminalSession) {
      * 返回是否处理了（抬起也算：按下处理了的键，抬起不要再给别人）
      */
     fun hardKey(e: KeyEvent): Boolean {
+        if (editing || !session.acceptsInput) return false
+        if (e.isCtrlPressed && e.isShiftPressed && e.keyCode in listOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V)) {
+            if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
+                if (e.keyCode == KeyEvent.KEYCODE_C) onCopy?.invoke() else onPaste?.invoke(null)
+            }
+            return true
+        }
         // 一串字（键盘上没有的字，其他应用模拟输入时会这样发）
         @Suppress("DEPRECATION")
         if (e.action == KeyEvent.ACTION_MULTIPLE && e.keyCode == KeyEvent.KEYCODE_UNKNOWN) {
             val s = e.characters ?: return false
-            text(s)
+            commit(s)
             return true
         }
         val name = NAMES[e.keyCode]
@@ -116,7 +149,7 @@ class TerminalKeys(private val session: TerminalSession) {
 }
 
 /**
- * 接软键盘的视图（看不见，1×1）：终端的页面不拿键盘焦点，键盘输入都从这里来。
+ * 接软键盘的视图（看不见，1×1）：终端画布不拿键盘焦点，键盘输入都从这里来。
  * 输入法的连接和远程画面的一样（[app.airhand.android.ui.session.RemoteInputConnection]）：本地的编辑框始终是空的，
  * 提交的文字马上发出去，拼音这类组字留在输入法里、提交时才发，删除键变成退格键。
  */
@@ -138,6 +171,9 @@ class TerminalInputView(context: Context, private val keys: TerminalKeys) : View
         // 很多中文输入法在密码框里只能打英文
         outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            outAttrs.imeOptions = outAttrs.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
         return TerminalInputConnection(this, keys)
@@ -161,17 +197,24 @@ class TerminalInputView(context: Context, private val keys: TerminalKeys) : View
 
     fun hideKeyboard() {
         showPending = false
+        wanted = false
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(windowToken, 0)
-        wanted = false
         keys.composing = ""
+    }
+
+    /** 焦点交给 Compose 的本地编辑框，不关闭整个窗口的输入法。 */
+    fun yieldKeyboard() {
+        showPending = false
+        wanted = false
+        clearFocus()
     }
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (hasWindowFocus && showPending && wanted) {
             showPending = false
-            post { doShow() }
+            post { if (wanted) doShow() }
         }
     }
 
@@ -204,7 +247,7 @@ private class TerminalInputConnection(view: View, private val keys: TerminalKeys
     override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
         val s = text?.toString() ?: ""
         clear()
-        keys.text(s)
+        keys.commit(s)
         return true
     }
 
@@ -218,7 +261,7 @@ private class TerminalInputConnection(view: View, private val keys: TerminalKeys
         val pending = editable?.toString() ?: ""
         clear()
         super.finishComposingText()
-        if (pending.isNotEmpty()) keys.text(pending)
+        if (pending.isNotEmpty()) keys.commit(pending)
         return true
     }
 
