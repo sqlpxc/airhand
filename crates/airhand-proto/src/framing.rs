@@ -555,8 +555,10 @@ mod tests {
         let back: ControllerMsg = next(&mut &encode(&c)[..]);
         assert!(matches!(back, ControllerMsg::Direct(ref o) if *o == offer));
 
-        // 新字段：NAT 类型、带类型/优先级的候选、能力位。
-        use crate::session::{CandidateKind, DIRECT_CAP_ALL, DirectCandidate, NatType};
+        // 新字段：NAT 类型、带类型/优先级的候选、能力位、候选组 NAT 类型。
+        use crate::session::{
+            CandidateGroupNat, CandidateKind, DIRECT_CAP_ALL, DirectCandidate, NatType,
+        };
         let offer = DirectOffer {
             nat: Some(NatType::LinearSymmetric),
             candidates: Some(vec![DirectCandidate {
@@ -566,6 +568,11 @@ mod tests {
                 group: 1,
             }]),
             capabilities: Some(DIRECT_CAP_ALL),
+            group_nats: Some(vec![CandidateGroupNat {
+                group: 1,
+                family: 1,
+                nat: NatType::LinearSymmetric,
+            }]),
             ..offer
         };
         let back: DirectOffer = minicbor::decode(&minicbor::to_vec(&offer).unwrap()).unwrap();
@@ -586,7 +593,7 @@ mod tests {
             observed: Option<u8>,
         }
 
-        // 旧端不认识后 3 个字段，也必须能跳过它们解出前 5 个字段。
+        // 旧端不认识后面的新字段，也必须能跳过它们解出前 5 个字段。
         let encoded_new = minicbor::to_vec(&offer).unwrap();
         let old_reader: LegacyOffer = minicbor::decode(&encoded_new).unwrap();
         assert_eq!(old_reader.round, offer.round);

@@ -5,12 +5,19 @@
 //! socket 都有自己的 quinn endpoint、自己的 STUN 映射和打洞 listener；所有 socket 共享
 //! 同一个 listener 注册表，所以从任意一个 socket 收到 peer-reflexive 打洞包都会立即
 //! 被上层看到。
+//!
+//! NAT 分析按“网卡 + 地址族”分组：同一块网卡上多个本地端口的 STUN 观测合并统计，
+//! 双栈主 socket 的 IPv4/IPv6 分别分类，不再汇总成一个全局 NAT 类型。
 
-use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+#[cfg(feature = "test-hooks")]
+use std::sync::Mutex;
 
 use airhand_proto::session::{
-    CandidateKind, DirectCandidate, DirectOffer, MAX_DIRECT_ADDRS, MAX_DIRECT_CANDIDATES, NatType,
+    CandidateGroupNat, CandidateKind, DirectCandidate, DirectOffer, MAX_DIRECT_ADDRS,
+    MAX_DIRECT_CANDIDATES, NatType,
 };
 use anyhow::{Context, Result};
 use quinn::{Endpoint, ServerConfig};
@@ -19,6 +26,8 @@ use tracing::{debug, warn};
 
 use super::interfaces::{self, InterfaceAddr};
 use super::socket::{self, ListenerRegistry, Listening, Punch, Token};
+#[cfg(feature = "test-hooks")]
+use super::socket::test_net::{NatMode, NatNet};
 use super::stun::{self, StunConfig, StunObservation};
 
 /// 每个服务器连接最多额外开几个 UDP socket（每个都有自己的端口和 NAT 映射）。
@@ -27,6 +36,8 @@ pub(crate) const MAX_EXTRA_SOCKETS: usize = 6;
 const EXTRA_PORTS_PER_PRIMARY: usize = 2;
 /// 每个本地 socket 最多同时问几个 STUN 服务器。
 const MAX_STUN_PROBES_PER_SOCKET: usize = 4;
+/// 检查/提高 fd 软限制时给应用其它文件描述符预留的数量。
+const FD_RESERVE: u64 = 128;
 
 const PRIORITY_RELAY_OBSERVED: u32 = 10_000;
 const PRIORITY_ALT_FAMILY: u32 = 9_500;
@@ -34,18 +45,21 @@ const PRIORITY_SERVER_REFLEXIVE: u32 = 9_000;
 const PRIORITY_HOST: u32 = 8_000;
 
 pub(crate) struct SocketSlot {
-    pub index: u8,
+    pub index: u16,
     pub interface: Option<String>,
     pub local: SocketAddr,
     pub endpoint: Endpoint,
     pub punch: Punch,
 }
 
-/// 一个本地候选组（一个 socket/网卡的 STUN 探测结果和 NAT 类型）。
+/// 一个本地候选组（网卡 + 地址族）的 STUN 探测结果和 NAT 类型。
 #[derive(Debug, Clone)]
 pub(super) struct CandidateGroup {
     pub index: u8,
+    pub family: u8,
     pub local: SocketAddr,
+    /// 绑定额外本地端口时使用的本网卡同族地址（端口为 0）。
+    pub bind: SocketAddr,
     pub interface: Option<String>,
     pub nat: NatType,
     pub observations: Vec<StunObservation>,
@@ -57,23 +71,166 @@ pub(super) struct CandidateSet {
     pub candidates: Vec<DirectCandidate>,
     /// 旧端兼容的地址列表（最多 [`MAX_DIRECT_ADDRS`] 个）。
     pub addrs: Vec<SocketAddr>,
-    /// 整体 NAT 类型（选最适合打洞的组）。
+    /// 整体 NAT 类型（兼容旧端字段；组级分析看 [`CandidateSet::groups`]）。
     pub nat: NatType,
     /// 地址族位图：bit 0 IPv4，bit 1 IPv6。
     pub families: u8,
-    /// 各本地 socket/网卡的 NAT 分析。
+    /// 各候选组（网卡 + 地址族）的 NAT 分析。
     pub groups: Vec<CandidateGroup>,
+    /// 候选地址 -> 公告它的本地 socket 编号。
+    pub slot_for_addr: HashMap<SocketAddr, u16>,
     /// 本次 STUN 探测成功的数量（不含中转观察）。
     pub stun_successes: usize,
     /// STUN 全部失败，疑似 UDP 防火墙。
     pub firewall_blocked: bool,
 }
 
+impl CandidateSet {
+    pub(super) fn group_nats(&self) -> Vec<CandidateGroupNat> {
+        self.groups
+            .iter()
+            .map(|g| CandidateGroupNat {
+                group: g.index,
+                family: g.family,
+                nat: g.nat,
+            })
+            .collect()
+    }
+
+    pub(super) fn group_bind_map(&self) -> HashMap<u8, SocketAddr> {
+        self.groups
+            .iter()
+            .map(|g| (g.index, g.bind))
+            .collect()
+    }
+}
+
+/// 一个可用的本地 socket（基础 slot 或本轮动态额外端口）。
+#[derive(Clone)]
+pub(crate) struct SlotRef {
+    pub index: u16,
+    pub local: SocketAddr,
+    pub endpoint: Endpoint,
+    pub punch: Punch,
+    /// 动态额外端口在连接建立后需要由连接任务持有，直到连接关闭。
+    pub keep: Option<Arc<RoundSlot>>,
+}
+
+/// 本轮动态绑定的额外打洞端口。
+pub(crate) struct RoundSlot {
+    pub index: u16,
+    pub local: SocketAddr,
+    pub endpoint: Endpoint,
+    pub punch: Punch,
+}
+
+#[cfg(feature = "test-hooks")]
+#[derive(Clone)]
+struct TestNetConfig {
+    net: NatNet,
+    mode: NatMode,
+    public_ips: Vec<IpAddr>,
+}
+
+/// 本轮动态额外端口集合。没有连接使用的 slot 随它一起释放；已建立连接的 slot
+/// 由连接任务持有的 `Arc<RoundSlot>` 延长生命周期。
+pub(crate) struct RoundPunchSlots {
+    slots: Vec<Arc<RoundSlot>>,
+}
+
+impl RoundPunchSlots {
+    pub(crate) fn empty() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    pub(crate) fn bind(pool: &DirectPool, bind: SocketAddr, requested: usize) -> Self {
+        let limit = effective_extra_port_limit(requested);
+        if limit == 0 {
+            return Self::empty();
+        }
+        let start = pool.slots.len() as u16;
+        let bind = SocketAddr::new(bind.ip(), 0);
+        let mut slots = Vec::with_capacity(limit);
+        for i in 0..limit {
+            let index = start.saturating_add(i as u16);
+            match socket::bind_at(bind, pool.registry.clone(), index) {
+                Ok((endpoint, punch)) => {
+                    if let Some(cfg) = &pool.server_config {
+                        endpoint.set_server_config(Some(cfg.clone()));
+                    }
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(cfg) = pool.test_net.lock().unwrap().clone() {
+                        let _ = punch.attach_test_net(
+                            &cfg.net,
+                            cfg.mode,
+                            cfg.public_ips.clone(),
+                            None,
+                        );
+                    }
+                    let local = endpoint.local_addr().unwrap_or(bind);
+                    slots.push(Arc::new(RoundSlot {
+                        index,
+                        local,
+                        endpoint,
+                        punch,
+                    }));
+                }
+                Err(e) => {
+                    debug!(
+                        index,
+                        %bind,
+                        "can't bind an extra round punch socket: {e:#}"
+                    );
+                    continue;
+                }
+            }
+        }
+        debug!(
+            requested,
+            fd_limit = limit,
+            bound = slots.len(),
+            %bind,
+            "extra round punch sockets ready"
+        );
+        Self { slots }
+    }
+
+    pub(crate) fn slots(&self) -> &[Arc<RoundSlot>] {
+        &self.slots
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub(crate) fn slot_refs(&self) -> Vec<SlotRef> {
+        self.slots
+            .iter()
+            .map(|s| SlotRef {
+                index: s.index,
+                local: s.local,
+                endpoint: s.endpoint.clone(),
+                punch: s.punch.clone(),
+                keep: Some(s.clone()),
+            })
+            .collect()
+    }
+}
+
 pub(crate) struct DirectPool {
     slots: Vec<SocketSlot>,
+    registry: ListenerRegistry,
+    server_config: Option<ServerConfig>,
     stun: StunConfig,
     /// 中转/主 socket 在 loopback 上（测试或本机中继）：不要枚举真实网卡或访问公网 STUN。
     loopback: bool,
+    #[cfg(feature = "test-hooks")]
+    forced_nat: Mutex<Option<NatType>>,
+    #[cfg(feature = "test-hooks")]
+    forced_group_nats: Mutex<HashMap<(Option<String>, u8), NatType>>,
+    #[cfg(feature = "test-hooks")]
+    test_net: Mutex<Option<TestNetConfig>>,
 }
 
 impl DirectPool {
@@ -131,7 +288,7 @@ impl DirectPool {
                         break;
                     }
                     match add_slot(
-                        slots.len() as u8,
+                        slots.len() as u16,
                         Some(iface.name.clone()),
                         SocketAddr::new(iface.ip, 0),
                         registry.clone(),
@@ -168,7 +325,7 @@ impl DirectPool {
                     break;
                 }
                 match add_slot(
-                    slots.len() as u8,
+                    slots.len() as u16,
                     Some(iface.name.clone()),
                     SocketAddr::new(iface.ip, 0),
                     registry.clone(),
@@ -195,13 +352,34 @@ impl DirectPool {
 
         Ok(Self {
             slots,
+            registry,
+            server_config,
             stun,
             loopback,
+            #[cfg(feature = "test-hooks")]
+            forced_nat: Mutex::new(None),
+            #[cfg(feature = "test-hooks")]
+            forced_group_nats: Mutex::new(HashMap::new()),
+            #[cfg(feature = "test-hooks")]
+            test_net: Mutex::new(None),
         })
     }
 
     pub(super) fn slots(&self) -> &[SocketSlot] {
         &self.slots
+    }
+
+    pub(crate) fn slot_refs(&self) -> Vec<SlotRef> {
+        self.slots
+            .iter()
+            .map(|s| SlotRef {
+                index: s.index,
+                local: s.local,
+                endpoint: s.endpoint.clone(),
+                punch: s.punch.clone(),
+                keep: None,
+            })
+            .collect()
     }
 
     pub(super) fn main_endpoint(&self) -> &Endpoint {
@@ -213,18 +391,64 @@ impl DirectPool {
     }
 
     /// 在共享注册表上登记本轮 listener；从任意一个 socket 收到的匹配 token 都会通知它。
-    pub(super) fn listen_with(&self, token: Token, remote_addrs: &[SocketAddr]) -> Listening {
-        self.slots[0].punch.listen_with(token, remote_addrs)
+    pub(super) fn listen_with(
+        &self,
+        token: Token,
+        remote_addrs: &[SocketAddr],
+        peer_token: Option<Token>,
+    ) -> Listening {
+        self.slots[0]
+            .punch
+            .listen_with(token, remote_addrs, peer_token)
     }
 
-    /// 从所有本地 socket 向 `to` 发打洞包，尽可能打开每个本地端口上的 NAT 映射。
-    pub(super) fn send_all(&self, to: SocketAddr, token: Option<Token>) {
+    /// 测试钩子：强制所有候选组的 NAT 类型。
+    #[cfg(feature = "test-hooks")]
+    #[allow(dead_code)]
+    pub(crate) fn set_test_nat(&self, nat: NatType) {
+        *self.forced_nat.lock().unwrap() = Some(nat);
+    }
+
+    /// 测试钩子：按（网卡名, 地址族）注入 NAT 类型。`interface` 为 `None` 匹配主 socket 组。
+    #[cfg(feature = "test-hooks")]
+    #[allow(dead_code)]
+    pub(crate) fn set_test_group_nat(&self, interface: Option<&str>, family: u8, nat: NatType) {
+        self.forced_group_nats
+            .lock()
+            .unwrap()
+            .insert((interface.map(str::to_owned), family), nat);
+    }
+
+    /// 测试钩子：把池里的 socket 接到用户态 NAT 网络，后续本轮动态额外端口也会自动接入。
+    /// 返回各基础 socket 的虚拟公网地址。
+    #[cfg(feature = "test-hooks")]
+    #[allow(dead_code)]
+    pub(crate) fn set_test_net(
+        &self,
+        net: NatNet,
+        mode: NatMode,
+        public_ips: Vec<IpAddr>,
+        preferred_port: Option<u16>,
+    ) -> Vec<SocketAddr> {
+        let mut out = Vec::new();
         for slot in &self.slots {
-            if !family_compatible(slot.local, to) {
-                continue;
-            }
-            slot.punch.send(to, token);
+            let preferred = if slot.index == 0 {
+                preferred_port
+            } else {
+                None
+            };
+            let public = slot
+                .punch
+                .attach_test_net(&net, mode, public_ips.clone(), preferred)
+                .unwrap_or(slot.local);
+            out.push(public);
         }
+        *self.test_net.lock().unwrap() = Some(TestNetConfig {
+            net,
+            mode,
+            public_ips,
+        });
+        out
     }
 
     /// 收集本轮所有候选并分析 NAT。
@@ -256,7 +480,7 @@ impl DirectPool {
         for (pos, slot) in self.slots.iter().enumerate() {
             for server in select_stun_servers(slot.local, &servers, MAX_STUN_PROBES_PER_SOCKET) {
                 let punch = slot.punch.clone();
-                let socket = slot.index;
+                let socket = slot.index as u8;
                 let timeout = self.stun.timeout;
                 probes.spawn(
                     async move { (pos, stun::probe(&punch, socket, server, timeout).await) },
@@ -272,68 +496,90 @@ impl DirectPool {
             }
         }
 
-        let mut groups = Vec::with_capacity(self.slots.len());
-        let mut candidates: Vec<DirectCandidate> = Vec::new();
+        let mut groups: Vec<CandidateGroup> = Vec::new();
+        let mut group_map: HashMap<(Option<String>, u8), usize> = HashMap::new();
+        let mut candidate_slots: Vec<(DirectCandidate, u16)> = Vec::new();
+
 
         for (pos, slot) in self.slots.iter().enumerate() {
             let local_for_nat = self.local_for_nat(slot, &active, relay_observed);
-            let mut observations = Vec::new();
+            let slot_iface: Option<String> = slot.interface.clone().or_else(|| {
+                if self.loopback {
+                    None
+                } else {
+                    active
+                        .iter()
+                        .find(|a| a.ip == local_for_nat.ip())
+                        .map(|a| a.name.clone())
+                }
+            });
 
+            let mut observations: Vec<(StunObservation, u32)> = Vec::new();
             if slot.index == 0 {
-                // 中转服务器本身就是第一个观察点；它看到的地址在旧端里也是首选。
-                observations.push(StunObservation {
-                    socket: 0,
-                    local: local_for_nat,
-                    server: relay_remote,
-                    mapped: relay_observed,
-                    rtt_ms: 0,
-                });
-                candidates.push(DirectCandidate {
-                    addr: relay_observed,
-                    kind: CandidateKind::ServerReflexive,
-                    priority: PRIORITY_RELAY_OBSERVED,
-                    group: 0,
-                });
-                if let Some(other) = alt_family
-                    && other != relay_observed
-                {
-                    observations.push(StunObservation {
+                observations.push((
+                    StunObservation {
                         socket: 0,
                         local: local_for_nat,
                         server: relay_remote,
-                        mapped: other,
+                        mapped: relay_observed,
                         rtt_ms: 0,
-                    });
-                    candidates.push(DirectCandidate {
-                        addr: other,
-                        kind: CandidateKind::ServerReflexive,
-                        priority: PRIORITY_ALT_FAMILY,
-                        group: 0,
-                    });
+                    },
+                    PRIORITY_RELAY_OBSERVED,
+                ));
+                if let Some(other) = alt_family
+                    && other != relay_observed
+                {
+                    observations.push((
+                        StunObservation {
+                            socket: 0,
+                            local: local_for_nat,
+                            server: relay_remote,
+                            mapped: other,
+                            rtt_ms: 0,
+                        },
+                        PRIORITY_ALT_FAMILY,
+                    ));
                 }
             }
-
             for mut obs in per_slot[pos].drain(..) {
                 obs.local = local_for_nat;
                 let priority = PRIORITY_SERVER_REFLEXIVE.saturating_sub(obs.rtt_ms.min(500));
-                candidates.push(DirectCandidate {
-                    addr: obs.mapped,
-                    kind: CandidateKind::ServerReflexive,
-                    priority,
-                    group: slot.index,
-                });
-                observations.push(obs);
+                observations.push((obs, priority));
+            }
+
+            for (obs, priority) in observations {
+                let family = family_of(obs.mapped);
+                let bind_ip = bind_ip_for_family(
+                    slot.local,
+                    slot_iface.as_deref(),
+                    local_for_nat,
+                    family,
+                    &active,
+                    self.loopback,
+                );
+                let group = ensure_group(&mut groups, &mut group_map, slot_iface.clone(), family, bind_ip, local_for_nat);
+                groups[group as usize].observations.push(obs);
+                let addr = super::canonical(obs.mapped);
+                candidate_slots.push((
+                    DirectCandidate {
+                        addr,
+                        kind: CandidateKind::ServerReflexive,
+                        priority,
+                        group,
+                    },
+                    slot.index,
+                ));
             }
 
             // 本机网卡地址（host candidate）。主 socket 绑定在通配地址上，所以用同一个本地
             // 端口补出每块活动网卡（以及路由选出的出口）的地址。
             if slot.index == 0 && slot.local.ip().is_unspecified() {
-                let mut host_ips: Vec<IpAddr> = active
+                let mut host_ips: Vec<(IpAddr, Option<String>)> = active
                     .iter()
                     .filter(|iface| {
                         family_compatible(slot.local, SocketAddr::new(iface.ip, slot.local.port()))
                     })
-                    .map(|iface| iface.ip)
+                    .map(|iface| (iface.ip, Some(iface.name.clone())))
                     .collect();
                 if !self.loopback {
                     for to in [relay_remote, super::PUBLIC_V4, super::PUBLIC_V6] {
@@ -341,53 +587,95 @@ impl DirectPool {
                             continue;
                         }
                         if let Some(ip) = super::route_ip(to)
-                            && !host_ips.contains(&ip)
+                            && !host_ips.iter().any(|(x, _)| *x == ip)
                         {
-                            host_ips.push(ip);
+                            let iface = active
+                                .iter()
+                                .find(|a| a.ip == ip)
+                                .map(|a| a.name.clone());
+                            host_ips.push((ip, iface));
                         }
                     }
                 }
-                for ip in host_ips {
-                    candidates.push(DirectCandidate {
-                        addr: SocketAddr::new(ip, slot.local.port()),
-                        kind: CandidateKind::Host,
-                        priority: PRIORITY_HOST,
-                        group: 0,
-                    });
+                for (ip, iface) in host_ips {
+                    let family = if ip.is_ipv4() { 1 } else { 2 };
+                    let bind_ip = bind_ip_for_family(
+                        slot.local,
+                        iface.as_deref(),
+                        local_for_nat,
+                        family,
+                        &active,
+                        self.loopback,
+                    );
+                    let group = ensure_group(&mut groups, &mut group_map, iface, family, bind_ip, local_for_nat);
+                    candidate_slots.push((
+                        DirectCandidate {
+                            addr: SocketAddr::new(ip, slot.local.port()),
+                            kind: CandidateKind::Host,
+                            priority: PRIORITY_HOST,
+                            group,
+                        },
+                        slot.index,
+                    ));
                 }
             } else if super::usable_ip(slot.local.ip()) {
-                candidates.push(DirectCandidate {
-                    addr: slot.local,
-                    kind: CandidateKind::Host,
-                    priority: PRIORITY_HOST,
-                    group: slot.index,
-                });
+                let family = family_of(slot.local);
+                let bind_ip = bind_ip_for_family(
+                    slot.local,
+                    slot_iface.as_deref(),
+                    local_for_nat,
+                    family,
+                    &active,
+                    self.loopback,
+                );
+                let group = ensure_group(&mut groups, &mut group_map, slot_iface.clone(), family, bind_ip, local_for_nat);
+                candidate_slots.push((
+                    DirectCandidate {
+                        addr: slot.local,
+                        kind: CandidateKind::Host,
+                        priority: PRIORITY_HOST,
+                        group,
+                    },
+                    slot.index,
+                ));
             }
+        }
 
-            let nat = stun::classify_nat(&observations, local_for_nat);
-            groups.push(CandidateGroup {
-                index: slot.index,
-                local: local_for_nat,
-                interface: slot.interface.clone(),
-                nat,
-                observations,
-            });
+        for group in &mut groups {
+            group.nat = stun::classify_group(&group.observations, group.family);
+        }
+        #[cfg(feature = "test-hooks")]
+        {
+            let forced = *self.forced_nat.lock().unwrap();
+            if let Some(nat) = forced {
+                for group in &mut groups {
+                    group.nat = nat;
+                }
+            }
+            let by_group = self.forced_group_nats.lock().unwrap().clone();
+            for group in &mut groups {
+                if let Some(nat) = by_group.get(&(group.interface.clone(), group.family)) {
+                    group.nat = *nat;
+                }
+            }
         }
 
         for group in &groups {
             debug!(
                 group = group.index,
+                family = group.family,
                 interface = ?group.interface,
                 local = %group.local,
+                bind = %group.bind,
                 observations = group.observations.len(),
                 nat = ?group.nat,
                 "direct path candidate group"
             );
         }
 
-        // 同一地址取优先级最高的候选。
-        let mut by_addr: HashMap<SocketAddr, DirectCandidate> = HashMap::new();
-        for candidate in candidates {
+        // 同一地址取优先级最高的候选，并记住它来自哪个 socket。
+        let mut by_addr: HashMap<SocketAddr, (DirectCandidate, u16)> = HashMap::new();
+        for (candidate, slot) in candidate_slots {
             let addr = super::canonical(candidate.addr);
             if addr.port() == 0 || !super::usable_ip(addr.ip()) {
                 continue;
@@ -396,14 +684,14 @@ impl DirectPool {
             by_addr
                 .entry(addr)
                 .and_modify(|old| {
-                    if candidate.priority > old.priority {
-                        *old = candidate;
+                    if candidate.priority > old.0.priority {
+                        *old = (candidate, slot);
                     }
                 })
-                .or_insert(candidate);
+                .or_insert((candidate, slot));
         }
-        let mut all_candidates: Vec<DirectCandidate> = by_addr.into_values().collect();
-        all_candidates.sort_by_key(|c| {
+        let mut all_candidates: Vec<(DirectCandidate, u16)> = by_addr.into_values().collect();
+        all_candidates.sort_by_key(|(c, _)| {
             (
                 std::cmp::Reverse(c.priority),
                 c.addr.is_ipv6(),
@@ -415,10 +703,10 @@ impl DirectPool {
         // 旧端只认识 addrs：在截断到 32 个新候选之前先构造，保证旧端的局域网 host
         // 候选不会被大量 srflx 候选挤掉。
         let mut addrs = Vec::new();
-        if all_candidates.iter().any(|c| c.addr == relay_observed) {
+        if all_candidates.iter().any(|(c, _)| c.addr == relay_observed) {
             addrs.push(relay_observed);
         }
-        for c in &all_candidates {
+        for (c, _) in &all_candidates {
             if c.kind == CandidateKind::ServerReflexive
                 && !addrs.contains(&c.addr)
                 && addrs.len() < 5
@@ -426,12 +714,12 @@ impl DirectPool {
                 addrs.push(c.addr);
             }
         }
-        for c in &all_candidates {
+        for (c, _) in &all_candidates {
             if c.kind == CandidateKind::Host && !addrs.contains(&c.addr) && addrs.len() < 7 {
                 addrs.push(c.addr);
             }
         }
-        for c in &all_candidates {
+        for (c, _) in &all_candidates {
             if !addrs.contains(&c.addr) {
                 addrs.push(c.addr);
                 if addrs.len() >= MAX_DIRECT_ADDRS {
@@ -443,9 +731,9 @@ impl DirectPool {
 
         let families = all_candidates
             .iter()
-            .fold(0u8, |bits, c| bits | if c.addr.is_ipv4() { 1 } else { 2 });
-        let mut candidates = all_candidates;
-        candidates.truncate(MAX_DIRECT_CANDIDATES);
+            .fold(0u8, |bits, (c, _)| {
+                bits | if c.addr.is_ipv4() { 1 } else { 2 }
+            });
         let mut nat = stun::overall_nat(&groups.iter().map(|g| g.nat).collect::<Vec<_>>());
         let mut firewall_blocked = false;
         if use_stun && stun_successes == 0 {
@@ -472,8 +760,15 @@ impl DirectPool {
                     "all STUN and UDP firewall probes failed; UDP egress looks blocked"
                 );
                 nat = NatType::Blocked;
+                for group in &mut groups {
+                    group.nat = NatType::Blocked;
+                }
             }
         }
+
+        // 截断到 32 个时保证每个公网出口 IP 至少保留一个 srflx 候选。
+        let (candidates, slot_for_addr) = truncate_candidates(all_candidates);
+
         debug!(
             round,
             candidates = candidates.len(),
@@ -490,6 +785,7 @@ impl DirectPool {
             nat,
             families,
             groups,
+            slot_for_addr,
             stun_successes,
             firewall_blocked,
         }
@@ -504,8 +800,6 @@ impl DirectPool {
         if self.loopback || !slot.local.ip().is_unspecified() {
             return super::canonical(slot.local);
         }
-        // 主 socket 是通配地址：优先取与中转观察地址同族的本地地址，避免拿 IPv6
-        // 本地地址去比较 IPv4 的 STUN 映射。
         let want_v4 = if slot.index == 0 {
             relay_observed.is_ipv4()
         } else {
@@ -517,6 +811,166 @@ impl DirectPool {
             .map(|a| SocketAddr::new(a.ip, slot.local.port()))
             .unwrap_or(slot.local)
     }
+}
+
+/// 按优先级截断候选，同时保证每个公网出口 IP 至少保留一个 srflx 候选。
+fn truncate_candidates(
+    all_candidates: Vec<(DirectCandidate, u16)>,
+) -> (Vec<DirectCandidate>, HashMap<SocketAddr, u16>) {
+    let mut required: HashSet<SocketAddr> = HashSet::new();
+    let mut seen_srflx_ips = HashSet::new();
+    for (c, _) in &all_candidates {
+        if c.kind == CandidateKind::ServerReflexive && seen_srflx_ips.insert(c.addr.ip()) {
+            required.insert(c.addr);
+        }
+    }
+    let mut selected: Vec<(DirectCandidate, u16)> = Vec::new();
+    let mut selected_addrs = HashSet::new();
+    for (c, slot) in &all_candidates {
+        if required.contains(&c.addr)
+            && selected.len() < MAX_DIRECT_CANDIDATES
+            && selected_addrs.insert(c.addr)
+        {
+            selected.push((*c, *slot));
+        }
+    }
+    for (c, slot) in &all_candidates {
+        if selected.len() >= MAX_DIRECT_CANDIDATES {
+            break;
+        }
+        if selected_addrs.insert(c.addr) {
+            selected.push((*c, *slot));
+        }
+    }
+    selected.sort_by_key(|(c, _)| {
+        (
+            std::cmp::Reverse(c.priority),
+            c.addr.is_ipv6(),
+            c.addr.ip(),
+            c.addr.port(),
+        )
+    });
+    let candidates: Vec<DirectCandidate> = selected.iter().map(|(c, _)| *c).collect();
+    let slot_for_addr: HashMap<SocketAddr, u16> =
+        selected.iter().map(|(c, slot)| (c.addr, *slot)).collect();
+    (candidates, slot_for_addr)
+}
+
+fn ensure_group(
+    groups: &mut Vec<CandidateGroup>,
+    group_map: &mut HashMap<(Option<String>, u8), usize>,
+    iface: Option<String>,
+    family: u8,
+    bind_ip: IpAddr,
+    local: SocketAddr,
+) -> u8 {
+    let key = (iface.clone(), family);
+    if let Some(&pos) = group_map.get(&key) {
+        return groups[pos].index;
+    }
+    let index = groups.len() as u8;
+    groups.push(CandidateGroup {
+        index,
+        family,
+        local,
+        bind: SocketAddr::new(bind_ip, 0),
+        interface: iface,
+        nat: NatType::Unclassified,
+        observations: Vec::new(),
+    });
+    group_map.insert(key, groups.len() - 1);
+    index
+}
+
+fn family_of(addr: SocketAddr) -> u8 {
+    if addr.is_ipv4() { 1 } else { 2 }
+}
+
+fn bind_ip_for_family(
+    slot_local: SocketAddr,
+    iface: Option<&str>,
+    local_for_nat: SocketAddr,
+    family: u8,
+    active: &[InterfaceAddr],
+    loopback: bool,
+) -> IpAddr {
+    let want_v4 = family == 1;
+    let matches = |ip: IpAddr| ip.is_ipv4() == want_v4;
+    if !slot_local.ip().is_unspecified() && matches(slot_local.ip()) {
+        return slot_local.ip();
+    }
+    if let Some(name) = iface
+        && let Some(a) = active.iter().find(|a| a.name == name && matches(a.ip))
+    {
+        return a.ip;
+    }
+    if matches(local_for_nat.ip()) {
+        return local_for_nat.ip();
+    }
+    if let Some(a) = active
+        .iter()
+        .find(|a| iface.is_none_or(|n| a.name == n) && matches(a.ip))
+    {
+        return a.ip;
+    }
+    if loopback {
+        if want_v4 {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        } else {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        }
+    } else if want_v4 {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    }
+}
+
+/// 根据可用 fd 上限收紧额外端口数。纯函数，便于单元测试。
+pub(super) fn clamp_extra_ports(requested: usize, soft_limit: u64, reserve: u64) -> usize {
+    let available = soft_limit.saturating_sub(reserve);
+    requested.min(usize::try_from(available).unwrap_or(usize::MAX))
+}
+
+/// 尽量提高 fd 软限制，然后按实际软限制收紧本轮额外端口数。
+#[cfg(unix)]
+pub(super) fn effective_extra_port_limit(requested: usize) -> usize {
+    // SAFETY: getrlimit/setrlimit 只读写传入的 rlimit 结构。
+    unsafe {
+        let mut rl: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) != 0 {
+            return requested;
+        }
+        let mut soft = rl.rlim_cur;
+        let hard = rl.rlim_max;
+        let want = (requested as u64)
+            .saturating_add(FD_RESERVE)
+            .saturating_add(64)
+            .max(soft);
+        let target = if hard == libc::RLIM_INFINITY {
+            want.min(4096)
+        } else {
+            want.min(hard)
+        };
+        if target > soft {
+            let mut next = rl;
+            next.rlim_cur = target;
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &next) == 0 {
+                soft = target;
+            }
+        }
+        let cap = clamp_extra_ports(requested, soft as u64, FD_RESERVE);
+        debug!(
+            requested,
+            soft, hard, cap, "checked fd limit for extra punch sockets"
+        );
+        cap
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn effective_extra_port_limit(requested: usize) -> usize {
+    requested
 }
 
 /// 为一个本地 socket 选择最多 `limit` 个同地址族的 STUN 服务器。
@@ -561,14 +1015,14 @@ fn select_stun_servers(local: SocketAddr, servers: &[SocketAddr], limit: usize) 
 }
 
 fn add_slot(
-    index: u8,
+    index: u16,
     interface: Option<String>,
     bind: SocketAddr,
     registry: ListenerRegistry,
     server_config: Option<&ServerConfig>,
 ) -> Result<SocketSlot> {
     let (endpoint, punch) =
-        socket::bind_at(bind, registry).with_context(|| format!("bind {bind}"))?;
+        socket::bind_at(bind, registry, index).with_context(|| format!("bind {bind}"))?;
     if let Some(cfg) = server_config {
         endpoint.set_server_config(Some(cfg.clone()));
     }
@@ -584,7 +1038,7 @@ fn add_slot(
     })
 }
 
-fn family_compatible(local: SocketAddr, remote: SocketAddr) -> bool {
+pub(super) fn family_compatible(local: SocketAddr, remote: SocketAddr) -> bool {
     if local.is_ipv4() {
         remote.is_ipv4()
     } else if local.ip().is_unspecified() {
@@ -592,6 +1046,37 @@ fn family_compatible(local: SocketAddr, remote: SocketAddr) -> bool {
         true
     } else {
         remote.is_ipv6()
+    }
+}
+
+/// 从本轮所有 slot 向 `to` 回打（学习到新的 peer-reflexive 地址时使用，有意全量）。
+pub(crate) fn send_all_slots(slots: &[SlotRef], to: SocketAddr, token: Option<Token>) {
+    for slot in slots {
+        if family_compatible(slot.local, to) {
+            slot.punch.send(to, token);
+        }
+    }
+}
+
+/// 从指定 slot 向 `to` 发打洞包；`None` 时退回所有兼容 slot。
+pub(crate) fn send_from_slot(
+    slots: &[SlotRef],
+    slot: Option<u16>,
+    to: SocketAddr,
+    token: Option<Token>,
+) {
+    if let Some(index) = slot
+        && let Some(s) = slots.iter().find(|s| s.index == index)
+    {
+        if family_compatible(s.local, to) {
+            s.punch.send(to, token);
+        }
+        return;
+    }
+    for s in slots {
+        if family_compatible(s.local, to) {
+            s.punch.send(to, token);
+        }
     }
 }
 
@@ -660,6 +1145,15 @@ pub(super) fn usable_candidates(candidates: &[DirectCandidate]) -> Vec<DirectCan
         .collect()
 }
 
+/// 从 offer 里取候选组 NAT 类型；旧端没有该能力时返回空，由调用方退回单一 `nat`。
+pub(super) fn offer_group_nats(offer: &DirectOffer) -> Vec<CandidateGroupNat> {
+    let caps = offer.capabilities.unwrap_or(0);
+    if caps & airhand_proto::session::DIRECT_CAP_GROUP_NATS == 0 {
+        return Vec::new();
+    }
+    offer.group_nats.clone().unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +1203,7 @@ mod tests {
                 },
             ]),
             capabilities: Some(DIRECT_CAP_ALL),
+            group_nats: None,
         };
         let got = offer_candidates(&offer);
         assert_eq!(got.len(), 1);
@@ -729,5 +1224,94 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].kind, CandidateKind::ServerReflexive);
         assert_eq!(got[1].kind, CandidateKind::Host);
+    }
+
+    #[test]
+    fn truncation_keeps_one_srflx_candidate_per_egress_ip() {
+        let mut all = Vec::new();
+        for port in 0..40u16 {
+            let ip = if port == 39 {
+                "198.51.100.9".parse().unwrap()
+            } else {
+                "203.0.113.9".parse().unwrap()
+            };
+            all.push((
+                DirectCandidate {
+                    addr: SocketAddr::new(ip, 40000 + port),
+                    kind: CandidateKind::ServerReflexive,
+                    priority: if port == 39 { 100 } else { 9000 },
+                    group: 0,
+                },
+                0,
+            ));
+        }
+        let (out, _) = truncate_candidates(all);
+        assert_eq!(out.len(), MAX_DIRECT_CANDIDATES);
+        assert!(
+            out.iter()
+                .any(|c| c.addr.ip() == "198.51.100.9".parse::<IpAddr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn classify_group_merges_same_interface_family_and_separates_families() {
+        let obs = |socket, local: &str, server: &str, mapped: &str| StunObservation {
+            socket,
+            local: local.parse().unwrap(),
+            server: server.parse().unwrap(),
+            mapped: mapped.parse().unwrap(),
+            rtt_ms: 10,
+        };
+        // 同一网卡两个本地端口都是 Cone NAT：不同本地端口映射到不同公网端口，
+        // 必须按本地端口分别分类后再合并，不能误判成 RandomSymmetric。
+        assert_eq!(
+            stun::classify_group(
+                &[
+                    obs(0, "192.168.1.2:5000", "203.0.113.1:3478", "222.247.208.127:10501"),
+                    obs(0, "192.168.1.2:5000", "203.0.113.1:443", "222.247.208.127:10501"),
+                    obs(1, "192.168.1.2:5001", "203.0.113.1:3478", "222.247.208.127:11397"),
+                    obs(1, "192.168.1.2:5001", "203.0.113.1:443", "222.247.208.127:11397"),
+                ],
+                1
+            ),
+            NatType::Cone
+        );
+        // 一个端口观测不足时继承同组另一个端口的明确结论。
+        assert_eq!(
+            stun::classify_group(
+                &[
+                    obs(0, "192.168.1.2:5000", "203.0.113.1:3478", "203.0.113.10:5000"),
+                    obs(1, "192.168.1.2:5001", "203.0.113.1:3478", "203.0.113.10:5001"),
+                    obs(1, "192.168.1.2:5001", "203.0.113.1:443", "203.0.113.10:5001"),
+                ],
+                1
+            ),
+            NatType::Cone
+        );
+        assert_eq!(
+            stun::classify_group(
+                &[
+                    obs(0, "192.168.1.2:5000", "203.0.113.1:3478", "192.168.1.2:5000"),
+                    obs(0, "192.168.1.2:5000", "203.0.113.1:443", "192.168.1.2:5000"),
+                ],
+                1
+            ),
+            NatType::Open
+        );
+        assert_eq!(
+            stun::classify_group(
+                &[obs(0, "192.168.1.2:5000", "203.0.113.1:3478", "203.0.113.10:5000")],
+                2
+            ),
+            NatType::Unclassified
+        );
+    }
+
+    #[test]
+    fn fd_limit_clamps_extra_ports() {
+        assert_eq!(clamp_extra_ports(300, 256, 128), 128);
+        assert_eq!(clamp_extra_ports(150, 4096, 128), 150);
+        assert_eq!(clamp_extra_ports(0, 256, 128), 0);
+        assert_eq!(clamp_extra_ports(300, 100, 128), 0);
     }
 }

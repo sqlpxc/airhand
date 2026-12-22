@@ -11,7 +11,7 @@
 //! STUN 响应由 [`super::socket::PunchSocket`] 在收到非 QUIC 包时截获，按事务 ID
 //! 交给这里等待的探测任务；QUIC 数据仍然原样交给 quinn。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -309,6 +309,7 @@ fn parse_xor_mapped(value: &[u8], transaction: &[u8; 12]) -> Option<SocketAddr> 
 ///
 /// IPv4 和 IPv6 的映射是两套独立的 NAT 行为，必须分开分类后再汇总；否则双栈 socket
 /// 同时拿到 IPv4/IPv6 映射时会被误判成“多出口随机对称 NAT”。
+#[cfg(test)]
 pub(crate) fn classify_nat(observations: &[StunObservation], local: SocketAddr) -> NatType {
     let mut v4 = Vec::new();
     let mut v6 = Vec::new();
@@ -329,6 +330,101 @@ pub(crate) fn classify_nat(observations: &[StunObservation], local: SocketAddr) 
     overall_nat(&types)
 }
 
+/// 按“网卡 + 地址族”分组后的 NAT 分类。
+///
+/// 同一块网卡上可能有多个本地端口（主 socket + 额外端口）：不同本地端口的映射端口
+/// 天然不同，不能混在一起比较。先按本地端口分别分类，再在组内合并各端口的结论；
+/// 单个端口观测不足（`Unclassified`）不会盖掉同组其它端口的明确结论。
+pub(crate) fn classify_group(observations: &[StunObservation], family: u8) -> NatType {
+    let want_v4 = family == 1;
+    let mut by_local: BTreeMap<(u8, SocketAddr), Vec<&StunObservation>> = BTreeMap::new();
+    for o in observations {
+        if o.mapped.is_ipv4() != want_v4 {
+            continue;
+        }
+        by_local
+            .entry((o.socket, super::canonical(o.local)))
+            .or_default()
+            .push(o);
+    }
+    if by_local.is_empty() {
+        return NatType::Unclassified;
+    }
+    let types: Vec<NatType> = by_local
+        .values()
+        .map(|obs| classify_local(obs))
+        .collect();
+    let definitive: Vec<NatType> = types
+        .iter()
+        .copied()
+        .filter(|t| *t != NatType::Unclassified)
+        .collect();
+    if definitive.is_empty() {
+        NatType::Unclassified
+    } else {
+        overall_nat(&definitive)
+    }
+}
+
+/// 对同一个本地端口（socket）的 STUN 观测分类。
+fn classify_local(obs: &[&StunObservation]) -> NatType {
+    if obs.is_empty() {
+        return NatType::Unclassified;
+    }
+    let local = super::canonical(obs[0].local);
+    let mut mapped: Vec<SocketAddr> = Vec::new();
+    for o in obs {
+        let m = super::canonical(o.mapped);
+        if !mapped.contains(&m) {
+            mapped.push(m);
+        }
+    }
+    if mapped.iter().all(|m| *m == local) {
+        return NatType::Open;
+    }
+    if obs.len() == 1 {
+        return NatType::Unclassified;
+    }
+    if mapped.len() == 1 {
+        return NatType::Cone;
+    }
+    let ips: BTreeSet<IpAddr> = mapped.iter().map(|a| a.ip()).collect();
+    if ips.len() > 1 {
+        return NatType::RandomSymmetric;
+    }
+    let mut pairs: Vec<(u16, u16)> = obs
+        .iter()
+        .map(|o| (o.server.port(), o.mapped.port()))
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    if pairs.len() >= 2 {
+        let deltas: Vec<i32> = pairs
+            .iter()
+            .map(|(server, mapped)| *mapped as i32 - *server as i32)
+            .collect();
+        if deltas.windows(2).all(|w| w[0] == w[1]) {
+            return NatType::LinearSymmetric;
+        }
+        let steps: Vec<i32> = pairs
+            .windows(2)
+            .map(|w| w[1].1 as i32 - w[0].1 as i32)
+            .collect();
+        if let Some(&step) = steps.first()
+            && step != 0
+            && step.abs() <= 64
+            && steps.iter().all(|d| *d == step)
+        {
+            return NatType::LinearSymmetric;
+        }
+        if steps.iter().all(|d| d.abs() == 1) {
+            return NatType::LinearSymmetric;
+        }
+    }
+    NatType::RandomSymmetric
+}
+
+#[cfg(test)]
 fn classify_family(observations: &[StunObservation], local: SocketAddr) -> Option<NatType> {
     if observations.is_empty() {
         return None;

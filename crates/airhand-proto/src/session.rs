@@ -616,6 +616,19 @@ open_enum! {
     }
 }
 
+/// 一个候选组（按网卡 + 地址族划分）的 NAT 类型。
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CandidateGroupNat {
+    /// 候选组编号，对应 [`DirectCandidate::group`]。
+    #[n(0)]
+    pub group: u8,
+    /// 地址族：1 为 IPv4，2 为 IPv6。
+    #[n(1)]
+    pub family: u8,
+    #[n(2)]
+    pub nat: NatType,
+}
+
 /// 带类型和优先级的直连候选地址。
 #[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DirectCandidate {
@@ -660,6 +673,9 @@ pub struct DirectOffer {
     /// 能力位，见 [`DIRECT_CAP_*`]（新端报告）。
     #[n(7)]
     pub capabilities: Option<u8>,
+    /// 各候选组的 NAT 类型（新端报告；按网卡 + 地址族分组）。
+    #[n(8)]
+    pub group_nats: Option<Vec<CandidateGroupNat>>,
 }
 
 /// 能力位：接受 peer-reflexive 候选（来源 IP 可与公告 IP 不同）。
@@ -670,11 +686,20 @@ pub const DIRECT_CAP_PORT_PREDICTION: u8 = 1 << 1;
 pub const DIRECT_CAP_RANDOM_PROBE: u8 = 1 << 2;
 /// 能力位：支持 UDP 防火墙探测。
 pub const DIRECT_CAP_FIREWALL_CHECK: u8 = 1 << 3;
+/// 能力位：按候选组上报 NAT 类型。
+pub const DIRECT_CAP_GROUP_NATS: u8 = 1 << 4;
+/// 能力位：支持打洞请求/响应协议。
+pub const DIRECT_CAP_PUNCH_RESPONSE: u8 = 1 << 5;
+/// 能力位：支持随机对称 NAT 的多本地端口联合探测。
+pub const DIRECT_CAP_MULTI_SOCKET: u8 = 1 << 6;
 /// 本端实现的支持能力集合。
 pub const DIRECT_CAP_ALL: u8 = DIRECT_CAP_PRFLX
     | DIRECT_CAP_PORT_PREDICTION
     | DIRECT_CAP_RANDOM_PROBE
-    | DIRECT_CAP_FIREWALL_CHECK;
+    | DIRECT_CAP_FIREWALL_CHECK
+    | DIRECT_CAP_GROUP_NATS
+    | DIRECT_CAP_PUNCH_RESPONSE
+    | DIRECT_CAP_MULTI_SOCKET;
 
 open_enum! {
     /// 本轮直连进度和选路原因，不传本机的错误文字或地址。

@@ -15,7 +15,7 @@ use std::time::Duration;
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::RoutePolicy;
 use airhand_proto::session::{
-    DIRECT_CAP_ALL, DirectOffer, HostDatagram, HostMsg, NatType, PathReport, PathState,
+    DIRECT_CAP_ALL, DirectOffer, HostDatagram, HostMsg, PathReport, PathState,
 };
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
@@ -25,8 +25,13 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use super::Via;
-use super::pool::{self, DirectPool, MAX_EXTRA_SOCKETS};
-use super::punch::{PunchPlan, PunchTicker};
+use super::pool::{
+    self, DirectPool, MAX_EXTRA_SOCKETS, RoundPunchSlots, RoundSlot, SlotRef, send_all_slots,
+    send_from_slot,
+};
+use super::punch::{
+    PunchMode, PunchTicker, RANDOM_CONE_TOTAL_BUDGET, plan_for_offer,
+};
 use super::select::{PROBE_EVERY, Selector, Switch};
 use super::stun::StunConfig;
 use super::tls::{self, Cert};
@@ -42,24 +47,29 @@ const MAX_ARRIVING: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// 一轮完整打洞（公告候选 + 端口预测 + 随机探测）最多花这么久。
-const PUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
+/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试。
+/// 长窗口模式（RandomCone 60s）失败后的间隔已收紧，避免总等待过长。
 const RETRY_AFTER_FAILURE: [Duration; 4] = [
-    Duration::from_secs(3),
-    Duration::from_secs(8),
-    Duration::from_secs(15),
-    Duration::from_secs(30),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
 ];
+
+/// 到达的直连连接，以及它落在哪个动态额外端口上（若落在额外端口上，需要把 slot 留给连接）。
+struct Arrival {
+    conn: Connection,
+    keep: Option<Arc<RoundSlot>>,
+}
 
 #[derive(Default)]
 struct HubState {
     /// 正在发候选地址的会话有几个：只有这时才接受直连
     offering: usize,
     /// 控制端的证书指纹 → 等它连过来的会话
-    expecting: HashMap<[u8; 32], mpsc::Sender<Connection>>,
+    expecting: HashMap<[u8; 32], mpsc::Sender<Arrival>>,
 }
 
 /// 被控端和服务器的一条连接上的直连（见模块说明）
@@ -129,7 +139,7 @@ impl DirectHub {
             for slot in pool.slots() {
                 let hub = accept_hub.clone();
                 let endpoint = slot.endpoint.clone();
-                accepts.spawn(async move { hub.accept_on(endpoint).await });
+                accepts.spawn(async move { hub.accept_on(endpoint, None).await });
             }
             while accepts.join_next().await.is_some() {}
         }));
@@ -141,14 +151,14 @@ impl DirectHub {
         Offering(self.clone())
     }
 
-    fn expect(self: &Arc<Self>, controller: [u8; 32]) -> (mpsc::Receiver<Connection>, Expecting) {
+    fn expect(self: &Arc<Self>, controller: [u8; 32]) -> (mpsc::Receiver<Arrival>, Expecting) {
         let (tx, rx) = mpsc::channel(1);
         self.state.lock().unwrap().expecting.insert(controller, tx);
         self.expected.notify_waiters();
         (rx, Expecting(self.clone(), controller))
     }
 
-    async fn accept_on(self: Arc<Self>, endpoint: Endpoint) {
+    async fn accept_on(self: Arc<Self>, endpoint: Endpoint, keep: Option<Arc<RoundSlot>>) {
         let arriving = Arc::new(Semaphore::new(MAX_ARRIVING));
         while let Some(incoming) = endpoint.accept().await {
             let wanted = self.state.lock().unwrap().offering > 0;
@@ -158,10 +168,11 @@ impl DirectHub {
                 continue;
             };
             let hub = self.clone();
+            let keep = keep.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let from = incoming.remote_address();
-                match tokio::time::timeout(CONNECT_TIMEOUT, hub.arrive(incoming)).await {
+                match tokio::time::timeout(CONNECT_TIMEOUT, hub.arrive(incoming, keep)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => debug!(%from, "refused a direct connection: {e:#}"),
                     Err(_) => debug!(%from, "a direct connection isn't expected by any session"),
@@ -171,7 +182,7 @@ impl DirectHub {
     }
 
     /// 控制端连过来：握手，按它证书的指纹交给在等它的会话（会话可能还没收到它的回答：等一会儿）
-    async fn arrive(&self, incoming: quinn::Incoming) -> Result<()> {
+    async fn arrive(&self, incoming: quinn::Incoming, keep: Option<Arc<RoundSlot>>) -> Result<()> {
         let conn = incoming.accept()?.await?;
         let fp = tls::peer_fingerprint(&conn).context("no client certificate")?;
         loop {
@@ -181,7 +192,14 @@ impl DirectHub {
             expected.as_mut().enable();
             let to = self.state.lock().unwrap().expecting.get(&fp).cloned();
             if let Some(to) = to {
-                return to.send(conn).await.ok().context("the session ended");
+                return to
+                    .send(Arrival {
+                        conn,
+                        keep: keep.clone(),
+                    })
+                    .await
+                    .ok()
+                    .context("the session ended");
             }
             expected.await;
         }
@@ -218,6 +236,7 @@ pub(crate) async fn run(mut s: Session) {
     s.started.notified().await;
     let mut round = 0;
     let mut failures = 0;
+    let mut random_cone_spent = Duration::ZERO;
     loop {
         round += 1;
         let hub = s.link.hub.clone();
@@ -248,20 +267,32 @@ pub(crate) async fn run(mut s: Session) {
             nat: Some(candidates.nat),
             candidates: Some(candidates.candidates.clone()),
             capabilities: Some(DIRECT_CAP_ALL),
+            group_nats: Some(candidates.group_nats()),
         };
         if s.out.send(&HostMsg::Direct(offer)).is_err() {
             return;
         }
-        let conn = establish(&mut s, round, token, &candidates).await;
+        let fallback_round = failures == 1;
+        let conn = establish(
+            &mut s,
+            round,
+            token,
+            &candidates,
+            fallback_round,
+            &mut random_cone_spent,
+        )
+        .await;
         drop(offering);
         let used = match conn {
-            Ok((conn, first)) => {
+            Ok((conn, first, keep)) => {
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
                     "direct connection established, media path not yet selected"
                 );
-                serve(&mut s, round, conn, first).await
+                let used = serve(&mut s, round, conn, first).await;
+                drop(keep);
+                used
             }
             Err(state) => {
                 info!(
@@ -276,11 +307,19 @@ pub(crate) async fn run(mut s: Session) {
                     relay_us: None,
                     direct_us: None,
                 }));
+                if random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
+                    info!(
+                        session_id = s.session_id,
+                        "random-cone punch budget exhausted, staying on the relay"
+                    );
+                    return;
+                }
                 false
             }
         };
         if used {
             failures = 0;
+            random_cone_spent = Duration::ZERO;
             tokio::time::sleep(RETRY_AFTER_LOSS).await;
             continue;
         }
@@ -301,13 +340,16 @@ pub(crate) async fn run(mut s: Session) {
     }
 }
 
-/// 等控制端回答这一轮、打洞、等它连过来。返回它用的那条连接和它在上面开的第一条流（见 [`chosen`]）
+/// 等控制端回答这一轮、打洞、等它连过来。返回它用的那条连接、它在上面开的第一条流，
+/// 以及连接若落在动态额外端口上需要保留到连接关闭的 slot。
 async fn establish(
     s: &mut Session,
     round: u32,
     token: [u8; 16],
     local: &pool::CandidateSet,
-) -> Result<(Connection, RecvStream), PathState> {
+    fallback_round: bool,
+    random_cone_spent: &mut Duration,
+) -> Result<(Connection, RecvStream, Option<Arc<RoundSlot>>), PathState> {
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
             let a = s.answers.recv().await?;
@@ -327,45 +369,111 @@ async fn establish(
     if remote_addrs.is_empty() {
         return Err(PathState::Unavailable);
     }
+    let plan = plan_for_offer(local, &answer, fallback_round);
+    let mode = plan.mode();
+    let budget = plan.budget();
+    if mode == PunchMode::RandomCone && *random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
+        return Err(PathState::Unavailable);
+    }
     debug!(
         session_id = s.session_id,
         round,
         local_nat = ?local.nat,
         remote_nat = ?answer.nat,
         remote_capabilities = ?answer.capabilities,
+        ?mode,
+        selected = ?plan.selected(),
+        extra_ports = budget.extra_ports,
+        random_targets = budget.random_targets,
+        duration_ms = budget.duration().as_millis(),
         ?remote_addrs,
         "punching"
     );
-    let mut listening = hub.pool.listen_with(token, &remote_addrs);
-    let local_addrs: Vec<SocketAddr> = local.candidates.iter().map(|c| c.addr).collect();
-    let plan = PunchPlan::new(
-        &remote,
-        answer.nat.unwrap_or(NatType::Unclassified),
-        local.nat,
-        &local_addrs,
+    let mut listening = hub.pool.listen_with(token, &remote_addrs, answer.punch);
+    let round_slots = if budget.extra_ports > 0 {
+        match plan.extra_bind() {
+            Some(bind) => RoundPunchSlots::bind(&hub.pool, bind, budget.extra_ports),
+            None => RoundPunchSlots::empty(),
+        }
+    } else {
+        RoundPunchSlots::empty()
+    };
+    let mut slots: Vec<SlotRef> = hub.pool.slot_refs();
+    let extra_slots: Vec<Arc<RoundSlot>> = round_slots.slots().to_vec();
+    slots.extend(round_slots.slot_refs());
+    drop(round_slots);
+    debug!(
+        session_id = s.session_id,
+        round,
+        ?mode,
+        bound_extra = extra_slots.len(),
+        "host punch plan ready"
     );
-    for &to in plan.initial_dials() {
-        hub.pool.send_all(to, answer.punch);
+
+    // 动态额外端口也要在本轮期间接受 QUIC；本轮结束未承载连接的 accept 任务和 socket 一起释放。
+    let mut extra_accepts = JoinSet::new();
+    for slot in &extra_slots {
+        let hub = hub.clone();
+        let endpoint = slot.endpoint.clone();
+        let keep = slot.clone();
+        extra_accepts.spawn(async move { hub.accept_on(endpoint, Some(keep)).await });
+    }
+
+    let initial = plan.initial_dials().to_vec();
+    let regular_slot = plan.regular_slot();
+    let random_probe_slot = plan.random_probe_slot();
+    let extra_targets = plan.extra_targets().to_vec();
+    let extra_batch = budget.extra_batch;
+    let duration = budget.duration();
+    for &to in &initial {
+        send_from_slot(&slots, regular_slot, to, answer.punch);
     }
     let mut ticker = PunchTicker::new(plan);
     let pick = chosen(&mut arrived);
     tokio::pin!(pick);
-    let result = tokio::time::timeout(PUNCH_TIMEOUT, async {
+    let started = Instant::now();
+    let result = tokio::time::timeout(duration, async {
         loop {
             tokio::select! {
-                targets = ticker.tick() => {
-                    for to in targets {
-                        hub.pool.send_all(to, answer.punch);
+                batch = ticker.tick() => {
+                    for to in batch.targets {
+                        send_from_slot(&slots, regular_slot, to, answer.punch);
+                    }
+                    for to in batch.random {
+                        send_from_slot(&slots, random_probe_slot, to, answer.punch);
+                    }
+                    if let Some(step) = batch.extra_step
+                        && !extra_slots.is_empty()
+                        && !extra_targets.is_empty()
+                    {
+                        let batch_len = extra_batch.min(extra_slots.len());
+                        let start = step.wrapping_mul(batch_len) % extra_slots.len();
+                        for i in 0..batch_len {
+                            let slot = &extra_slots[(start + i) % extra_slots.len()];
+                            for &to in &extra_targets {
+                                slot.punch.send(to, answer.punch);
+                            }
+                        }
                     }
                 }
-                Some(addr) = listening.learned.recv() => {
-                    debug!(session_id = s.session_id, %addr, "learned peer-reflexive controller address");
-                    hub.pool.send_all(addr, answer.punch);
+                Some(peer) = listening.learned.recv() => {
+                    debug!(
+                        session_id = s.session_id,
+                        slot = peer.slot,
+                        addr = %peer.addr,
+                        "learned peer-reflexive controller address"
+                    );
+                    // 学习到新地址后从本轮所有 slot 回打是有意行为：在对称 NAT 上多开映射。
+                    send_all_slots(&slots, peer.addr, answer.punch);
                 }
                 c = &mut pick => return c,
             }
         }
     }).await.ok().flatten();
+    extra_accepts.abort_all();
+    if mode == PunchMode::RandomCone {
+        *random_cone_spent += started.elapsed();
+    }
     result.ok_or_else(|| {
         if listening.heard() {
             PathState::HandshakeFailed
@@ -381,20 +489,23 @@ async fn establish(
 /// 它用它那边先连上的那条，马上在上面开控制通道，其余的关掉；这边要是也拿先连上的那条，两边的"先"不一定是同一条：
 /// 这边用着它已经关掉的那条，它用着这边不要的那条，直连通了却用不上。所以这边等的是第一条开了流的连接。
 /// 其余的连接随之丢掉（关掉）。`arrived` 没有连接要来了时返回 `None`
-async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection, RecvStream)> {
+async fn chosen(
+    arrived: &mut mpsc::Receiver<Arrival>,
+) -> Option<(Connection, RecvStream, Option<Arc<RoundSlot>>)> {
     let mut opened = JoinSet::new();
     loop {
         tokio::select! {
-            Some(conn) = arrived.recv() => {
+            Some(arrival) = arrived.recv() => {
+                let Arrival { conn, keep } = arrival;
                 opened.spawn(async move {
                     let first = conn.accept_uni().await;
-                    (conn, first)
+                    (conn, first, keep)
                 });
             }
             // 只匹配 `Some(_)`：没被选中、被关掉的连接不能让这个分支在这一轮 select 里停用（见 lanes 的 Router::run）
             Some(r) = opened.join_next() => {
-                if let Ok((conn, Ok(first))) = r {
-                    return Some((conn, first));
+                if let Ok((conn, Ok(first), keep)) = r {
+                    return Some((conn, first, keep));
                 }
             }
             else => return None,
@@ -537,8 +648,8 @@ mod tests {
         let want = second.stable_id();
         let (tx, mut arrived) = mpsc::channel(1);
         tokio::spawn(async move {
-            tx.send(first).await.unwrap();
-            tx.send(second).await.unwrap();
+            tx.send(Arrival { conn: first, keep: None }).await.unwrap();
+            tx.send(Arrival { conn: second, keep: None }).await.unwrap();
         });
         let controller = async {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -550,7 +661,8 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(5), chosen(&mut arrived)),
             controller
         );
-        let (conn, mut stream) = got.unwrap().unwrap();
+        let (conn, mut stream, keep) = got.unwrap().unwrap();
+        assert!(keep.is_none());
         assert_eq!(conn.stable_id(), want);
         let mut b = [0u8; 4];
         stream.read_exact(&mut b).await.unwrap();
@@ -560,7 +672,7 @@ mod tests {
     /// 一条连接也没来、也不会再来了：不等
     #[tokio::test]
     async fn no_connection_no_choice() {
-        let (tx, mut arrived) = mpsc::channel::<Connection>(1);
+        let (tx, mut arrived) = mpsc::channel::<Arrival>(1);
         drop(tx);
         assert!(chosen(&mut arrived).await.is_none());
     }

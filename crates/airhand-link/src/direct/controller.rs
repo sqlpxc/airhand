@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::RoutePolicy;
-use airhand_proto::session::{DIRECT_CAP_ALL, DirectOffer, NatType, PathReport, PathState};
+use airhand_proto::session::{DIRECT_CAP_ALL, DirectOffer, PathReport, PathState};
 #[cfg(test)]
 use quinn::Endpoint;
 use quinn::{ClientConfig, Connection};
@@ -23,14 +23,16 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
 use super::Paths;
-use super::pool::{self, DirectPool};
-use super::punch::{PunchPlan, PunchTicker};
-use super::socket::{Listening, Token};
+use super::pool::{
+    self, DirectPool, RoundPunchSlots, RoundSlot, SlotRef, send_all_slots, send_from_slot,
+};
+use super::punch::{
+    PunchMode, PunchPlan, PunchTicker, RANDOM_CONE_TOTAL_BUDGET, plan_for_offer,
+};
+use super::socket::{LearnedPeer, Listening, Token};
 use super::tls::{Cert, SERVER_NAME, client_config};
 use crate::lanes::{Feed, accept_direct, open_lane};
 
-/// 最多花这么久连被控端的直连（被控端那边也在等这么久）
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 /// 同时最多发多少个 QUIC 直连尝试（多网卡 × 多候选时限制并发）。
 const MAX_CONCURRENT_DIALS: usize = 32;
 /// peer-reflexive 地址可以额外插队启动的 QUIC 尝试数。
@@ -55,6 +57,7 @@ pub(crate) struct Diagnostics {
     policy: RoutePolicy,
     started: Instant,
     current: Arc<Mutex<RouteStats>>,
+    waiting_timeout: Arc<Mutex<Duration>>,
 }
 
 impl Diagnostics {
@@ -77,7 +80,12 @@ impl Diagnostics {
                 relay_ms: None,
                 direct_ms: None,
             })),
+            waiting_timeout: Arc::new(Mutex::new(Duration::from_secs(12))),
         }
+    }
+
+    fn set_timeout(&self, timeout: Duration) {
+        *self.waiting_timeout.lock().unwrap() = timeout;
     }
 
     fn begin(&self, offer: &DirectOffer, local: u8) {
@@ -148,7 +156,8 @@ impl Diagnostics {
             s.state = PathState::Direct;
         } else if s.state == PathState::Direct {
             s.state = PathState::Standby;
-        } else if s.state == PathState::Waiting && self.started.elapsed() > Duration::from_secs(12)
+        } else if s.state == PathState::Waiting
+            && self.started.elapsed() > *self.waiting_timeout.lock().unwrap()
         {
             s.state = PathState::Unavailable;
         }
@@ -198,6 +207,8 @@ pub(crate) async fn run(s: Session) {
         }
     };
     let mut next = None;
+    let mut failures = 0u32;
+    let mut random_cone_spent = Duration::ZERO;
     loop {
         let offer = match next.take() {
             Some(o) => o,
@@ -212,6 +223,11 @@ pub(crate) async fn run(s: Session) {
         diagnostics.begin(&offer, ours.families);
         let remote = pool::usable_candidates(&pool::offer_candidates(&offer));
         let remote_addrs: Vec<SocketAddr> = remote.iter().map(|c| c.addr).collect();
+        let fallback_round = failures == 1;
+        let plan = plan_for_offer(&ours, &offer, fallback_round);
+        let mode = plan.mode();
+        let budget = plan.budget();
+        diagnostics.set_timeout(budget.duration());
         debug!(
             session_id,
             round = offer.round,
@@ -223,12 +239,26 @@ pub(crate) async fn run(s: Session) {
             local_groups = ours.groups.len(),
             stun_successes = ours.stun_successes,
             firewall_blocked = ours.firewall_blocked,
+            ?mode,
+            selected = ?plan.selected(),
+            extra_ports = budget.extra_ports,
+            random_targets = budget.random_targets,
+            duration_ms = budget.duration().as_millis(),
             ?ours.addrs,
             theirs = ?remote_addrs,
             "the host offers a direct path"
         );
         let token: Token = rand::random();
-        let mut listening = pool.listen_with(token, &remote_addrs);
+        let mut listening = pool.listen_with(token, &remote_addrs, offer.punch);
+        // 控制端是随机侧时，先绑定额外端口再发 answer，避免对端早期探测落空。
+        let round_slots = if budget.extra_ports > 0 {
+            match plan.extra_bind() {
+                Some(bind) => RoundPunchSlots::bind(&pool, bind, budget.extra_ports),
+                None => RoundPunchSlots::empty(),
+            }
+        } else {
+            RoundPunchSlots::empty()
+        };
         answer(DirectOffer {
             round: offer.round,
             addrs: ours.addrs.clone(),
@@ -238,20 +268,24 @@ pub(crate) async fn run(s: Session) {
             nat: Some(ours.nat),
             candidates: Some(ours.candidates.clone()),
             capabilities: Some(DIRECT_CAP_ALL),
+            group_nats: Some(ours.group_nats()),
         });
         if remote_addrs.is_empty() {
             diagnostics.failed(PathState::Unavailable);
             continue;
         }
-        let local_addrs: Vec<SocketAddr> = ours.candidates.iter().map(|c| c.addr).collect();
-        let plan = PunchPlan::new(
-            &remote,
-            offer.nat.unwrap_or(NatType::Unclassified),
-            ours.nat,
-            &local_addrs,
-        );
+        if mode == PunchMode::RandomCone && random_cone_spent >= RANDOM_CONE_TOTAL_BUDGET {
+            info!(
+                session_id,
+                round = offer.round,
+                "random-cone punch budget exhausted, staying on the relay"
+            );
+            diagnostics.failed(PathState::Unavailable);
+            continue;
+        }
+        let started = Instant::now();
         let conn = {
-            let connect = connect_pool(&pool, &cert, &offer, &mut listening, plan);
+            let connect = connect_pool(&pool, &cert, &offer, &mut listening, plan, round_slots);
             tokio::pin!(connect);
             tokio::select! {
                 c = &mut connect => c,
@@ -263,19 +297,26 @@ pub(crate) async fn run(s: Session) {
                 }
             }
         };
-        let conn = match conn {
+        let (conn, keep) = match conn {
             Ok(c) => c,
             Err(state) => {
+                if mode == PunchMode::RandomCone {
+                    random_cone_spent += started.elapsed();
+                }
+                failures = failures.saturating_add(1);
                 diagnostics.failed(state);
                 info!(
                     session_id,
                     round = offer.round,
                     ?state,
+                    ?mode,
                     "no direct path this round"
                 );
                 continue;
             }
         };
+        failures = 0;
+        random_cone_spent = Duration::ZERO;
         // 被控端用的是这边开了控制通道的那一条：开不了就用不上
         let send = match open_lane(&conn, session_id, SessionLane::Control).await {
             Ok(s) => s,
@@ -286,7 +327,12 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
-        info!(session_id, peer = %conn.remote_address(), "direct connection established, media path not yet selected");
+        info!(
+            session_id,
+            peer = %conn.remote_address(),
+            ?mode,
+            "direct connection established, media path not yet selected"
+        );
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
         tasks.spawn(paths.attach(conn.clone(), send));
@@ -308,6 +354,7 @@ pub(crate) async fn run(s: Session) {
         paths.detach();
         drop(tasks);
         conn.close(0u32.into(), b"closed");
+        drop(keep);
         if next.is_none() && offers.is_closed() {
             return;
         }
@@ -321,51 +368,86 @@ async fn connect_pool(
     host: &DirectOffer,
     listening: &mut Listening,
     plan: PunchPlan,
-) -> Result<Connection, PathState> {
+    round_slots: RoundPunchSlots,
+) -> Result<(Connection, Option<Arc<RoundSlot>>), PathState> {
     let config = client_config(cert, host.cert).map_err(|_| PathState::Unavailable)?;
     let initial = plan.initial_dials().to_vec();
+    let mode = plan.mode();
+    let duration = plan.budget().duration();
+    let extra_batch = plan.budget().extra_batch;
+    let regular_slot = plan.regular_slot();
+    let random_probe_slot = plan.random_probe_slot();
+    let extra_targets = plan.extra_targets().to_vec();
+    let mut slots: Vec<SlotRef> = pool.slot_refs();
+    let extra_slots: Vec<Arc<RoundSlot>> = round_slots.slots().to_vec();
+    slots.extend(round_slots.slot_refs());
+    drop(round_slots);
+    debug!(
+        ?mode,
+        selected = ?plan.selected(),
+        bound_extra = extra_slots.len(),
+        random_targets = plan.budget().random_targets,
+        duration_ms = duration.as_millis(),
+        "controller punch plan ready"
+    );
+
     // 先发一轮打洞包把本端 NAT 映射打开，再启动 QUIC 竞速；ticker 随后继续轮转。
     for &to in &initial {
-        pool.send_all(to, host.punch);
+        send_from_slot(&slots, regular_slot, to, host.punch);
     }
     let mut ticker = PunchTicker::new(plan);
 
     // 第三项表示 peer-reflexive 插队地址：即使常规并发已满，也要优先启动它。
-    let mut pending: VecDeque<(u8, SocketAddr, bool)> = VecDeque::new();
-    let mut queued: HashSet<(u8, SocketAddr)> = HashSet::new();
+    let mut pending: VecDeque<(u16, SocketAddr, bool)> = VecDeque::new();
+    let mut queued: HashSet<(u16, SocketAddr)> = HashSet::new();
     for (i, addr) in initial.iter().copied().enumerate() {
-        for slot in pool.slots() {
-            if !family_compatible(slot.local, addr) {
-                continue;
-            }
-            if (slot.index == 0 || i < 8) && queued.insert((slot.index, addr)) {
+        if let Some(index) = regular_slot {
+            if let Some(slot) = slots.iter().find(|s| s.index == index)
+                && family_compatible(slot.local, addr)
+                && queued.insert((slot.index, addr))
+            {
                 pending.push_back((slot.index, addr, false));
+            }
+        } else {
+            for slot in &slots {
+                if !family_compatible(slot.local, addr) {
+                    continue;
+                }
+                if (slot.index == 0 || i < 8) && queued.insert((slot.index, addr)) {
+                    pending.push_back((slot.index, addr, false));
+                }
             }
         }
     }
 
-    let mut attempts: JoinSet<anyhow::Result<Connection>> = JoinSet::new();
+    let mut attempts: JoinSet<(u16, anyhow::Result<Connection>)> = JoinSet::new();
     let mut handshake = false;
-    let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
+    let deadline = tokio::time::sleep(duration);
     tokio::pin!(deadline);
 
     loop {
-        fill_dials(&mut attempts, &mut pending, pool, &config);
+        fill_dials(&mut attempts, &mut pending, &slots, &config);
         enum Event {
-            Done(Option<Result<anyhow::Result<Connection>, tokio::task::JoinError>>),
-            Learned(SocketAddr),
-            Tick(Vec<SocketAddr>),
+            Done(Option<Result<(u16, anyhow::Result<Connection>), tokio::task::JoinError>>),
+            Learned(LearnedPeer),
+            Tick(super::punch::PunchBatch),
             Deadline,
         }
         let event = tokio::select! {
             done = attempts.join_next(), if !attempts.is_empty() => Event::Done(done),
-            Some(addr) = listening.learned.recv() => Event::Learned(addr),
-            targets = ticker.tick() => Event::Tick(targets),
+            Some(peer) = listening.learned.recv() => Event::Learned(peer),
+            batch = ticker.tick() => Event::Tick(batch),
             _ = &mut deadline => Event::Deadline,
         };
         match event {
-            Event::Done(Some(Ok(Ok(conn)))) => return Ok(conn),
-            Event::Done(Some(Ok(Err(e)))) => {
+            Event::Done(Some(Ok((slot, Ok(conn))))) => {
+                let keep = slots
+                    .iter()
+                    .find(|s| s.index == slot)
+                    .and_then(|s| s.keep.clone());
+                return Ok((conn, keep));
+            }
+            Event::Done(Some(Ok((_slot, Err(e))))) => {
                 handshake |= matches!(
                     e.downcast_ref::<quinn::ConnectionError>(),
                     Some(
@@ -379,18 +461,47 @@ async fn connect_pool(
             }
             Event::Done(Some(Err(e))) => debug!("direct candidate task failed: {e}"),
             Event::Done(None) => {}
-            Event::Learned(addr) => {
-                debug!(%addr, "learned peer-reflexive host address");
-                pool.send_all(addr, host.punch);
-                for slot in pool.slots() {
-                    if family_compatible(slot.local, addr) && queued.insert((slot.index, addr)) {
-                        pending.push_front((slot.index, addr, true));
+            Event::Learned(LearnedPeer { slot, addr }) => {
+                debug!(slot, %addr, "learned peer-reflexive host address");
+                send_all_slots(&slots, addr, host.punch);
+                if let Some(s) = slots
+                    .iter()
+                    .find(|s| s.index == slot && family_compatible(s.local, addr))
+                {
+                    let idx = s.index;
+                    if queued.insert((idx, addr)) {
+                        pending.push_front((idx, addr, true));
                     }
                 }
+                // 必要时同时保留基础 slot 的竞速。
+                if slot != 0
+                    && let Some(base) = slots
+                        .iter()
+                        .find(|s| s.index == 0 && family_compatible(s.local, addr))
+                    && queued.insert((base.index, addr))
+                {
+                    pending.push_back((base.index, addr, true));
+                }
             }
-            Event::Tick(targets) => {
-                for to in targets {
-                    pool.send_all(to, host.punch);
+            Event::Tick(batch) => {
+                for to in batch.targets {
+                    send_from_slot(&slots, regular_slot, to, host.punch);
+                }
+                for to in batch.random {
+                    send_from_slot(&slots, random_probe_slot, to, host.punch);
+                }
+                if let Some(step) = batch.extra_step
+                    && !extra_slots.is_empty()
+                    && !extra_targets.is_empty()
+                {
+                    let batch_len = extra_batch.min(extra_slots.len());
+                    let start = step.wrapping_mul(batch_len) % extra_slots.len();
+                    for i in 0..batch_len {
+                        let slot = &extra_slots[(start + i) % extra_slots.len()];
+                        for &to in &extra_targets {
+                            slot.punch.send(to, host.punch);
+                        }
+                    }
                 }
             }
             Event::Deadline => {
@@ -405,9 +516,9 @@ async fn connect_pool(
 }
 
 fn fill_dials(
-    attempts: &mut JoinSet<anyhow::Result<Connection>>,
-    pending: &mut VecDeque<(u8, SocketAddr, bool)>,
-    pool: &DirectPool,
+    attempts: &mut JoinSet<(u16, anyhow::Result<Connection>)>,
+    pending: &mut VecDeque<(u16, SocketAddr, bool)>,
+    slots: &[SlotRef],
     config: &ClientConfig,
 ) {
     loop {
@@ -417,14 +528,21 @@ fn fill_dials(
         if !can_start {
             break;
         }
-        let Some((slot, addr, _)) = pending.pop_front() else {
+        let Some((slot_index, addr, _)) = pending.pop_front() else {
             break;
         };
-        let endpoint = pool.slots()[slot as usize].endpoint.clone();
+        let Some(slot) = slots.iter().find(|s| s.index == slot_index) else {
+            continue;
+        };
+        let endpoint = slot.endpoint.clone();
         let config = config.clone();
         attempts.spawn(async move {
-            let conn = endpoint.connect_with(config, addr, SERVER_NAME)?.await?;
-            Ok(conn)
+            let result = async {
+                let conn = endpoint.connect_with(config, addr, SERVER_NAME)?.await?;
+                Ok(conn)
+            }
+            .await;
+            (slot_index, result)
         });
     }
 }
@@ -438,6 +556,9 @@ fn family_compatible(local: SocketAddr, remote: SocketAddr) -> bool {
         remote.is_ipv6()
     }
 }
+
+#[cfg(test)]
+const TEST_CONNECT_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// 先试公告的地址。打洞包来自不同端口时，立即把实际来源也加入竞速（借鉴 ICE 的 peer-reflexive
 /// candidate 和 triggered check，RFC 8445 §7.3.1.3–4）。所有候选共用一个截止时间和同一份证书校验。
@@ -465,7 +586,7 @@ async fn connect(
     for &addr in addrs {
         attempts.spawn(dial(addr));
     }
-    let deadline = tokio::time::sleep(CONNECT_TIMEOUT);
+    let deadline = tokio::time::sleep(TEST_CONNECT_TIMEOUT);
     tokio::pin!(deadline);
     loop {
         tokio::select! {
@@ -584,7 +705,7 @@ mod tests {
                 _ = receive => {}
             }
             tokio::time::pause();
-            tokio::time::advance(CONNECT_TIMEOUT).await;
+            tokio::time::advance(TEST_CONNECT_TIMEOUT).await;
             let failure = dial.await.unwrap_err();
             tokio::time::resume();
             assert_eq!(
@@ -632,7 +753,7 @@ mod tests {
             ..Default::default()
         };
         // 被控端拿到的控制端端口也过期了。必须能从控制端回打的同一 socket 学到真实端口。
-        let mut host_listener = sender.listen_with(offer.punch.unwrap(), &advertised);
+        let mut host_listener = sender.listen_with(offer.punch.unwrap(), &advertised, Some(token));
         let mut shots = sender.shots(&advertised, Some(token));
         let dial = connect(
             &controller,

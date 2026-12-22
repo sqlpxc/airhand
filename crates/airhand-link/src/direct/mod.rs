@@ -24,6 +24,8 @@ pub mod host;
 mod interfaces;
 mod pool;
 mod punch;
+#[cfg(all(test, feature = "test-hooks"))]
+mod nat_sim;
 pub mod select;
 mod socket;
 mod stun;
