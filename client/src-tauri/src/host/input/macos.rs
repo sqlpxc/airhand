@@ -132,6 +132,14 @@ impl MacInjector {
                 }
                 InputEvent::Wheel { dx, dy } => self.wheel(*dx as f64, *dy as f64),
                 InputEvent::Key { code, down, .. } => {
+                    if *down
+                        && code == "Escape"
+                        && self.keys.contains(&0x37)
+                        && self.keys.contains(&0x3A)
+                    {
+                        macos::open_force_quit_applications();
+                        continue;
+                    }
                     let Some(kc) = mackeys::lookup(code) else {
                         continue;
                     };
