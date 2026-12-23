@@ -453,6 +453,14 @@
     <string name="virtual_mouse_desc">拖动顶部横条移动面板，在中间上下滑动滚轮。按住左键，用另一根手指移动指针即可拖放。</string>
     <string name="menu_keyboard">键盘</string>
     <string name="menu_shortcuts">快捷键</string>
+    <string name="capture_shortcuts">捕获系统快捷键</string>
+    <string name="capture_shortcuts_desc">将外接键盘的 Win、Alt+Tab 等发给电脑。仅本次连接有效，打开菜单或切出画面时交还本机。部分按键仍由系统保留。</string>
+    <string name="capture_shortcuts_setup">将外接键盘的 Win、Alt+Tab 等发给电脑。此系统需要先开启「Airhand 快捷键」无障碍服务。</string>
+    <string name="capture_shortcuts_unavailable">无法捕获系统快捷键，请检查「Airhand 快捷键」无障碍服务。仍可用菜单发送快捷键。</string>
+    <string name="shortcut_service_label">Airhand 快捷键</string>
+    <string name="shortcut_service_summary">把外接键盘的系统快捷键发给正在控制的电脑</string>
+    <string name="shortcut_service_description">仅在本次连接打开「捕获系统快捷键」且远程画面有焦点时，Airhand 才请求过滤按键，把 Win、Alt+Tab 等快捷键发给电脑。不记录按键，不读取界面，也不允许别人操作这台设备。可随时在会话菜单或这里关闭。</string>
+    <string name="shortcut_service_steps">仅在本次连接的远程画面有焦点时，Airhand 才请求过滤按键，把外接键盘的快捷键发给电脑。不记录按键，也不授予对方操作本机的权限。\n\n点「打开设置」，在无障碍的「已下载的应用」或「已安装的服务」中开启「%1$s」，然后返回。无需开启「Airhand 远程操作」。</string>
     <string name="swap_ctrl_command">互换 Ctrl 和 ⌘ Command</string>
     <string name="swap_ctrl_command_desc">外接键盘的 Ctrl 当 ⌘ 用，Win 键当 Ctrl 用；键盘上方的特殊键和下面的快捷键不变。这台电脑会记住</string>
     <string name="menu_sound_on">声音：开</string>

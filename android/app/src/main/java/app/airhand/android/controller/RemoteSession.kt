@@ -158,6 +158,9 @@ class RemoteSession(
     /** 锁定鼠标：鼠标一直只发移动了多少、不发位置（被控端隐藏光标时会自动这样，这是手动打开的） */
     val mouseLock = MutableStateFlow(false)
 
+    /** 只对本次连接生效。系统已授权不等于用户要把快捷键交给这台电脑。 */
+    val captureShortcuts = MutableStateFlow(false)
+
     /** 控制 Mac 时互换外接键盘的 Ctrl 和 ⌘（见 KeyboardController）：按设备记住，默认关闭 */
     val swapCtrlCommand = MutableStateFlow(saved?.swapCtrlCommand == true)
 
@@ -366,6 +369,8 @@ class RemoteSession(
                     onConnected(h, ok)
                     val end = pump(h, ok.getInt("sid")) ?: break
                     sid = -1
+                    // 重连的 Hello 早于新画面。不能因为上一条连接有过视频就重新接管系统快捷键。
+                    videoSize.value = null
                     mic.stop(reset = true)
                     hostMute.value = null
                     extensionDisplay.update { it?.let { display -> ExtensionDisplay(display.size) } }
@@ -936,6 +941,7 @@ class RemoteSession(
             mic.stop(reset = true)
             sender.clear()
             mouseLock.value = false
+            captureShortcuts.value = false
             privacyWanted = false
             hostMuteWanted = false
             hostMute.value = null

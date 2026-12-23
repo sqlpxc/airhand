@@ -339,6 +339,10 @@ fun PhoneSession(
         val showControls = controlComputer && live && !covered && !inputBar && editor == null
         val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
+        if (hasShortcuts && controlComputer && live && !covered && !menu && !confirmExit &&
+            editor == null && !showTips && !showGameTips) {
+            CaptureSystemShortcuts(session, view)
+        }
         val shownMouse = mouse.takeIf { showControls && it.enabled }
         LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
@@ -1245,6 +1249,7 @@ private fun KeyboardCategoryPage(
     if (actions.isNotEmpty()) {
         SystemActions(actions, onSendAction)
     } else {
+        if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
         if (os == OsKind.MAC) SwapCtrlCommand(session)
         Shortcuts(os, onSendCombo)
     }

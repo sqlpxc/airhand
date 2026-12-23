@@ -61,7 +61,9 @@ val keystore = setting("airhand.keystore", "AIRHAND_KEYSTORE")?.let { file(it) }
 
 android {
     namespace = "app.airhand.android"
-    compileSdk = 35
+    compileSdk {
+        version = release(36) { minorApiLevel = 1 }
+    }
     ndkVersion = "27.2.12479018"
 
     defaultConfig {

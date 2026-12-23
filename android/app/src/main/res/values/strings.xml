@@ -462,6 +462,14 @@
     <string name="virtual_mouse_desc">Drag the top bar to move the panel. Swipe up or down in the middle to scroll. To drag, hold the left button and move the pointer with another finger.</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
+    <string name="capture_shortcuts">Capture system shortcuts</string>
+    <string name="capture_shortcuts_desc">Send Win, Alt+Tab and other keyboard shortcuts to the computer for this session. Open the menu or switch away to use them locally. Android reserves some keys.</string>
+    <string name="capture_shortcuts_setup">Send Win, Alt+Tab and other keyboard shortcuts to the computer. This version of Android needs the “Airhand shortcuts” accessibility service.</string>
+    <string name="capture_shortcuts_unavailable">Can’t capture system shortcuts. Check the “Airhand shortcuts” accessibility service. You can still send shortcuts from the menu.</string>
+    <string name="shortcut_service_label">Airhand shortcuts</string>
+    <string name="shortcut_service_summary">Send system shortcuts from a physical keyboard to the computer you control</string>
+    <string name="shortcut_service_description">Airhand requests key filtering only while “Capture system shortcuts” is on for this session and the remote screen has focus. It sends shortcuts such as Win and Alt+Tab to the computer. It does not log keys, read the screen or let anyone control this device. Turn it off in the session menu or here at any time.</string>
+    <string name="shortcut_service_steps">Airhand will request key filtering only while the remote screen has focus in this session, to send physical keyboard shortcuts to the computer. It does not log keys or grant remote control of this device.\n\nTap “Open settings”. Under Accessibility → Downloaded apps or Installed services, turn on “%1$s” and come back. You do not need to enable “Airhand remote control”.</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
     <string name="swap_ctrl_command_desc">On a connected keyboard Ctrl works as ⌘ and the Win key as Control. The extra keys row and the shortcuts below don\'t change. Remembered for this computer</string>
     <string name="menu_sound_on">Sound on</string>

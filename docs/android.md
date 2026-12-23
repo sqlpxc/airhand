@@ -48,10 +48,15 @@ Choose a category at the side and a tab at the top. **Quick** shows the device n
   - Turn on **Send this device’s microphone**, allow recording and choose **Airhand Microphone** in the meeting or voice typing app on the computer. Remote sound can stay off. The phone needs an Opus encoder (standard since Android 10). See [Microphone](usage.md#microphone) for host requirements.
   - Forwarding is off by default and unavailable in view-only mode. The microphone icon above the remote screen turns green when sending. Tap it to stop. Leaving the app, switching to view only or losing the connection turns forwarding off. Turn it back on manually when you return.
 - **Input → Pointer**: virtual mouse, mouse lock, local cursor, wheel and two-finger scrolling.
-- **Input → Keyboard**: double-tap the edge line for the keyboard, shortcuts (system actions when controlling a phone).
+- **Input → Keyboard**: double-tap the edge line for the keyboard, send or capture shortcuts (system actions when controlling a phone).
 - **Input → Clipboard**: send to the remote clipboard or type the text.
 - **Game**: game keys and gamepads for computers. For phones, **Keys** controls the navigation bar instead.
 - **Help**: gestures for the current input mode.
+
+**System shortcuts on a physical keyboard**: when controlling a computer, turn on **Input → Keyboard → Capture system shortcuts** and close the menu to send `Win`, `Win+R`, `Alt+Tab` and similar shortcuts directly. This is off by default and applies only to the current session. Opening the menu or notification shade, switching away or losing the connection releases held keys and returns shortcuts to Android. Switching to view only turns capture off.
+
+- Android API 36.1 and later use window keyboard capture. On older versions, follow the prompt to enable **Airhand shortcuts** in Accessibility settings, then return to the session. You don’t need to enable “Airhand remote control” or share this device’s screen.
+- This service requests key filtering only while capture is on and the remote screen has focus. It doesn’t log keys or read the screen. Back, Home, volume and power stay local. If Android reserves a combination, use the shortcut list or add a custom shortcut instead.
 
 **Typing in VMware Workstation**: click inside the VM to give it keyboard focus. When the Windows host recognizes the guest console, it automatically converts text from the phone keyboard and **Type it in** to keystrokes. For text that requires an input method, such as Chinese, copy it on the phone, choose **Input → Clipboard → Send to the remote clipboard**, then paste inside the VM (usually `Ctrl+Shift+V` in GNOME Terminal). This requires [VMware clipboard sharing](limitations.md#windows).
 
