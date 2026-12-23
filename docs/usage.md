@@ -480,13 +480,14 @@ Other apps with camera access can also read these devices. Allow a few seconds f
 
 ### Microphone
 
-Send this computer's microphone to the remote computer: programs there (meetings, voice typing, voice messages) hear you when they record from its virtual microphone. Off by default and turned on per connection (the microphone button in the toolbar → **Send this computer's microphone**); it's only sent while you're viewing that connection. The browser asks for microphone access the first time (the desktop console doesn't).
+Send this device's microphone to the remote computer: programs there (meetings, voice typing, voice messages) hear you when they record from its virtual microphone. Forwarding is off by default, enabled per connection and only active while you're viewing that connection. On a computer, use the microphone button in the toolbar → **Send this computer's microphone**. The browser asks for microphone access the first time (the desktop console doesn't).
+
+On [Android phones and tablets](android.md#remote-screen) and [iPhone or iPad](ios.md#remote-screen), open **Media → Audio** in the session menu and allow microphone access when prompted. Backgrounding the app, switching to view only or losing the connection turns forwarding off. Mobile hosts cannot receive a forwarded microphone.
 
 - **Windows hosts** plug in **Airhand Microphone**, a virtual USB microphone that Windows drives with its own audio driver, through the same [usbip-win2](https://github.com/vadimgrn/usbip-win2) driver as [gamepads](#gamepads) (the Airhand installer offers it; the microphone menu says so when the remote computer doesn't have it, and there's no need to restart Airhand after installing it). Nothing else to install, no administrator rights, no sound settings changed. It's plugged in when you first turn on forwarding and is ready about a second later (about 6 s the very first time on a computer, while Windows sets it up). Turning forwarding off or switching to another connection doesn't unplug it, so a meeting app that chose it doesn't switch to the remote computer's own microphone: it just records silence. It's unplugged when you disconnect (30 s after a dropped connection that doesn't come back)
 - In programs on the remote computer, choose "Microphone (Airhand Microphone)" as the recording device, or make it the default under Sound settings → Input there, so programs that use the default microphone (such as Windows voice typing, Win+H) hear you directly. Windows remembers it, so the choice sticks the next time it's plugged in
-- Only one controller at a time: another controller sees "Another controller is using the remote microphone" and takes over when that one stops
+- Only one controller at a time. Desktop and web consoles can wait to take over when the other controller stops. On mobile, turn forwarding on once the microphone is free.
 - **macOS 14.2+ and Linux with PipeWire** publish **Airhand Microphone** when forwarding starts. Choose it as the input in the remote app. macOS may ask for permission for that app to record system audio. Turning forwarding off or disconnecting removes the device. PipeWire also removes it when Airhand exits. After a forced quit on Mac, reopening Airhand or choosing **Uninstall Airhand…** cleans up any leftover device and tap.
-- Android hosts and the native Android controller do not yet support microphone forwarding.
 
 ### Privacy mode
 
