@@ -154,8 +154,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
   useEffect(() => {
-    if (!s.virtualDisplay && menu === "virtualDisplay") setMenu(null);
-  }, [s.virtualDisplay, menu]);
+    if (!s.virtualDisplay && !s.virtualLayout && menu === "virtualDisplay") setMenu(null);
+  }, [s.virtualDisplay, s.virtualLayout, menu]);
   useEffect(() => {
     if (s.viewOnly) {
       setMenu(null);
@@ -345,7 +345,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </>
           )}
-          {s.virtualDisplay && (
+          {(s.virtualDisplay || s.virtualLayout) && (
             <div className="menu-anchor">
               <button className="tb-btn" title={t("virtual.title")} aria-label={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
                 disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>
@@ -353,7 +353,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
               </button>
               {menu === "virtualDisplay" && (
                 <Dropdown onClose={closeMenu}>
-                  <VirtualDisplayPanel s={s} status={s.virtualDisplay} key={JSON.stringify(s.virtualDisplay.settings)} />
+                  <VirtualDisplayPanel s={s} key={JSON.stringify(s.virtualLayout?.monitors.length
+                    ? s.virtualLayout.monitors : s.virtualDisplay?.settings)} />
                 </Dropdown>
               )}
             </div>

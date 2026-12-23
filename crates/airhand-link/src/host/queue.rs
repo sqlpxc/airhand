@@ -89,6 +89,7 @@ impl Place {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }

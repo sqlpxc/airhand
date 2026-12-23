@@ -1253,7 +1253,12 @@ kbd {
   gap: 10px;
 }
 .virtual-size > div { display: grid; gap: 6px; }
-.virtual-panel > button { justify-self: end; }
+.virtual-list { display: grid; min-width: 0; gap: 4px; }
+.virtual-list .dd-item { min-width: 0; overflow-wrap: anywhere; }
+.virtual-list .dd-item span:first-child { flex-shrink: 0; }
+.virtual-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.virtual-actions .primary-btn { margin-inline-start: auto; }
+.virtual-panel .extension-position .choices label > span { font-size: var(--type-ui); }
 .virtual-panel .text-input {
   width: 100%;
   min-width: 0;
