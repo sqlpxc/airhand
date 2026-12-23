@@ -8,6 +8,11 @@ fn main() {
         // LNK4199（没有来自 mfplat.dll 的导入，忽略 /DELAYLOAD）。本来就是无事可做，不算问题
         println!("cargo:rustc-link-arg=/IGNORE:4199");
         println!("cargo:rustc-link-lib=delayimp");
+        // WebView2 全屏测试也要链接 tauri-build 生成的 resource.lib（Common Controls v6）。
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::env::var("OUT_DIR").unwrap()
+        );
     }
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {

@@ -62,6 +62,8 @@ ring = "0.17"
 riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 
 [target.'cfg(windows)'.dependencies]
+# 禁止 Tauri 把 WebView2 为键盘锁申请的网页全屏自动同步到窗口（见 fullscreen.rs）
+tauri-runtime-wry = { version = "2", default-features = false }
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
 winreg = "0.56"
 # 自动更新：Windows 上按系统的代理设置（Internet 选项）连 GitHub

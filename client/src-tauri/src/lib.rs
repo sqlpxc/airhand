@@ -1136,7 +1136,7 @@ fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Prob
 #[tauri::command]
 fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), Problem> {
     match popout::window(&app, &label) {
-        Some(w) => w.set_fullscreen(on).map_err(Problem::failed),
+        Some(w) => fullscreen::set_native(&w, on).map_err(Problem::failed),
         None => Ok(()),
     }
 }
@@ -1377,6 +1377,8 @@ pub fn run() {
             update_set_auto_check,
         ])
         .setup(move |app| {
+            #[cfg(windows)]
+            app.wry_plugin(fullscreen::SeparateFullscreen);
             let handle = app.handle().clone();
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]

@@ -108,6 +108,7 @@ dependencies = [
  "sha2",
  "tauri",
  "tauri-build",
+ "tauri-runtime-wry",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
