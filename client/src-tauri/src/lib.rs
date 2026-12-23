@@ -93,6 +93,8 @@ pub struct AppState {
     theme: Mutex<theme::Theme>,
     /// 控制台关闭再打开时沿用上次的控制端偏好。
     play_remote_sound: AtomicBool,
+    /// 窗口模式下把工具栏收成悬浮条的偏好（见 `components/SessionToolbar.tsx`）。
+    floating_toolbar: AtomicBool,
 }
 
 #[cfg(windows)]
@@ -104,6 +106,7 @@ impl AppState {
         let queued = matches!(
             msg,
             ToAgent::SetTheme { .. } | ToAgent::SetPlayRemoteSound { .. }
+                | ToAgent::SetFloatingToolbar { .. }
         );
         match &self.services.lock().unwrap().host {
             Some(Hosting::Service(link)) if connected || queued => {
@@ -304,6 +307,7 @@ fn show_console_window(app: &AppHandle) {
     let theme = *state.theme.lock().unwrap();
     let software_cursor = serde_json::json!(config::settings().software_cursor);
     let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
+    let floating_toolbar = state.floating_toolbar.load(Ordering::Relaxed);
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
@@ -342,7 +346,8 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
-                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
+                 window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound}; \
+                 window.__AIRHAND_FLOATING_TOOLBAR__ = {floating_toolbar};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -1018,6 +1023,19 @@ async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> R
         .map_err(|e| Problem::failed(format!("{e:#}")))
 }
 
+#[tauri::command]
+async fn set_floating_toolbar(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
+    state.floating_toolbar.store(on, Ordering::Relaxed);
+    #[cfg(windows)]
+    if state.service_mode {
+        return state.send_to_service(winsvc::ipc::ToAgent::SetFloatingToolbar { on });
+    }
+    tauri::async_runtime::spawn_blocking(move || config::save_floating_toolbar(on))
+        .await
+        .map_err(Problem::failed)?
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 只在打开设置 → 本机时列举显卡，不在主线程或每次刷新被控端状态时做。
 #[tauri::command]
 async fn virtual_display_gpus() -> Result<Vec<String>, Problem> {
@@ -1324,6 +1342,7 @@ pub fn run() {
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
             play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
+            floating_toolbar: AtomicBool::new(config::settings().floating_toolbar),
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
@@ -1332,6 +1351,7 @@ pub fn run() {
             wallpaper::wallpaper_load,
             wallpaper::wallpaper_save,
             set_play_remote_sound,
+            set_floating_toolbar,
             host_state,
             read_terminal,
             virtual_display_gpus,

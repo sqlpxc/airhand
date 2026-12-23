@@ -2651,7 +2651,8 @@ body > .software-cursor {
 .hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: 6px; }
 .hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: 6px; }
 /* 全屏收起时只在原有热区中间留一条细线，长边随停靠方向变化。 */
-.immersive .hot-edge::after {
+.immersive .hot-edge::after,
+.session-view:has(.floating-bar) .hot-edge::after {
   content: "";
   position: absolute;
   inset: 0;

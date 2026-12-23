@@ -138,6 +138,8 @@ const en: Record<MsgKey, Msg> = {
   "toolbar.bottom": "Bottom",
   "toolbar.left": "Left",
   "toolbar.right": "Right",
+  "toolbar.floating": "Floating toolbar in window",
+  "toolbar.floatingHint": "In window mode, keep the toolbar as a floating bar too: move the pointer to the top edge of the picture to show it, so the remote screen fills the window.",
   "settings.preferences": "Console preferences",
   "settings.playRemoteSound": "Play remote sound when connecting",
   "settings.playRemoteSoundHint": "Applies to new connections. Use the toolbar to change playback for one session without affecting the remote speakers.",

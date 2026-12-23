@@ -152,6 +152,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return this.savePreference("set_play_remote_sound", { on });
   }
 
+  saveFloatingToolbar(on: boolean) {
+    return this.savePreference("set_floating_toolbar", { on });
+  }
+
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }

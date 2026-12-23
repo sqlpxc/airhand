@@ -112,6 +112,8 @@ interface State {
   nativeDecoders: Codec[];
   immersive: boolean;
   toolbarEdge: ToolbarEdge;
+  /** 窗口模式下也把工具栏收成悬浮条（见 components/SessionToolbar.tsx）。 */
+  floatingToolbar: boolean;
   /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
   route: RoutePolicy;
   /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
@@ -137,6 +139,7 @@ const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const FLOATING_TOOLBAR_KEY = "airhand.floatingToolbar";
 const ROUTE_KEY = "airhand.route";
 
 function loadRoute(): RoutePolicy {
@@ -181,6 +184,7 @@ export function loadLocalCursor(): boolean {
 const injected = globalThis as {
   __AIRHAND_SOFTWARE_CURSOR__?: boolean | null;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
+  __AIRHAND_FLOATING_TOOLBAR__?: boolean;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
@@ -247,6 +251,7 @@ let state: State = {
   ...decoderSupport([], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
   immersive: false,
   toolbarEdge: loadToolbarEdge(),
+  floatingToolbar: loadToggle(FLOATING_TOOLBAR_KEY, injected.__AIRHAND_FLOATING_TOOLBAR__, false),
   route: loadRoute(),
   playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
   soundSaveFailed: false,
@@ -420,6 +425,15 @@ export const store = {
     if (toolbarEdge === state.toolbarEdge) return;
     saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
     set({ toolbarEdge });
+  },
+  setFloatingToolbar: async (floatingToolbar: boolean) => {
+    if (floatingToolbar === state.floatingToolbar) return;
+    set({ floatingToolbar });
+    if (api.saveFloatingToolbar) {
+      await api.saveFloatingToolbar(floatingToolbar).catch(() => {});
+    } else {
+      saveLocal(FLOATING_TOOLBAR_KEY, floatingToolbar ? "1" : "0");
+    }
   },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {

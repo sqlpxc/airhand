@@ -116,6 +116,10 @@ pub enum ToAgent {
     SetPlayRemoteSound {
         on: bool,
     },
+    /// 窗口模式下把工具栏收成悬浮条（见 `components/SessionToolbar.tsx`）：写进 config.toml。
+    SetFloatingToolbar {
+        on: bool,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -421,6 +425,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the remote sound preference: {e}"),
             }
         }
+        ToAgent::SetFloatingToolbar { on } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_floating_toolbar(on))
+                .await;
+            match r {
+                Ok(Ok(())) => debug!(on, "floating toolbar preference saved"),
+                Ok(Err(e)) => warn!("can't save the floating toolbar preference: {e:#}"),
+                Err(e) => warn!("can't save the floating toolbar preference: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -606,6 +619,7 @@ async fn run(
     let mut lang = None;
     let mut theme = None;
     let mut play_remote_sound = None;
+    let mut floating_toolbar = None;
     let mut update = None;
     loop {
         match open(&name) {
@@ -614,6 +628,7 @@ async fn run(
                     lang.take(),
                     theme.take(),
                     play_remote_sound.take(),
+                    floating_toolbar.take(),
                     update.take(),
                 ];
                 if let Err(e) =
@@ -640,6 +655,7 @@ async fn run(
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
+                ToAgent::SetFloatingToolbar { .. } => floating_toolbar = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
             }
@@ -734,7 +750,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 4],
+    first: [Option<ToAgent>; 5],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();

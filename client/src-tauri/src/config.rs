@@ -180,6 +180,8 @@ pub struct Settings {
     pub software_cursor: Option<bool>,
     /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
     pub play_remote_sound: bool,
+    /// 窗口模式下把工具栏也收成悬浮条（`floating_toolbar`，见 `components/SessionToolbar.tsx`）。默认关闭
+    pub floating_toolbar: bool,
     /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
     #[cfg(windows)]
     pub usb_keyboard_mouse: bool,
@@ -241,6 +243,7 @@ impl Default for Settings {
             theme: crate::theme::Theme::default(),
             software_cursor: None,
             play_remote_sound: true,
+            floating_toolbar: false,
             #[cfg(windows)]
             usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
@@ -450,6 +453,9 @@ fn parse(text: &str) -> Result<Settings> {
     s.software_cursor = doc.get("software_cursor").and_then(Item::as_bool);
     if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
         s.play_remote_sound = on;
+    }
+    if let Some(on) = doc.get("floating_toolbar").and_then(Item::as_bool) {
+        s.floating_toolbar = on;
     }
     #[cfg(target_os = "linux")]
     {
@@ -1321,6 +1327,22 @@ fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端连接时播放远程声音（默认开启）\n",
             "# Play remote sound when connecting (on by default)\n"
+        )
+    });
+}
+
+pub fn save_floating_toolbar(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_floating_toolbar(doc, on);
+        Ok(())
+    })
+}
+
+fn put_floating_toolbar(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "floating_toolbar", toml_edit::value(on), || {
+        tr!(
+            "# 窗口模式下把工具栏收成悬浮条（默认关闭）\n",
+            "# Collapse the toolbar into a floating bar in window mode (off by default)\n"
         )
     });
 }
@@ -2651,6 +2673,17 @@ mod tests {
         assert!(!parse(&again.to_string()).unwrap().play_remote_sound);
         put_play_remote_sound(&mut again, true);
         assert!(parse(&again.to_string()).unwrap().play_remote_sound);
+    }
+
+    #[test]
+    fn floating_toolbar_defaults_off_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(!parse(&doc.to_string()).unwrap().floating_toolbar);
+        put_floating_toolbar(&mut doc, true);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(parse(&again.to_string()).unwrap().floating_toolbar);
+        put_floating_toolbar(&mut again, false);
+        assert!(!parse(&again.to_string()).unwrap().floating_toolbar);
     }
 
     /// 主窗口的外观：默认深色；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统

@@ -144,6 +144,8 @@ export default {
   "toolbar.bottom": "底部",
   "toolbar.left": "左侧",
   "toolbar.right": "右侧",
+  "toolbar.floating": "窗口内悬浮工具栏",
+  "toolbar.floatingHint": "开启后，窗口模式下工具栏也收成悬浮条：鼠标移到画面顶部边缘即可显示，让远程画面占满窗口。",
   "settings.preferences": "控制台偏好",
   "settings.playRemoteSound": "连接时播放远程声音",
   "settings.playRemoteSoundHint": "仅影响新连接。可在工具栏单独开关本次播放，不改变对方的扬声器设置。",

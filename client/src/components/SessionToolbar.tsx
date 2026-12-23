@@ -6,13 +6,15 @@ import { IconExpand, IconShrink, IconToolbar } from "./Icons";
 import { Popover } from "./Popover";
 
 /** 桌面、终端和单独窗口共用。只有网页版的应用弹窗从顶部唤出工具栏。 */
-export function SessionToolbar({ fullscreen, popout = false, application = false, children }: {
+export function SessionToolbar({ fullscreen, floating = false, popout = false, application = false, children }: {
   fullscreen: boolean;
+  /** 窗口模式下也把工具栏收成悬浮条（设置项，见 store.floatingToolbar）。 */
+  floating?: boolean;
   popout?: boolean;
   application?: boolean;
   children: ReactNode;
 }) {
-  const edge = useStore((st) => fullscreen ? st.toolbarEdge : application ? "top" : undefined);
+  const edge = useStore((st) => (fullscreen || floating) ? st.toolbarEdge : application ? "top" : undefined);
   const bar = useRef<HTMLElement>(null);
   // 在全屏中切换连接时鼠标还在工具栏上，先显示新工具栏。
   const [revealed, setRevealed] = useState(!!edge);
@@ -21,7 +23,8 @@ export function SessionToolbar({ fullscreen, popout = false, application = false
       setRevealed(false);
       return;
     }
-    return watchToolbarEdge(bar.current!, edge, setRevealed);
+    // 非全屏时以所在容器（.session-view / .popout-ui）为准；全屏时它正好贴住视口边，等价于按视口计算。
+    return watchToolbarEdge(bar.current!, edge, setRevealed, bar.current!.parentElement ?? undefined);
   }, [edge]);
   const classes = [popout ? "popout-bar" : "toolbar"];
   if (edge) classes.push("floating-bar");

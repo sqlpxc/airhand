@@ -235,6 +235,7 @@ function GeneralPage() {
   const app = useStore((s) => s.app);
   const playRemoteSound = useStore((s) => s.playRemoteSound);
   const soundSaveFailed = useStore((s) => s.soundSaveFailed);
+  const floatingToolbar = useStore((s) => s.floatingToolbar);
   const web = api.kind === "web";
   return (
     <>
@@ -249,6 +250,12 @@ function GeneralPage() {
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
+        <ToggleRow
+          title={t("toolbar.floating")}
+          desc={t("toolbar.floatingHint")}
+          checked={floatingToolbar}
+          onChange={store.setFloatingToolbar}
+        />
         <ToggleRow
           title={t("settings.playRemoteSound")}
           desc={soundSaveFailed ? <span role="alert">{t("settings.soundSaveFailed")}</span> : t("settings.playRemoteSoundHint")}

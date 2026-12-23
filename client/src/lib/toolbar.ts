@@ -13,10 +13,26 @@ const KEEP_NEAR = 32;
  * 只在指针明确移开时收起，不能只用 :hover：macOS 菜单栏滑下来盖住网页时也会失去悬停。
  * 弹出窗口和主窗口的大小可能不同，坐标都以工具栏所在窗口为准。
  */
-export function watchToolbarEdge(bar: HTMLElement, edge: ToolbarEdge, show: (visible: boolean) => void) {
+export function watchToolbarEdge(
+  bar: HTMLElement,
+  edge: ToolbarEdge,
+  show: (visible: boolean) => void,
+  container?: HTMLElement,
+) {
   const doc = bar.ownerDocument;
   const win = doc.defaultView!;
+  // 默认以视口边为准（全屏、弹出窗里工具栏正好贴住窗口边）。主窗口非全屏时传入所在容器
+  // （.session-view，从标题栏下方开始）：容器不贴视口边，热区必须跟着容器边缘走，否则永远够不到顶边。
   const distance = (e: MouseEvent) => {
+    if (container) {
+      const r = container.getBoundingClientRect();
+      switch (edge) {
+        case "top": return e.clientY - r.top;
+        case "bottom": return r.bottom - e.clientY;
+        case "left": return e.clientX - r.left;
+        case "right": return r.right - e.clientX;
+      }
+    }
     switch (edge) {
       case "top": return e.clientY;
       case "bottom": return win.innerHeight - e.clientY;
