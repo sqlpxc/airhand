@@ -4,6 +4,7 @@ name: iOS 16.1 build
 # 部署目标 16.1 已在 ios/project.yml 与 ios/scripts/build-rust.sh 中改好。
 on:
   workflow_dispatch:
+  workflow_call:
   push:
     branches: [ios16]
     paths:

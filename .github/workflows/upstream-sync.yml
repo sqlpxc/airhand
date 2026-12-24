@@ -1,9 +1,11 @@
 name: Sync upstream & rebuild iOS 16.1
 
 # 每天把上游 sqlpxc/airhand 的 main 合入本仓库：
-#   1. main 快进/合并到上游 main（保留本文件与 ios16.yml 两个 workflow）
+#   1. main 合并上游 main，但 .github/workflows 保持 fork 自己的版本
+#      （GITHUB_TOKEN 没有 workflows 权限，带 workflow 改动的推送会被拒绝）
 #   2. 把 main 合入 ios16 分支（有冲突就开 issue 并失败，不自动乱合并）
-#   3. ios16 有新提交时触发 iOS 16.1 构建（未签名 IPA 发到 Release ios16-latest）
+#   3. ios16 有新提交时，在本 run 内直接调用 ios16.yml 构建
+#      （GITHUB_TOKEN 推送产生的事件不会再触发新的 workflow run，所以用可复用工作流调用）
 on:
   schedule:
     - cron: '23 3 * * *'
@@ -18,8 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
       issues: write
+    outputs:
+      changed: ${{ steps.ios16.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,14 +34,26 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: Sync main with upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           git fetch upstream main
           if git merge-base --is-ancestor upstream/main HEAD; then
             echo "main already contains upstream/main"
-          else
-            git merge --no-edit upstream/main
-            git push origin main
+            exit 0
           fi
+          BEFORE=$(git rev-parse HEAD)
+          if ! git merge --no-edit upstream/main; then
+            git merge --abort
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "上游同步冲突：main 需要手动合并 ($(date -u +%F))" \
+              --body "上游 main 已更新，但合入本仓库 main 时冲突。请手动合并 upstream/main 并推送 main。"
+            exit 1
+          fi
+          # 保留 fork 自己的 .github/workflows（GITHUB_TOKEN 推不了 workflow 文件改动）
+          git checkout "$BEFORE" -- .github/workflows
+          git commit --amend --no-edit
+          git push origin main
       - name: Update ios16 branch
         id: ios16
         env:
@@ -62,8 +77,10 @@ jobs:
             echo "changed=conflict" >> "$GITHUB_OUTPUT"
             exit 1
           fi
-      - name: Trigger iOS 16.1 build
-        if: steps.ios16.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run ios16.yml --repo "$GITHUB_REPOSITORY" --ref ios16
+
+  build:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/ios16.yml
