@@ -25,7 +25,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # 始终编译 ios16 分支最新提交（被 upstream-sync 通过 workflow_call 调用时，默认检出的是 main）
       - uses: actions/checkout@v4
+        with:
+          ref: ios16
       - name: Toolchain info
         run: |
           xcodebuild -version
