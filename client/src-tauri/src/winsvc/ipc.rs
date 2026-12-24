@@ -112,10 +112,6 @@ pub enum ToAgent {
     SetTheme {
         theme: crate::theme::Theme,
     },
-    /// 控制端的软件光标偏好，只写进 config.toml，不改变被控端的光标采集。
-    SetSoftwareCursor {
-        on: bool,
-    },
     /// 仅控制本机作为控制端时的默认播放行为。
     SetPlayRemoteSound {
         on: bool,
@@ -148,11 +144,13 @@ pub enum ToAgent {
     SetPrivacySettings {
         change: crate::host::virtual_display::settings::Change,
     },
-    /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
+    /// 控制台里的更新通道、加速源和自动检查（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
         channel: crate::update::Channel,
         check: bool,
+        #[serde(default)]
+        proxy: Option<String>,
     },
     /// 控制台里改的中转服务器设置：写进 config.toml，被控端马上用新的设置重新连接，
     /// 然后在 [`AgentStatus::server`] 里告诉托盘（托盘的控制台随之换过去）。被控端自己再检查一遍
@@ -414,15 +412,6 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the theme: {e}"),
             }
         }
-        ToAgent::SetSoftwareCursor { on } => {
-            let r =
-                tokio::task::spawn_blocking(move || crate::config::save_software_cursor(on)).await;
-            match r {
-                Ok(Ok(())) => debug!(on, "software cursor setting saved"),
-                Ok(Err(e)) => warn!("can't save the software cursor setting: {e:#}"),
-                Err(e) => warn!("can't save the software cursor setting: {e}"),
-            }
-        }
         ToAgent::SetPlayRemoteSound { on } => {
             let r = tokio::task::spawn_blocking(move || crate::config::save_play_remote_sound(on))
                 .await;
@@ -473,9 +462,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             })
             .await;
         }
-        ToAgent::SetUpdate { channel, check } => {
-            let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
-                .await;
+        ToAgent::SetUpdate {
+            channel,
+            check,
+            proxy,
+        } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_update(channel, check, proxy.as_deref())
+            })
+            .await;
             match r {
                 Ok(Ok(())) => info!(channel = channel.code(), check, "update settings saved"),
                 Ok(Err(e)) => warn!("can't save the update settings: {e:#}"),
@@ -610,7 +605,6 @@ async fn run(
     // 断开期间选的界面和更新偏好：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut theme = None;
-    let mut software_cursor = None;
     let mut play_remote_sound = None;
     let mut update = None;
     loop {
@@ -619,7 +613,6 @@ async fn run(
                 let first = [
                     lang.take(),
                     theme.take(),
-                    software_cursor.take(),
                     play_remote_sound.take(),
                     update.take(),
                 ];
@@ -646,7 +639,6 @@ async fn run(
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
-                ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
                 ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
@@ -742,7 +734,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 5],
+    first: [Option<ToAgent>; 4],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();

@@ -92,7 +92,6 @@ pub struct AppState {
     /// 主窗口的外观（见 [`theme`]）
     theme: Mutex<theme::Theme>,
     /// 控制台关闭再打开时沿用上次的控制端偏好。
-    software_cursor: AtomicBool,
     play_remote_sound: AtomicBool,
 }
 
@@ -104,9 +103,7 @@ impl AppState {
         let connected = self.hub.borrow().service.is_some_and(|s| s.connected);
         let queued = matches!(
             msg,
-            ToAgent::SetTheme { .. }
-                | ToAgent::SetSoftwareCursor { .. }
-                | ToAgent::SetPlayRemoteSound { .. }
+            ToAgent::SetTheme { .. } | ToAgent::SetPlayRemoteSound { .. }
         );
         match &self.services.lock().unwrap().host {
             Some(Hosting::Service(link)) if connected || queued => {
@@ -305,7 +302,7 @@ fn show_console_window(app: &AppHandle) {
     let app = app.clone();
     let state = app.state::<AppState>();
     let theme = *state.theme.lock().unwrap();
-    let software_cursor = state.software_cursor.load(Ordering::Relaxed);
+    let software_cursor = serde_json::json!(config::settings().software_cursor);
     let play_remote_sound = state.play_remote_sound.load(Ordering::Relaxed);
     // Windows 上在主线程同步创建 WebView2 可能死锁，放到异步任务中创建
     tauri::async_runtime::spawn(async move {
@@ -466,39 +463,29 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
-/// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
-fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
-    let state = app.state::<AppState>();
-    if let Some(u) = state.updater.get() {
-        if let Some(c) = channel {
-            u.set_channel(c);
-        }
-        if let Some(on) = auto_check {
-            u.set_auto_check(on);
-        }
-        let (channel, check) = {
-            let st = state.hub.borrow();
-            (st.update.channel, st.update.auto_check)
-        };
-        save_update_prefs(&state, channel, check);
-    }
-    // 勾选项被点击时系统会自动翻转勾选状态：按现在的设置重建菜单
-    state.hub.send_modify(|_| {});
-}
-
 /// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
+fn save_update_prefs(state: &AppState) {
+    let (channel, check, proxy) = {
+        let st = state.hub.borrow();
+        (
+            st.update.channel,
+            st.update.auto_check,
+            st.update.proxy.clone(),
+        )
+    };
     #[cfg(windows)]
     if state.service_mode {
         if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check });
+            link.send(winsvc::ipc::ToAgent::SetUpdate {
+                channel,
+                check,
+                proxy,
+            });
         }
         return;
     }
-    #[cfg(not(windows))]
-    let _ = state;
     std::thread::spawn(move || {
-        if let Err(e) = config::save_update(channel, check) {
+        if let Err(e) = config::save_update(channel, check, proxy.as_deref()) {
             warn!("can't save the update settings: {e:#}");
         }
     });
@@ -1019,19 +1006,6 @@ async fn set_theme(app: AppHandle, theme: theme::Theme) -> Result<(), Problem> {
 }
 
 #[tauri::command]
-async fn set_software_cursor(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
-    state.software_cursor.store(on, Ordering::Relaxed);
-    #[cfg(windows)]
-    if state.service_mode {
-        return state.send_to_service(winsvc::ipc::ToAgent::SetSoftwareCursor { on });
-    }
-    tauri::async_runtime::spawn_blocking(move || config::save_software_cursor(on))
-        .await
-        .map_err(Problem::failed)?
-        .map_err(|e| Problem::failed(format!("{e:#}")))
-}
-
-#[tauri::command]
 async fn set_play_remote_sound(state: tauri::State<'_, AppState>, on: bool) -> Result<(), Problem> {
     state.play_remote_sound.store(on, Ordering::Relaxed);
     #[cfg(windows)]
@@ -1146,7 +1120,7 @@ fn warp_pointer(window: tauri::WebviewWindow, x: f64, y: f64) -> Result<(), Prob
 #[tauri::command]
 fn popout_set_fullscreen(app: AppHandle, label: String, on: bool) -> Result<(), Problem> {
     match popout::window(&app, &label) {
-        Some(w) => w.set_fullscreen(on).map_err(Problem::failed),
+        Some(w) => fullscreen::set_native(&w, on).map_err(Problem::failed),
         None => Ok(()),
     }
 }
@@ -1215,13 +1189,31 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn update_set_channel(app: AppHandle, channel: update::Channel) {
-    set_update_prefs(&app, Some(channel), None);
+fn update_set_channel(state: tauri::State<'_, AppState>, channel: update::Channel) {
+    if let Some(u) = state.updater.get() {
+        u.set_source(Some(channel), None);
+        save_update_prefs(&state);
+    }
 }
 
 #[tauri::command]
-fn update_set_auto_check(app: AppHandle, on: bool) {
-    set_update_prefs(&app, None, Some(on));
+fn update_set_proxy(state: tauri::State<'_, AppState>, proxy: String) -> Result<(), ()> {
+    let prefix = update::normalize_proxy(&proxy).ok_or(())?;
+    let u = state.updater.get().ok_or(())?;
+    if state.hub.borrow().update.proxy.is_none() {
+        return Err(());
+    }
+    u.set_source(None, Some(prefix));
+    save_update_prefs(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn update_set_auto_check(state: tauri::State<'_, AppState>, on: bool) {
+    if let Some(u) = state.updater.get() {
+        u.set_auto_check(on);
+        save_update_prefs(&state);
+    }
 }
 
 // ───────────────────────────── 入口 ─────────────────────────────
@@ -1331,7 +1323,6 @@ pub fn run() {
             console: Default::default(),
             updater: Default::default(),
             theme: Mutex::new(config::settings().theme),
-            software_cursor: AtomicBool::new(config::settings().software_cursor),
             play_remote_sound: AtomicBool::new(config::settings().play_remote_sound),
         })
         .invoke_handler(tauri::generate_handler![
@@ -1340,7 +1331,6 @@ pub fn run() {
             set_theme,
             wallpaper::wallpaper_load,
             wallpaper::wallpaper_save,
-            set_software_cursor,
             set_play_remote_sound,
             host_state,
             read_terminal,
@@ -1365,9 +1355,12 @@ pub fn run() {
             update_install,
             update_open_page,
             update_set_channel,
+            update_set_proxy,
             update_set_auto_check,
         ])
         .setup(move |app| {
+            #[cfg(windows)]
+            app.wry_plugin(fullscreen::SeparateFullscreen);
             let handle = app.handle().clone();
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]

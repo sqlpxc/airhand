@@ -362,6 +362,9 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
+    /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
+    #[n(28)]
+    VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
 }
 
 open_enum! {
@@ -433,6 +436,39 @@ pub struct VirtualDisplayStatus {
     pub height: u32,
     #[n(4)]
     pub scale: u16,
+}
+
+/// 显式创建的屏幕按列表顺序向外排列。没有本机屏时，第一块为主屏。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualMonitor {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub position: crate::handshake::ExtensionPosition,
+}
+
+/// 空列表恢复自动补屏。限制整组的像素数，不能把单块 8K 的预算乘以屏幕数量。
+pub fn valid_virtual_layout(monitors: &[VirtualMonitor]) -> bool {
+    monitors.len() <= crate::MAX_STREAMS as usize
+        && monitors
+            .iter()
+            .all(|m| m.settings.valid() && m.settings.width != 0 && !m.settings.follow)
+        && monitors
+            .iter()
+            .map(|m| m.settings.width * m.settings.height)
+            .sum::<u32>()
+            <= 8192 * 4320
+}
+
+#[derive(Encode, Decode, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct VirtualLayoutStatus {
+    #[n(0)]
+    pub monitors: Vec<VirtualMonitor>,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    /// 与请求同序。尚未应用、无法确认独立输出时留空。
+    #[n(2)]
+    pub actual: Vec<VirtualDisplayStatus>,
 }
 
 open_enum! {
@@ -668,6 +704,7 @@ impl HostMsg {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -969,6 +1006,9 @@ open_enum! {
         AV1 = 2 => "av1",
         /// AV1 High，8 位 4:4:4，OBU。单独协商，支持 Main 不代表能解 High；只在用户选择真彩时请求
         AV1High = 3 => "av1High",
+        /// RIV Hybrid（无损桌面 + 协商的视频层）。只在双方明确支持、用户选择时请求。
+        /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
+        Riv = 4 => "riv",
     }
 }
 
@@ -1146,6 +1186,9 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
+    /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
+    #[n(24)]
+    VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
 }
 
 impl ControllerMsg {
@@ -1172,6 +1215,7 @@ impl ControllerMsg {
             | Self::OrientExtension { .. }
             | Self::PositionExtension(_)
             | Self::VirtualDisplay(_)
+            | Self::VirtualLayout(_)
             | Self::Terminal(_) => SessionLane::Control,
         }
     }
@@ -1309,6 +1353,11 @@ pub struct QualitySettings {
     #[cbor(n(6), skip_if = "is_false")]
     #[serde(default, skip_serializing_if = "is_false")]
     pub video_paused: bool,
+    /// 透传 RIV VideoSet：每个视频格式都必须显式声明，空集只接收无损桌面。
+    /// 由实际解码器填写，不存入设备画质。
+    #[cbor(n(7), skip_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riv_video_mask: u8,
 }
 
 /// 默认是 false 的开关在数组末尾时省略
@@ -1326,6 +1375,7 @@ impl Default for QualitySettings {
             codec: Codec::H264,
             draw_cursor: false,
             video_paused: false,
+            riv_video_mask: 0,
         }
     }
 }
@@ -1336,6 +1386,9 @@ impl QualitySettings {
         self.fps = self.fps.clamp(1, 120);
         self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
         self.codec = self.codec.or_h264();
+        if self.codec != Codec::Riv {
+            self.riv_video_mask = 0;
+        }
         self
     }
 }
@@ -1740,7 +1793,13 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        let codecs = [Codec::H264, Codec::H265, Codec::AV1, Codec::AV1High];
+        let codecs = [
+            Codec::H264,
+            Codec::H265,
+            Codec::AV1,
+            Codec::AV1High,
+            Codec::Riv,
+        ];
         assert_eq!(Codec::KNOWN, codecs);
         for (id, c) in codecs.into_iter().enumerate() {
             let id = id as u32;
@@ -1749,8 +1808,9 @@ mod tests {
             // CBOR 里的编号和媒体包头里的一样
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(4), Codec::Unknown(4));
+        assert_eq!(Codec::from_code(5), Codec::Unknown(5));
         assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
+        assert_eq!(serde_json::to_value(Codec::Riv).unwrap(), "riv");
     }
 
     /// 对方版本新增的编码格式、结束原因：认识的照用，不认识的留着原值，由收的一方决定怎么办
@@ -1908,6 +1968,7 @@ mod tests {
             codec: Codec::AV1,
             draw_cursor: true,
             video_paused: true,
+            riv_video_mask: 0,
         };
         assert_eq!(
             serde_json::to_value(q).unwrap(),

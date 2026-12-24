@@ -100,9 +100,12 @@ use airhand_proto::handshake::{
 use airhand_proto::media;
 use airhand_proto::session::{
     Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView, VirtualDisplaySettings,
+    QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
 };
-use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
+use airhand_proto::signal::{
+    ClientMsg, DevicePresence, MAX_WATCHED_DEVICES, ResumeToken, ServerMsg, SessionGrant,
+    WatchedDevice, connect_outcome,
+};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
 use anyhow::{Result, anyhow};
@@ -110,7 +113,7 @@ use bytes::Bytes;
 use quinn::{Connection, Endpoint};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, JoinHandle};
 use tracing::{debug, info, warn};
 
@@ -202,6 +205,12 @@ pub enum Frontend {
 /// 服务器通知：控制码为 `code` 的被控端重新上线了，在等它的会话（[`Problem::HostOffline`]）现在重连
 pub type HostOnline = Arc<dyn Fn(u32) + Send + Sync>;
 
+struct DeviceWatch {
+    generation: u32,
+    devices: Vec<WatchedDevice>,
+    notify: Arc<dyn Fn(&DevicePresence) + Send + Sync>,
+}
+
 /// 界面对一个会话的操作。JSON：`{"cmd": "input", "sid": 1, "events": [{"type": "releaseAll"}]}`，三种界面一样
 /// （桌面版和网页版经 WebSocket，见 [`crate::console`]；Android 经 JNI）。
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -289,6 +298,10 @@ pub enum Command {
     VirtualDisplay {
         sid: u32,
         settings: VirtualDisplaySettings,
+    },
+    VirtualLayout {
+        sid: u32,
+        monitors: Vec<VirtualMonitor>,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -384,6 +397,7 @@ impl Command {
             | Command::OrientExtension { sid, .. }
             | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
+            | Command::VirtualLayout { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -497,6 +511,8 @@ struct Inner {
     next_req: AtomicU32,
     next_sid: AtomicU32,
     host_online: HostOnline,
+    /// 与具体的信令连接无关。替换订阅不等待网络；掉线期间只保留最后一份。
+    devices: watch::Sender<Option<DeviceWatch>>,
 }
 
 pub struct ControllerService {
@@ -539,9 +555,29 @@ impl ControllerService {
             next_req: AtomicU32::new(0),
             next_sid: AtomicU32::new(0),
             host_online,
+            devices: watch::Sender::new(None),
         });
         let task = rt.spawn(run(inner.clone(), report));
         Self { inner, task }
+    }
+
+    /// 替换本服务器上订阅的设备。与等待重连的会话无关；空列表取消订阅。
+    /// 界面在服务器断开时清除快照，重连后的快照仍带着当前的 `generation`。
+    pub fn watch_devices(
+        &self,
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+        notify: impl Fn(&DevicePresence) + Send + Sync + 'static,
+    ) -> Result<(), Problem> {
+        if devices.len() > MAX_WATCHED_DEVICES {
+            return Err(Problem::failed("too many watched devices"));
+        }
+        self.inner.devices.send_replace(Some(DeviceWatch {
+            generation,
+            devices,
+            notify: Arc::new(notify),
+        }));
+        Ok(())
     }
 
     /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
@@ -895,6 +931,12 @@ impl ControllerService {
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))
             }
+            Command::VirtualLayout { sid, monitors } => {
+                if !airhand_proto::session::valid_virtual_layout(&monitors) {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::VirtualLayout(monitors))
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -1207,9 +1249,29 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
 
     let mut send = sig.send;
     let mut recv = sig.recv;
+    let mut devices = inner.devices.subscribe();
+    // subscribe 把现值视为已读；新连接必须重发已有的非空订阅。
+    if devices
+        .borrow()
+        .as_ref()
+        .is_some_and(|w| !w.devices.is_empty())
+    {
+        devices.mark_changed();
+    }
     let inner = inner.clone();
     let writer = async move {
-        while let Some(m) = rx.recv().await {
+        loop {
+            let m = tokio::select! {
+                m = rx.recv() => match m {
+                    Some(m) => m,
+                    None => break,
+                },
+                Ok(()) = devices.changed() => {
+                    let current = devices.borrow_and_update();
+                    let Some(w) = current.as_ref() else { continue };
+                    ClientMsg::WatchDevices { generation: w.generation, devices: w.devices.clone() }
+                }
+            };
             write_msg(&mut send, &m).await?;
         }
         anyhow::Ok(())
@@ -1230,6 +1292,17 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
                 ServerMsg::HostOnline { code } => {
                     info!(code, "a host we were waiting for is back");
                     (inner.host_online)(code);
+                }
+                ServerMsg::DevicePresence(snapshot) => {
+                    let notify = inner
+                        .devices
+                        .borrow()
+                        .as_ref()
+                        .filter(|w| w.generation == snapshot.generation)
+                        .map(|w| w.notify.clone());
+                    if let Some(notify) = notify {
+                        notify(&snapshot);
+                    }
                 }
                 other => warn!("ignoring server message: {other:?}"),
             }

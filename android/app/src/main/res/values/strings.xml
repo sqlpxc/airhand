@@ -73,6 +73,8 @@
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
+    <string name="device_online">Device online</string>
+    <string name="device_offline">Device offline</string>
     <string name="my_devices_empty">Devices you connect to are saved here, so next time it\'s a single tap</string>
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
@@ -236,6 +238,20 @@
     <string name="host_mute">Mute host speakers</string>
     <string name="host_mute_desc">Mute the host’s default output without stopping audio streaming. Restored on disconnect.</string>
     <string name="host_mute_failed">Couldn’t mute the host. Check its default output device.</string>
+    <string name="mic_toggle">Send this device’s microphone</string>
+    <string name="mic_desc">Select Airhand Microphone in the remote app. Forwarding stops when you leave the app or lose the connection.</string>
+    <string name="mic_starting">Starting this device’s microphone…</string>
+    <string name="mic_preparing">Preparing the remote microphone…</string>
+    <string name="mic_live">Sending microphone audio. Select Airhand Microphone on the remote computer.</string>
+    <string name="mic_stop">Stop sending microphone audio</string>
+    <string name="mic_stopped">Microphone forwarding stopped. Turn it on again to retry.</string>
+    <string name="mic_busy">Another controller is using the remote microphone.</string>
+    <string name="mic_no_driver">Run the Airhand installer on the remote computer and install the usbip-win2 driver.</string>
+    <string name="mic_unavailable">The remote computer can’t receive microphone audio right now.</string>
+    <string name="mic_failed">The remote computer couldn’t open the virtual microphone (%1$s).</string>
+    <string name="mic_denied">Allow microphone access for Airhand in system settings, then turn forwarding on again.</string>
+    <string name="mic_no_encoder">This device has no compatible Opus audio encoder for microphone forwarding.</string>
+    <string name="mic_record_failed">Couldn’t record audio. Check this device’s microphone and try again.</string>
     <string name="av_sync_desc">Align picture and sound for videos, with extra control latency. Active while sound is playing.</string>
     <string name="show_stats">Show stats overlay</string>
     <string name="show_stats_desc">Show the path, codec, frame rate, resolution, bitrate, decoder, latency and stalled frames above the remote screen</string>
@@ -311,11 +327,18 @@
     <string name="update_channel_stable_desc">Only released versions (recommended)</string>
     <string name="update_channel_prerelease">Pre-release</string>
     <string name="update_channel_prerelease_desc">Also versions being tested (-rc): new features sooner, may be unstable. Switching back to stable doesn\'t downgrade</string>
+    <string name="update_proxy">Update proxy</string>
+    <string name="update_proxy_direct">GitHub (direct)</string>
+    <string name="update_proxy_custom">Custom proxy</string>
+    <string name="update_proxy_label">HTTPS URL prefix</string>
+    <string name="update_proxy_hint">A third party handles checks and downloads and can see your IP, version and platform. Airhand verifies the publisher signature and installer.</string>
+    <string name="update_proxy_format">Use an HTTPS prefix supporting the GitHub API and release assets, without credentials, query or fragment.</string>
     <string name="update_auto">Check automatically</string>
     <string name="update_auto_desc">When Airhand opens, at most every 6 hours. Nothing is installed until you tap Update</string>
     <string name="update_found">Airhand %1$s is available</string>
     <string name="update_now">Update</string>
-    <string name="update_problem_network">can\'t reach GitHub (%1$s)</string>
+    <string name="update_problem_network">can\'t reach the update source (%1$s)</string>
+    <string name="update_problem_manifest">missing or invalid signed update manifest. Update stopped. Change the source or try again later</string>
     <string name="update_problem_corrupted">the download failed verification</string>
     <string name="update_problem_declined">installation was cancelled</string>
     <string name="update_problem_conflict">the new version is signed with a different key. Uninstall Airhand first, then install it from the release page</string>
@@ -435,8 +458,18 @@
     <string name="menu_gestures">Help</string>
     <string name="menu_keys">Keys</string>
     <string name="menu_pointer">Pointer</string>
+    <string name="virtual_mouse">Virtual mouse</string>
+    <string name="virtual_mouse_desc">Drag the top bar to move the panel. Swipe up or down in the middle to scroll. To drag, hold the left button and move the pointer with another finger.</string>
     <string name="menu_keyboard">Keyboard</string>
     <string name="menu_shortcuts">Shortcuts</string>
+    <string name="capture_shortcuts">Capture system shortcuts</string>
+    <string name="capture_shortcuts_desc">Send Win, Alt+Tab and other keyboard shortcuts to the computer for this session. Open the menu or switch away to use them locally. Android reserves some keys.</string>
+    <string name="capture_shortcuts_setup">Send Win, Alt+Tab and other keyboard shortcuts to the computer. This version of Android needs the “Airhand shortcuts” accessibility service.</string>
+    <string name="capture_shortcuts_unavailable">Can’t capture system shortcuts. Check the “Airhand shortcuts” accessibility service. You can still send shortcuts from the menu.</string>
+    <string name="shortcut_service_label">Airhand shortcuts</string>
+    <string name="shortcut_service_summary">Send system shortcuts from a physical keyboard to the computer you control</string>
+    <string name="shortcut_service_description">Airhand requests key filtering only while “Capture system shortcuts” is on for this session and the remote screen has focus. It sends shortcuts such as Win and Alt+Tab to the computer. It does not log keys, read the screen or let anyone control this device. Turn it off in the session menu or here at any time.</string>
+    <string name="shortcut_service_steps">Airhand will request key filtering only while the remote screen has focus in this session, to send physical keyboard shortcuts to the computer. It does not log keys or grant remote control of this device.\n\nTap “Open settings”. Under Accessibility → Downloaded apps or Installed services, turn on “%1$s” and come back. You do not need to enable “Airhand remote control”.</string>
     <string name="swap_ctrl_command">Swap Ctrl and ⌘ Command</string>
     <string name="swap_ctrl_command_desc">On a connected keyboard Ctrl works as ⌘ and the Win key as Control. The extra keys row and the shortcuts below don\'t change. Remembered for this computer</string>
     <string name="menu_sound_on">Sound on</string>
@@ -538,7 +571,7 @@
     <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
-    <string name="game_show">Show on the screen</string>
+    <string name="game_show">Show game keys</string>
     <string name="game_show_desc">Hold a button to hold its key. Everywhere else works as usual; when a game hides the cursor, dragging turns the view</string>
     <string name="game_layouts">Layouts</string>
     <string name="game_no_layouts">No layouts yet. Create one to get started</string>

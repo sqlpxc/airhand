@@ -6,7 +6,9 @@ use airhand_proto::handshake::{
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
 use airhand_proto::session::*;
-use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
+use airhand_proto::signal::{
+    ClientHello, ClientMsg, DevicePresence, ServerHello, ServerMsg, WatchedDevice,
+};
 use airhand_proto::terminal::{TermEvent, TermRequest};
 use airhand_proto::{Role, SESSION_VERSION, SessionHeader, SessionLane, framing};
 
@@ -62,6 +64,24 @@ fn signal_and_handshake_layout() {
     golden(
         ClientMsg::Rekey { secret: [7; 16] },
         "8204815007070707070707070707070707070707",
+    );
+    golden(
+        ClientMsg::WatchDevices {
+            generation: 9,
+            devices: vec![WatchedDevice {
+                code: 123456,
+                resume: [7; 16],
+            }],
+        },
+        "8205820981821a0001e2405007070707070707070707070707070707",
+    );
+    golden(
+        ServerMsg::DevicePresence(DevicePresence {
+            generation: 9,
+            online: vec![123456],
+            offline: vec![],
+        }),
+        "8206818309811a0001e24080",
     );
     golden(
         HandshakeInit {
@@ -249,6 +269,47 @@ fn virtual_display_is_independent_of_stream_settings() {
             .valid()
         );
     }
+}
+
+#[test]
+fn virtual_layout_is_bounded_and_separate_from_single_display_settings() {
+    let monitor = |width, height| VirtualMonitor {
+        settings: VirtualDisplaySettings {
+            width,
+            height,
+            scale: 125,
+            follow: false,
+        },
+        position: ExtensionPosition::Right,
+    };
+    let displays = vec![monitor(2560, 1440), monitor(1080, 1920)];
+    assert!(valid_virtual_layout(&displays));
+    golden(
+        ControllerMsg::VirtualLayout(displays),
+        "82181881828284190a001905a0187df4008284190438190780187df400",
+    );
+    golden(ControllerMsg::VirtualLayout(vec![]), "8218188180");
+    golden(HostMsg::VirtualLayout(None), "82181c80");
+    golden(
+        HostMsg::VirtualLayout(Some(VirtualLayoutStatus {
+            monitors: vec![],
+            state: VirtualDisplayState::Prepared,
+            actual: vec![],
+        })),
+        "82181c8183800080",
+    );
+    assert!(valid_virtual_layout(&[]));
+    assert!(valid_virtual_layout(&[monitor(3840, 2160); 4]));
+    assert!(!valid_virtual_layout(&[monitor(1920, 1080); 5]));
+    assert!(!valid_virtual_layout(&[
+        monitor(8192, 4320),
+        monitor(320, 320)
+    ]));
+    assert!(!valid_virtual_layout(&[monitor(0, 0)]));
+    assert!(!valid_virtual_layout(&[monitor(u32::MAX, u32::MAX)]));
+    let mut local = monitor(1080, 1920);
+    local.settings.follow = true;
+    assert!(!valid_virtual_layout(&[local]));
 }
 
 #[test]
@@ -756,6 +817,23 @@ fn stream_reports_and_quality_keep_their_wire_encoding() {
         hex(&framing::to_vec(&ControllerMsg::Settings(cursor))),
         "82038186181e190fa0190438f500f5"
     );
+}
+
+#[test]
+fn riv_video_capabilities_are_opaque_and_local_to_riv() {
+    let mut q = QualitySettings {
+        codec: Codec::Riv,
+        ..Default::default()
+    };
+    assert_eq!(q.riv_video_mask, 0);
+    for bits in 0..=u8::MAX {
+        q.riv_video_mask = bits;
+        let wire = framing::to_vec(&(q, true));
+        let (new, audio): (QualitySettings, bool) = framing::decode_known(&wire).unwrap();
+        assert_eq!((new.sanitized(), audio), (q, true));
+    }
+    q.codec = Codec::AV1;
+    assert_eq!(q.sanitized().riv_video_mask, 0);
 }
 
 #[test]

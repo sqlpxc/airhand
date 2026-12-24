@@ -9,7 +9,9 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
     AV1(2, "av1", "video/av01", "AV1"),
-    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4");
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4"),
+    // 仅识别协议编号。RIV 混合帧没有对应的 MediaCodec MIME，不能当作 H.264 解码。
+    RIV(4, "riv", "", "RIV");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -331,6 +333,16 @@ enum class PrivacyState(val wire: String) {
     companion object {
         /** 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了 */
         fun fromWire(s: String?): PrivacyState = entries.firstOrNull { it.wire == s } ?: UNAVAILABLE
+    }
+}
+
+/** 被控端的虚拟麦克风（`airhand_proto::session::MicState`）。不认识的状态不能开始录音。 */
+enum class MicState(val wire: String) {
+    UNSUPPORTED("unsupported"), NO_DEVICE("noDevice"), READY("ready"), BUSY("busy"), FAILED("failed"),
+    STEAM_MISSING("steamMissing"), PREPARING("preparing"), SETUP_FAILED("setupFailed"), NO_DRIVER("noDriver");
+
+    companion object {
+        fun fromWire(s: String?): MicState = entries.firstOrNull { it.wire == s } ?: UNSUPPORTED
     }
 }
 

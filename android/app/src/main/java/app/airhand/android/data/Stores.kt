@@ -11,6 +11,7 @@ import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
 import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateProxy
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -150,6 +151,8 @@ data class Settings(
     val identity: String = "",
     /** 更新通道：正式版（默认）/ 预发布版（见 core/Update.kt） */
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** 检查和下载更新用的 HTTPS 前缀；空串表示直连。 */
+    val updateProxy: String = "",
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
     /** 远程终端的字号（终端页面的 CSS 像素，[TERMINAL_FONT_MIN]..[TERMINAL_FONT_MAX]）：双指缩放、菜单里改，所有终端共用 */
@@ -206,6 +209,7 @@ data class Settings(
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
+        .put("updateProxy", updateProxy)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("terminalAutoKeyboard", terminalAutoKeyboard)
@@ -269,6 +273,7 @@ data class Settings(
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
+                updateProxy = UpdateProxy.normalize(o.optString("updateProxy", "")).orEmpty(),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,

@@ -28,9 +28,69 @@ struct SavedDevice: Codable, Equatable, Identifiable {
     var os: OsKind { OsKind.of(hostOs) }
 }
 
+/// 每条控制端连接只订阅本服务器的设备。状态只在内存里，缺少记录表示未知。
+struct DeviceWatch {
+    private struct Target: Equatable {
+        let id: String
+        let code: Int
+        let resume: [Int]
+    }
+
+    private let server: String
+    private var targets: [Target] = []
+    private var generation: UInt32 = 0
+    private var connected = false
+    private(set) var presence: [String: Bool] = [:]
+
+    init(server: String) { self.server = server.lowercased() }
+
+    mutating func replace(_ devices: [SavedDevice]) -> JSON? {
+        var next: [Target] = []
+        var seen = Set<Int>()
+        for d in devices {
+            guard !server.isEmpty, d.server?.lowercased() == server,
+                  Code.parse(d.code) == d.code, let code = Int(d.code),
+                  d.resume.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+                  let resume = Resume.toJson(d.resume) as? [Int],
+                  seen.insert(code).inserted else { continue }
+            next.append(Target(id: d.id, code: code, resume: resume))
+            if next.count == 128 { break }
+        }
+        guard next != targets else { return nil }
+        targets = next
+        return connected ? command() : nil
+    }
+
+    mutating func setConnected(_ value: Bool) -> JSON? {
+        guard connected != value else { return nil }
+        connected = value
+        // 断线时也清除 Rust 端的旧订阅，防止离线期间移除的设备被自动重新订阅。
+        return targets.isEmpty ? nil : command()
+    }
+
+    private mutating func command() -> JSON {
+        generation &+= 1
+        presence = [:]
+        let devices: [JSON] = connected ? targets.map { ["code": $0.code, "resume": $0.resume] } : []
+        return ["cmd": "watchDevices", "generation": generation, "devices": devices]
+    }
+
+    mutating func apply(_ event: JSON) {
+        guard connected, event.int("generation") == Int(generation),
+              let online = event["online"] as? [Int], let offline = event["offline"] as? [Int] else { return }
+        let up = Set(online), down = Set(offline)
+        var snapshot: [String: Bool] = [:]
+        for target in targets where up.contains(target.code) != down.contains(target.code) {
+            snapshot[target.id] = up.contains(target.code)
+        }
+        presence = snapshot
+    }
+}
+
 @Observable
 final class DeviceStore {
     private(set) var list: [SavedDevice] = []
+    @ObservationIgnored var onChange: (([SavedDevice]) -> Void)?
     private let file: String
 
     init(primary: String, file: String = "devices.json") {
@@ -96,5 +156,6 @@ final class DeviceStore {
     private func save() {
         sort()
         SharedStore.write(file, list)
+        onChange?(list)
     }
 }

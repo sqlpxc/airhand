@@ -12,6 +12,7 @@ import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -63,6 +64,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.OsKind
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
@@ -300,6 +302,13 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         focused.value = hasFocus
     }
 
+    /** 多屏时不同显示器上的窗口可以同时有焦点。只有用户正在操作的 Activity 才能请求过滤按键。 */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (::view.isInitialized) view.topResumed = isTopResumedActivity
+    }
+
     /**
      * 不是从界面上离开的（[exit]）却要结束了：在最近任务里把应用划掉了，而进程还活着（例如本机正在被控，前台服务撑着进程）。
      * 这时没人看得到画面、也没处点断开，会话不能留在后台一直连着（对方开着防窥的话一直黑屏、本机的人用不了）：
@@ -359,6 +368,10 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
 
     override fun onScreenPad(state: PadState?, rumble: Boolean) {
         gamepads?.screen(state, rumble)
+    }
+
+    override fun onMouseMoved(mouse: VirtualMouse) {
+        session?.let { app.games.setDevice(it.deviceId, mouse = mouse) }
     }
 }
 

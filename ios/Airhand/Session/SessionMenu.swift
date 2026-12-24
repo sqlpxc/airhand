@@ -193,7 +193,14 @@ struct SessionMenu: View {
         case .displays: DisplaysPage(session: session) { close() }
         case .pointer:
             List {
-                if !session.os.isPhone { Toggle(L.t("menu_mouse_lock"), isOn: $session.mouseLock) }
+                if !session.os.isPhone {
+                    Section {
+                        VirtualMouseOptions(store: app.games, code: session.deviceId)
+                    } footer: {
+                        Text(L.t("virtual_mouse_desc"))
+                    }
+                    Toggle(L.t("menu_mouse_lock"), isOn: $session.mouseLock)
+                }
                 Toggle(isOn: $app.settings.localCursor) {
                     MenuLabel(title: "local_cursor", detail: "local_cursor_desc")
                 }
@@ -884,6 +891,31 @@ struct GamepadPage: View {
 
 // ───────────────────────────── 游戏按键 ─────────────────────────────
 
+/// 两个菜单共用同一份设置。用步进器，不和侧栏的横滑关闭手势冲突。
+private struct VirtualMouseOptions: View {
+    let store: GameStore
+    let code: String
+    var shortcut = false
+
+    private var mouse: VirtualMouse { store.pref(code).mouse ?? VirtualMouse() }
+
+    private func binding<T>(_ key: WritableKeyPath<VirtualMouse, T>) -> Binding<T> {
+        Binding(get: { mouse[keyPath: key] }, set: { value in
+            var next = mouse
+            next[keyPath: key] = value
+            store.setMouse(code, next)
+        })
+    }
+
+    var body: some View {
+        Toggle(L.t("virtual_mouse"), isOn: binding(\.enabled))
+        if !shortcut && mouse.enabled {
+            Stepper(L.t("game_size") + " \(mouse.size)%", value: binding(\.size), in: VirtualMouse.sizes, step: 5)
+            Stepper(L.t("game_opacity") + " \(mouse.opacity)%", value: binding(\.opacity), in: VirtualMouse.opacities, step: 5)
+        }
+    }
+}
+
 struct GamePage: View {
     let app: AppModel
     let session: RemoteSession
@@ -904,6 +936,8 @@ struct GamePage: View {
                         Text(L.t("game_show_desc")).font(.caption).foregroundStyle(Theme.sub)
                     }
                 }
+                // 这里只放快捷开关，大小和不透明度在「鼠标与触控」里调。
+                VirtualMouseOptions(store: store, code: session.deviceId, shortcut: true)
             } footer: {
                 Text(L.t("game_tip"))
             }

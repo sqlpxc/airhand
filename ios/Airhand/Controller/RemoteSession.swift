@@ -369,7 +369,11 @@ final class RemoteSession {
     }
 
     private func onHello() {
-        app?.devices.connected(server: server, code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        main { [grantName, grantOs, resume, hostKey] in
+            guard let app = self.app, app.session === self else { return }
+            app.devices.connected(server: self.server, code: self.code, name: grantName,
+                                  os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        }
         connectedOnce = true
         setPhase(.live)
     }

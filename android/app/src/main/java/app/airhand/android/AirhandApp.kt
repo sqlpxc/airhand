@@ -196,7 +196,7 @@ class AirhandApp : Application() {
 
     private fun selectedController(): ControllerClient {
         val address = settings.value.selectedRelay.server
-        return controllers.getOrPut(address) { ControllerClient(settings, address) }
+        return controllers.getOrPut(address) { ControllerClient(settings, address, devices) }
     }
 
     fun serverInUse(address: String) = _session.value?.server == address || _terminals.value.any { it.server == address } ||
@@ -208,7 +208,7 @@ class AirhandApp : Application() {
         settings.update(f)
         val now = settings.value
         if (old.hostViewOnly != now.hostViewOnly) HostService.setViewOnly(now.hostViewOnly)
-        if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (old.updateChannel != now.updateChannel || old.updateProxy != now.updateProxy) updater.sourceChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val renamed = old.deviceName != now.deviceName
         if (old.server != now.server) {

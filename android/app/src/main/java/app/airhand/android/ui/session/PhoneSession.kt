@@ -1,7 +1,11 @@
 package app.airhand.android.ui.session
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,6 +52,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
@@ -105,6 +110,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
@@ -112,6 +118,7 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.data.TouchMode
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -178,6 +185,7 @@ fun PhoneSession(
     val name by session.hostName.collectAsState()
     val notices by session.notices.collectAsState()
     val audioError by session.audioError.collectAsState()
+    val mic by session.mic.status.collectAsState()
     val failedDecoder by session.decoderFailure.collectAsState()
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
@@ -203,6 +211,7 @@ fun PhoneSession(
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(mic.failure) { dismissed = dismissed - "localMic" }
     LaunchedEffect(failedDecoder) {
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
     }
@@ -234,7 +243,9 @@ fun PhoneSession(
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.deviceId)
-    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.deviceId) && gameLayout != null
+    val controlComputer = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS
+    val gameOn = controlComputer && games.isOn(session.deviceId) && gameLayout != null
+    val mouse = games.mouseFor(session.deviceId)
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -325,11 +336,17 @@ fun PhoneSession(
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showControls = controlComputer && live && !covered && !inputBar && editor == null
+        val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
-        LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
+        if (hasShortcuts && controlComputer && live && !covered && !menu && !confirmExit &&
+            editor == null && !showTips && !showGameTips) {
+            CaptureSystemShortcuts(session, view)
+        }
+        val shownMouse = mouse.takeIf { showControls && it.enabled }
+        LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
-        val padLayout = gameOn && gameLayout?.usesPad == true
+        val padLayout = gameOn && gameLayout.usesPad
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -342,6 +359,7 @@ fun PhoneSession(
                     if (access.locked == true) R.string.view_only_locked else R.string.view_only,
                 ) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
+                mic.failure?.let { "localMic" to Messages.micHint(ctx, mic) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
@@ -366,6 +384,17 @@ fun PhoneSession(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // 收起侧栏后也能看到正在使用麦克风，点一下就能关闭。
+                if (mic.enabled && !covered) {
+                    IconButton(onClick = { session.mic.stop() }) {
+                        Icon(
+                            Icons.Outlined.Mic,
+                            stringResource(R.string.mic_stop),
+                            Modifier.size(32.dp).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(50)).padding(5.dp),
+                            tint = if (mic.live) Brand.good else Color.White,
+                        )
+                    }
+                }
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
                 messages.forEach { (key, text) ->
@@ -468,7 +497,7 @@ fun PhoneSession(
                 SessionPage.AUDIO -> AudioPage(session)
                 SessionPage.DISPLAYS -> Displays(session, onDone = close)
                 SessionPage.CLIPBOARD -> ClipboardActions(session, onDone = close)
-                SessionPage.MOUSE_TOUCH -> MouseTouchCategoryPage(session, os, settings, app::updateSettings)
+                SessionPage.MOUSE_TOUCH -> MouseTouchCategoryPage(session, os, settings, mouse, app::updateSettings)
                 SessionPage.KEYBOARD -> KeyboardCategoryPage(
                     session, os, actions, settings, app::updateSettings,
                     onSendCombo = { kb.chord(it); close() },
@@ -756,6 +785,36 @@ private fun AudioPage(session: RemoteSession) {
         enabled = audioOn,
         onChange = session::setAvSync,
     )
+    MicrophoneRow(session)
+}
+
+@Composable
+private fun MicrophoneRow(session: RemoteSession) {
+    val ctx = LocalContext.current
+    val mic by session.mic.status.collectAsState()
+    val access by session.access.collectAsState()
+    val hasMic = remember(ctx) { ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) }
+    if (access.viewOnly || mic.host == MicState.UNSUPPORTED || !hasMic) return
+
+    var pending by remember(session) { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pending?.invoke(granted)
+        pending = null
+    }
+    ToggleRow(
+        title = stringResource(R.string.mic_toggle),
+        desc = Messages.micHint(ctx, mic),
+        checked = mic.enabled,
+        enabled = mic.enabled || (mic.host == MicState.READY && pending == null),
+        warning = mic.failure != null || (mic.host != MicState.READY && mic.host != MicState.PREPARING),
+    ) { on ->
+        if (!on) {
+            session.mic.stop()
+        } else {
+            pending = session.mic.requestPermission() ?: return@ToggleRow
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 }
 
 /** 窄侧栏或大字体下改成整行按钮，图标移到文字旁边。 */
@@ -1071,19 +1130,38 @@ private fun VideoCategoryPage(
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
 }
 
-/** 鼠标与触控（锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
+/** 虚拟鼠标独立于游戏方案，两个菜单入口编辑同一份偏好。 */
+@Composable
+private fun VirtualMouseOptions(code: String, mouse: VirtualMouse) {
+    fun save(next: VirtualMouse) = AirhandApp.instance.games.setDevice(code, mouse = next)
+    ToggleRow(
+        title = stringResource(R.string.virtual_mouse),
+        desc = stringResource(R.string.virtual_mouse_desc),
+        checked = mouse.enabled,
+    ) { save(mouse.copy(enabled = it)) }
+    if (mouse.enabled) {
+        val size = VirtualMouse.SIZE
+        val opacity = VirtualMouse.OPACITY
+        PercentSliderRow(stringResource(R.string.game_size), mouse.size, size.first, size.last, 5) { save(mouse.copy(size = it)) }
+        PercentSliderRow(stringResource(R.string.game_opacity), mouse.opacity, opacity.first, opacity.last, 5) { save(mouse.copy(opacity = it)) }
+    }
+}
+
+/** 鼠标与触控（虚拟鼠标、锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MouseTouchCategoryPage(
     session: RemoteSession,
     os: OsKind,
     settings: Settings,
+    mouse: VirtualMouse,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
     if (lockable) {
+        VirtualMouseOptions(session.deviceId, mouse)
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
@@ -1171,6 +1249,7 @@ private fun KeyboardCategoryPage(
     if (actions.isNotEmpty()) {
         SystemActions(actions, onSendAction)
     } else {
+        if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
         if (os == OsKind.MAC) SwapCtrlCommand(session)
         Shortcuts(os, onSendCombo)
     }

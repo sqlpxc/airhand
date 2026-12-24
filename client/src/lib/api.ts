@@ -20,7 +20,7 @@ import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
-export type Codec = "h264" | "h265" | "av1" | "av1High";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
@@ -37,6 +37,8 @@ export interface QualitySettings {
   drawCursor?: boolean;
   /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
   videoPaused?: boolean;
+  /** RIV VideoSet，按会话动态生成，不保存。0 表示只接收无损桌面。 */
+  rivVideoMask?: number;
 }
 
 /**
@@ -337,6 +339,7 @@ export interface UpdateRelease {
 /** 为什么没能更新（update::UpdateProblem）。detail 是技术信息（英文） */
 export type UpdateProblem =
   | { kind: "network"; detail: string }
+  | { kind: "manifest" }
   | { kind: "corrupted" }
   | { kind: "declined" }
   | { kind: "noPermission" }
@@ -348,6 +351,8 @@ export type UpdateStatus = {
   enabled: boolean;
   current: string;
   channel: UpdateChannel;
+  /** null：未内置更新公钥；空串：直连；否则是加速源的 HTTPS 前缀。 */
+  proxy: string | null;
   autoCheck: boolean;
   /** 能自己装新版本；不能的话"更新"打开发布页面 */
   canInstall: boolean;
@@ -370,6 +375,7 @@ export interface Updates {
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;
+  setProxy(proxy: string): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
 
@@ -401,6 +407,7 @@ export interface SavedDevice {
   viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
   /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
   virtualDisplay?: VirtualDisplaySettings | null;
+  virtualLayout?: VirtualMonitor[];
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -410,6 +417,9 @@ export interface SavedDevice {
  * 带凭证的重连不会被服务器当成猜控制码而限速；对方不在线时回答 hostOffline，对方回来时通知 onHostOnline
  */
 export type ResumeToken = number[];
+
+/** 一条服务器连接上已确认的设备状态。没有条目表示未知，不是离线。 */
+export type DevicePresence = ReadonlyMap<string, boolean>;
 
 export interface SessionInfo {
   sid: number;
@@ -437,6 +447,17 @@ export interface VirtualDisplayStatus extends ExtensionResolution {
   settings: VirtualDisplaySettings;
   state: "prepared" | "applying" | "ready" | "deferred" | "failed" | "scaleFailed" | "shared";
   scale: number;
+}
+
+export interface VirtualMonitor {
+  settings: VirtualDisplaySettings;
+  position: ExtensionPosition;
+}
+
+export interface VirtualLayoutStatus {
+  monitors: VirtualMonitor[];
+  state: VirtualDisplayStatus["state"];
+  actual: VirtualDisplayStatus[];
 }
 
 export type RoutePolicy = "auto" | "preferDirect" | "relayOnly";
@@ -631,6 +652,7 @@ export type SessionEvent =
   | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
+  | { type: "virtualLayout"; status: VirtualLayoutStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
@@ -713,6 +735,7 @@ export type Command =
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
+  | { cmd: "virtualLayout"; sid: number; monitors: VirtualMonitor[] }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "camera"; sid: number; generation: number }
@@ -755,7 +778,7 @@ export type AppWindowAction =
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
   "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
-  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+  | "serverStatus" | "onServerStatus" | "onHostOnline" | "watchDevices">;
 
 export interface SessionTarget {
   server: string;
@@ -785,6 +808,8 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 订阅当前服务器的设备列表，返回取消函数；与等待重连的会话无关。 */
+  watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */
@@ -796,8 +821,6 @@ export interface Backend {
   /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
   loadWallpaper(): Promise<Wallpaper>;
   saveWallpaper(value: Wallpaper): Promise<void>;
-  /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
-  saveSoftwareCursor?(on: boolean): Promise<void>;
   savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;

@@ -75,6 +75,7 @@ const updates: Updates = {
   install: () => invoke<void>("update_install"),
   openPage: () => invoke<void>("update_open_page"),
   setChannel: (channel) => invoke<void>("update_set_channel", { channel }),
+  setProxy: (proxy) => invoke<void>("update_set_proxy", { proxy }),
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),
 };
 
@@ -145,10 +146,6 @@ class DesktopConsole extends ConsoleLink implements Backend {
     const save = this.preferenceSave.then(() => invoke<void>(command, args));
     this.preferenceSave = save.catch(() => {});
     return save;
-  }
-
-  saveSoftwareCursor(on: boolean) {
-    return this.savePreference("set_software_cursor", { on });
   }
 
   savePlayRemoteSound(on: boolean) {

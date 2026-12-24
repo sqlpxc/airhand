@@ -187,6 +187,7 @@ pub enum Request {
     OrientExtension(bool),
     PositionExtension(airhand_proto::handshake::ExtensionPosition),
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
+    VirtualLayout(Vec<airhand_proto::session::VirtualMonitor>),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }
@@ -966,6 +967,7 @@ mod tests {
             ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::PositionExtension(airhand_proto::handshake::ExtensionPosition::Left),
             ControllerMsg::VirtualDisplay(Default::default()),
+            ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Annotate {

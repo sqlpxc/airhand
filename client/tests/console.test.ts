@@ -6,6 +6,7 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ACK_INTERVAL_MS, AckCoalescer, ackMessage } from "../src/lib/ack.ts";
 import { AvSync } from "../src/lib/avsync.ts";
+import { validControlCode } from "../src/lib/connection-form.ts";
 import * as media from "../src/lib/media.ts";
 
 /** 去掉 import / export 和类型，放进沙箱里跑 */
@@ -26,7 +27,8 @@ function linkHarness() {
   const posted: any[] = [];
   let worker: any;
   const sandbox: any = {
-    console, JSON, performance, setTimeout, clearTimeout,
+    console, JSON, performance, setTimeout, clearTimeout, validControlCode,
+    rivBackend: Promise.resolve(null),
     setInterval: () => 0, clearInterval,
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
@@ -53,6 +55,114 @@ test("快速切换服务器：释放 Worker 后不使用迟到的 URL，也不�
   h.fromWorker({ t: "closed" });
   await tick();
   assert.deepEqual(h.posted.map((m) => m.t), ["terminated"]);
+});
+
+test("设备列表：只订阅本服务器的有效凭证，快照替换且不唤醒等重连的会话", async () => {
+  const h = linkHarness();
+  await tick();
+  h.fromWorker({ t: "open" });
+  h.text({ type: "server", state: { state: "connected" } });
+  h.link.onHostOnline(() => assert.fail("列表变化不能触发重连"));
+  const server = "a:4433";
+  const resume = Array(16).fill(7);
+  const device = { server, code: "123456", resume };
+  const saved = [
+    { ...device, server: "b:4433", resume: Array(16).fill(8) },
+    device, { ...device, code: "234567" }, device,
+    { ...device, code: "012345" },
+    { ...device, code: "345678", resume: [1] },
+    { ...device, code: "456789", resume: Array(16).fill(256) },
+    { ...device, code: "567890", resume: null },
+  ];
+  let current: any[] = [];
+  const update = (p: Map<string, boolean>) => { current = plain([...p]); };
+  const watch = async () => {
+    const stop = h.link.watchDevices(server, saved, update);
+    const verify = h.sent().at(-1);
+    assert.equal(verify.cmd, "appInfo");
+    h.text({ type: "reply", id: verify.id, ok: { server } });
+    await tick();
+    const request = h.sent().at(-1);
+    assert.equal(request.cmd, "watchDevices");
+    assert.deepEqual(request.devices, [{ code: 123456, resume }, { code: 234567, resume }]);
+    return { generation: request.generation, stop };
+  };
+  const push = (generation: number, online: number[], offline: number[]) =>
+    h.text({ type: "devicePresence", generation, online, offline });
+  const first = await watch();
+  push(first.generation, [123456, 999999], [234567]);
+  assert.deepEqual(current, [["123456", true], ["234567", false]]);
+  push(first.generation, [], [123456]);
+  assert.deepEqual(current, [["123456", false]]);
+  push(first.generation, [], []);
+  assert.deepEqual(current, []);
+  first.stop();
+  assert.deepEqual(h.sent().at(-1).devices, []);
+  const second = await watch();
+  assert.notEqual(first.generation, second.generation);
+  push(first.generation, [123456], []);
+  assert.deepEqual(current, []);
+  push(second.generation, [123456], []);
+  assert.deepEqual(current, [["123456", true]]);
+  // 本地 WebSocket 还在，但中转掉线了。
+  h.text({ type: "server", state: { state: "disconnected", reason: { kind: "serverLost" } } });
+  assert.deepEqual(h.sent().at(-1).devices, []);
+  push(second.generation, [123456], []);
+  assert.deepEqual(current, []);
+  h.text({ type: "server", state: { state: "connected" } });
+  const info = h.sent().at(-1);
+  h.text({ type: "reply", id: info.id, ok: { server } });
+  await tick();
+  const resumed = h.sent().at(-1);
+  assert.notEqual(resumed.generation, second.generation);
+  push(resumed.generation, [], [123456]);
+  assert.deepEqual(current, [["123456", false]]);
+  second.stop();
+  h.link.dispose();
+});
+
+test("主服务器更换：核对当前 WebSocket 的地址，断线清空，重连不接受旧快照", async () => {
+  const h = linkHarness();
+  await tick();
+  const connected = () => {
+    h.fromWorker({ t: "open" });
+    h.text({ type: "server", state: { state: "connected" } });
+  };
+  const a = { server: "a:4433", code: "123456", resume: Array(16).fill(1) };
+  const b = { server: "b:4433", code: "123456", resume: Array(16).fill(2) };
+  let current: any[] = [];
+  const update = (p: Map<string, boolean>) => { current = plain([...p]); };
+  connected();
+  const stopA = h.link.watchDevices(a.server, [a, b], update);
+  const pending = h.sent().at(-1);
+  stopA();
+  const stopB = h.link.watchDevices(b.server, [a, b], update);
+  const verify = h.sent().at(-1);
+  h.text({ type: "reply", id: pending.id, ok: { server: a.server } });
+  h.text({ type: "reply", id: verify.id, ok: { server: a.server } });
+  await tick();
+  assert.equal(h.sent().some((m) => m.cmd === "watchDevices"), false);
+  const reconnect = async () => {
+    h.fromWorker({ t: "closed" });
+    assert.deepEqual(current, []);
+    connected();
+    const info = h.sent().at(-1);
+    assert.equal(info.cmd, "appInfo");
+    h.text({ type: "reply", id: info.id, ok: { server: b.server } });
+    await tick();
+    const watch = h.sent().at(-1);
+    assert.deepEqual(watch.devices, [{ code: 123456, resume: b.resume }]);
+    return watch.generation;
+  };
+  const generation = await reconnect();
+  const event = { type: "devicePresence", generation, online: [123456], offline: [] };
+  h.text(event);
+  assert.deepEqual(current, [["123456", true]]);
+  assert.notEqual(await reconnect(), generation);
+  h.text(event);
+  assert.deepEqual(current, []);
+  stopB();
+  h.link.dispose();
 });
 
 test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Worker sid；事件按 ch 交给会话，结束时解绑", async () => {
@@ -173,6 +283,7 @@ function workerHarness() {
     setInterval: () => 0,
     WebSocket: FakeSocket,
     AckCoalescer, ackMessage, AvSync, media,
+    supportedWebDecoders: async () => ["h264", "av1"],
     AudioStream: class { push() {} reset() {} setPort() {} setExtraDelay() {} },
     // 麦克风的编码器：测试直接拿它的输出回调，当作编好了一包
     MicEncoder: class {
@@ -215,6 +326,15 @@ function packet(ch: number, kind: number, seq: number, payload = [7]) {
 }
 
 const acks = (ws: any) => ws.sent.filter((d: unknown) => d instanceof ArrayBuffer).map((d: ArrayBuffer) => [...new Uint8Array(d)]);
+
+test("Worker：按视图上报 RIV 解码能力和失败的视频层格式", async () => {
+  const w = workerHarness();
+  w.toWorker({ t: "view", id: 7, canvas: { getContext: () => ({}) } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "rivDecoders", id: 7, codecs: ["h264", "av1"] });
+  w.players[0].options.unsupported("riv", "av1");
+  assert.deepEqual(plain(w.posted.at(-1)!.m), { t: "undecodable", id: 7, codec: "riv", rivVideo: "av1" });
+});
 
 test("Worker：媒体包按 ch 交给画面，画面一到就确认（sid 还不知道时等知道了再补），光标交给主线程", async () => {
   const w = workerHarness();

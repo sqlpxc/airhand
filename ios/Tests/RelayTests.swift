@@ -8,6 +8,61 @@ final class RelayTests: XCTestCase {
     private let a = String(repeating: "ab", count: 32)
     private let b = String(repeating: "12", count: 32)
 
+    func testDeviceWatchFiltersCredentialsAndKeepsMostRecent128() throws {
+        let token = String(repeating: "ab", count: 16)
+        var watch = DeviceWatch(server: home)
+        var list = [
+            SavedDevice(code: "500000", name: "Other", resume: String(repeating: "cd", count: 16), server: work),
+            SavedDevice(code: "123456", name: "Legacy", resume: token),
+            SavedDevice(code: "012345", name: "Invalid", resume: token, server: home),
+            SavedDevice(code: "234567", name: "Short", resume: "ab", server: home),
+            SavedDevice(code: "345678", name: "Signed", resume: String(repeating: "-1", count: 16), server: home),
+        ]
+        for i in 0..<130 {
+            list.append(SavedDevice(code: String(500000 + i), name: "Desk", resume: token, server: home))
+        }
+        XCTAssertNil(watch.replace(list))
+        let command = try XCTUnwrap(watch.setConnected(true))
+        let wire = try XCTUnwrap(Json.parse(Json.string(command)))
+        XCTAssertEqual(wire.str("cmd"), "watchDevices")
+        let targets = try XCTUnwrap(wire["devices"] as? [JSON])
+        XCTAssertEqual(targets.compactMap { $0.int("code") }, Array(500000...500127))
+        XCTAssertEqual(targets.first?["resume"] as? [Int], Array(repeating: 0xab, count: 16))
+        list[5].alias = "Renamed"
+        XCTAssertNil(watch.replace(list))
+    }
+
+    func testDevicePresenceReplacementAndDisconnect() throws {
+        let token = String(repeating: "ab", count: 16)
+        var first = SavedDevice(code: "123456", name: "First", resume: token, server: home)
+        let second = SavedDevice(code: "234567", name: "Second", resume: token, server: home)
+        var watch = DeviceWatch(server: home)
+        XCTAssertNil(watch.setConnected(true))
+        let initial = try XCTUnwrap(watch.replace([first, second])?.int("generation"))
+        let event: JSON = ["generation": initial, "online": [123456, 999999], "offline": [234567]]
+        watch.apply(event)
+        XCTAssertEqual(watch.presence, [first.id: true, second.id: false])
+        watch.apply(["generation": initial, "online": [234567], "offline": [Int]()])
+        XCTAssertEqual(watch.presence, [second.id: true])
+        first.resume = String(repeating: "cd", count: 16)
+        let renewed = try XCTUnwrap(watch.replace([first, second])?.int("generation"))
+        watch.apply(event)
+        XCTAssertTrue(watch.presence.isEmpty)
+        let fresh: JSON = ["generation": renewed, "online": [123456], "offline": [Int]()]
+        watch.apply(fresh)
+        XCTAssertEqual(watch.presence, [first.id: true])
+        let disconnected = try XCTUnwrap(watch.setConnected(false))
+        XCTAssertEqual((disconnected["devices"] as? [JSON])?.count, 0)
+        watch.apply(fresh)
+        XCTAssertTrue(watch.presence.isEmpty)
+        let reconnected = try XCTUnwrap(watch.setConnected(true)?.int("generation"))
+        XCTAssertNotEqual(renewed, reconnected)
+        watch.apply(fresh)
+        XCTAssertTrue(watch.presence.isEmpty)
+        let cancel = try XCTUnwrap(watch.replace([]))
+        XCTAssertEqual((cancel["devices"] as? [JSON])?.count, 0)
+    }
+
     func testSelectionAndTrustAreIndependentOfTheHost() throws {
         let legacy = Data(#"{"server":"home:4433","fingerprint":"","trustServer":"home:4433","trustFp":"\#(a)"}"#.utf8)
         let original = try JSONDecoder().decode(AppSettings.self, from: legacy)
