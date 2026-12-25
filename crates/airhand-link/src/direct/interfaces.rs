@@ -1,7 +1,7 @@
 //! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
@@ -19,9 +19,33 @@ pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32
     }
 }
 
+fn container_interface(iface: &Interface) -> bool {
+    let name = iface.name.as_str();
+    if name.starts_with("bridge") {
+        return matches!(iface.ip(), IpAddr::V6(ip) if ip.segments()[..3] == [0xfd07, 0xb51a, 0xcc66]);
+    }
+    name == "docker0"
+        || name == "docker_gwbridge"
+        || name == "vEthernet (DockerNAT)"
+        || name
+            .strip_prefix("br-")
+            .is_some_and(|id| id.len() == 12 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || name
+            .strip_prefix("veth")
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
+    let excluded: BTreeSet<_> = interfaces
+        .iter()
+        .filter(|iface| container_interface(iface))
+        .map(|iface| &iface.name)
+        .collect();
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
-    for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
+    for iface in interfaces {
+        if !iface.is_oper_up() || excluded.contains(&iface.name) {
+            continue;
+        }
         let ip = iface.ip().to_canonical();
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
@@ -104,6 +128,23 @@ mod tests {
         for a in ["192.168.50.4:5000", "[fd00::4]:5000", "203.0.113.10:5000"] {
             assert!(out.contains(&a.parse().unwrap()));
         }
+    }
+
+    #[test]
+    fn container_bridges_leave_room_for_lan_and_overlay_addresses() {
+        let interfaces = [
+            iface("bridge100", "fd07:b51a:cc66::1"),
+            iface("bridge100", "192.168.128.1"),
+            iface("docker0", "172.17.0.1"),
+            iface("br-012345abcdef", "172.18.0.1"),
+            iface("vethabc1234", "fd00::1"),
+            iface("br-lan", "172.19.0.1"),
+            iface("utun4", "fd00::2"),
+        ];
+        let mut out = Vec::new();
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        let lan: SocketAddr = "172.19.0.1:5000".parse().unwrap();
+        assert_eq!(out, [lan, "[fd00::2]:5000".parse().unwrap()]);
     }
 
     #[test]
