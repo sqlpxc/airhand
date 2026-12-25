@@ -1049,7 +1049,7 @@ test("关闭默认播放：握手和切到前台均不订阅，临时打开只�
   s.dispose();
 });
 
-test("只有 Windows 桌面版默认全屏时自行绘制光标，尊重配置和网页版旧偏好", () => {
+test("Windows 旧版关闭兼容模式时仍在全屏绘制光标，保留窗口模式和其他平台偏好", () => {
   const prefs = new Map<string, string>();
   const desktop = (OS: string, override: boolean | null = null) =>
     loadStore(prefs, { OS, api: { kind: "desktop" }, __AIRHAND_SOFTWARE_CURSOR__: override });
@@ -1061,7 +1061,9 @@ test("只有 Windows 桌面版默认全屏时自行绘制光标，尊重配置�
   prefs.set("airhand.softwareCursor", "1");
   assert.equal(web().get().softwareCursor, true);
   assert.equal(desktop("win").get().softwareCursor, "fullscreen");
-  assert.equal(desktop("win", false).get().softwareCursor, false);
+  assert.equal(desktop("win", false).get().softwareCursor, "fullscreen");
+  assert.equal(desktop("mac", false).get().softwareCursor, false);
+  assert.equal(desktop("linux", false).get().softwareCursor, false);
   assert.equal(desktop("win", true).get().softwareCursor, true);
   assert.equal(desktop("mac", true).get().softwareCursor, true);
 });
@@ -1743,7 +1745,9 @@ test("软件光标按主窗口和独立窗口各自的全屏状态切换，只�
     s.refreshCursor();
     assert.deepEqual(rendered.splice(0), [["main", shape, main], ["B", shape, other]]);
   };
-  store.softwareCursor = "fullscreen";
+  // 真实升级路径：旧 config.toml 里仍有 software_cursor = false。
+  const legacy = loadStore(new Map(), { OS: "win", api: { kind: "desktop" }, __AIRHAND_SOFTWARE_CURSOR__: false });
+  store.softwareCursor = legacy.get().softwareCursor;
   store.immersive = false;
   check("default", false);
   store.immersive = true;

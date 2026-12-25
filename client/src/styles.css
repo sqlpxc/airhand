@@ -2420,6 +2420,18 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 body > .software-cursor {
   z-index: 1001;
 }
+body > .software-cursor[popover] {
+  inset: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+}
+body > .software-cursor::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
 .stage-overlay {
   position: absolute;
   inset: 0;

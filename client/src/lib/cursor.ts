@@ -41,6 +41,19 @@ export class LocalCursor {
     const doc = root.ownerDocument;
     this.events = new AbortController();
     const { signal } = this.events;
+    // ::picker(select) 在浏览器顶层，普通页面里的 z-index 再大也会被它盖住。
+    // 只提升本机的手形和箭头，远端提供的光标始终留在画面内。
+    const syncPicker = (e: Event) => {
+      const img = this.image;
+      if (!img?.showPopover || img.parentElement !== doc.body) return;
+      const open = this.ui && (e.target as Element).closest("select:is(:open)");
+      if (open && !img.matches(":popover-open")) {
+        img.popover = "manual";
+        img.showPopover();
+      } else if (!open && img.popover) {
+        img.popover = null;
+      }
+    };
     const move = (e: PointerEvent) => {
       if (e.pointerType === "pen") return this.leave();
       if (e.pointerType !== "mouse" || doc.pointerLockElement) return;
@@ -48,15 +61,20 @@ export class LocalCursor {
       if (this.screen.contains(el)) {
         // 标注等暂停控制期间 RemoteInput 不处理移动。仍要记住画面上的位置，
         // 否则按 Esc 或对方撤回标注时会在上一个工具按钮处恢复光标。
+        if (this.image?.popover) this.image.popover = null;
         if (!this.software) this.move({ clientX: e.clientX, clientY: e.clientY });
         return;
       }
       const hand = el.closest('button:enabled, a[href], label, [role="button"], input:enabled, select:enabled');
       this.update({ clientX: e.clientX, clientY: e.clientY }, hand ? HAND : ARROW);
+      syncPicker(e);
     };
     for (const type of ["pointerover", "pointermove", "pointerdown"] as const) {
       root.addEventListener(type, move, { capture: true, passive: true, signal });
     }
+    // 打开、选中或按 Esc 收起时，鼠标可能一直没有移动。
+    root.addEventListener("click", syncPicker, { capture: true, signal });
+    root.addEventListener("keyup", syncPicker, { capture: true, signal });
     const leave = (e: PointerEvent) => { if (e.pointerType === "mouse") this.leave(); };
     root.addEventListener("pointerleave", leave, { signal });
     root.addEventListener("pointercancel", leave, { signal });

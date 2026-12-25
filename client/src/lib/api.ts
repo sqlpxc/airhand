@@ -875,6 +875,8 @@ export interface Backend {
 export interface WindowFrame {
   /** 不传 label 是控制台，传了是对应的弹出窗口。 */
   visibilityWindow(label?: string): Promise<VisibilityWindow | null>;
+  /** 指针相对当前窗口内容区左上角的物理像素。 */
+  cursorOffset?(label?: string): Promise<{ x: number; y: number } | null>;
   /** 当前窗口所在显示器的物理像素，不受 WebView 缩放影响。 */
   monitorSize(): Promise<ExtensionResolution | null>;
   onMoved(cb: () => void): () => void;

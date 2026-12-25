@@ -5,7 +5,7 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { currentMonitor, getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
+import { currentMonitor, cursorPosition, getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   Backend,
   HostState,
@@ -35,6 +35,12 @@ function windowFrame(): WindowFrame {
   void reportFirstPaint(w).catch((e) => console.warn("can't report the first paint", e));
   return {
     visibilityWindow: async (label) => label ? TauriWindow.getByLabel(label) : w,
+    cursorOffset: async (label) => {
+      const target = label ? await TauriWindow.getByLabel(label) : w;
+      if (!target) return null;
+      const [origin, point] = await Promise.all([target.innerPosition(), cursorPosition()]);
+      return { x: point.x - origin.x, y: point.y - origin.y };
+    },
     monitorSize: async () => {
       const monitor = await currentMonitor();
       return monitor && { width: monitor.size.width, height: monitor.size.height };

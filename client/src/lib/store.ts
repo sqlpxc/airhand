@@ -124,7 +124,7 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
-  /** Windows 桌面版默认只在窗口全屏时绘制；旧配置中的显式选择优先。 */
+  /** Windows 全屏由本机绘制。旧版的开关在窗口模式下仍生效。 */
   softwareCursor: boolean | "fullscreen";
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
@@ -253,7 +253,8 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   softwareCursor: api.kind === "desktop"
-    ? injected.__AIRHAND_SOFTWARE_CURSOR__ ?? (OS === "win" ? "fullscreen" : false)
+    // 旧版本关过兼容模式会留下 false。升级后在全屏继续绘制，避免 Windows 在副屏冻结系统指针。
+    ? injected.__AIRHAND_SOFTWARE_CURSOR__ || (OS === "win" ? "fullscreen" : false)
     : loadToggle(SOFTWARE_CURSOR_KEY, undefined, false),
   scrollStyle: loadScrollStyle(),
 };

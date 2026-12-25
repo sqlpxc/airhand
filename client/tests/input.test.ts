@@ -536,6 +536,41 @@ test("进入全屏前接手按钮上的指针，画面、热区和菜单共用�
   check(false);
 });
 
+test("原生下拉列表上方只绘制本机光标，收起、重开和退出后恢复原图层", () => {
+  const { cursor, canvas, input, fire, images, root, doc, move, sent } = cursorHarness();
+  cursor.set({ url: "remote", hx: 4, hy: 2 }, true);
+  move("button", 18);
+  const hand = images[0];
+  let open = false, shown = 0;
+  root.closest = (selector: string) => selector.includes("button") || open && selector.includes(":open");
+  Object.assign(hand, {
+    matches: () => hand.popover === "manual",
+    showPopover: () => { shown++; },
+  });
+  open = true;
+  root.dispatchEvent(new Event("click"));
+  assert.equal(hand.popover, "manual");
+  move("button", 85);
+  assert.equal(hand.style.transform, "translate3d(85px, 20px, 0)");
+  assert.equal(shown, 1);
+  assert.equal(hand.parentElement, doc.body);
+  open = false;
+  root.dispatchEvent(new Event("keyup"));
+  assert.equal(hand.popover, null);
+  open = true;
+  move("button", 55);
+  assert.equal(shown, 2);
+  move("screen", 120);
+  fire("pointerenter", { pointerType: "mouse", clientX: 120, clientY: 40 });
+  assert.equal(hand.popover, null);
+  assert.equal(images.length, 1);
+  assert.equal(images[0].parentElement, canvas);
+  assert.equal(images[0].src, "remote");
+  assert.deepEqual(sent, []);
+  input.dispose();
+  assert.equal(images.length, 0);
+});
+
 test("标注期间从按钮移回画面，恢复控制时不等下一次移动就按实际坐标显示远端光标", async () => {
   const { input, cursor, canvas, fire, images, move, check, sent } = cursorHarness();
   const shape = { url: "remote", hx: 4, hy: 2 };
