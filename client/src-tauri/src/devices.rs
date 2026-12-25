@@ -19,6 +19,8 @@
 //!
 //! `mouse` 是上次用的鼠标模式（控制台的"桌面" / "游戏"，没有就是"自动"）。
 //! `swap_ctrl_command = true`：操作这台 Mac 时互换 Ctrl 和 Command；默认关闭。
+//! `clipboard_sync = false`、`gamepad = false`：远程桌面里不同步剪贴板、不转发手柄；默认都打开。
+//! `av_sync = true`：音画同步；默认关闭。这几项和默认一样时不写。
 //!
 //! `host_key` 是那台电脑的端到端加密公钥（第一次连上时记下，见 `airhand_link::controller` 的"端到端加密"）：
 //! 之后只认它，对不上就警告。是公钥，不用加密。
@@ -84,6 +86,15 @@ pub struct Device {
     pub mouse: Option<String>,
     #[serde(default)]
     pub swap_ctrl_command: bool,
+    /// 远程桌面里双向同步剪贴板（没有这一项的旧记录是打开）
+    #[serde(default = "on")]
+    pub clipboard_sync: bool,
+    /// 远程桌面里把本机的手柄插到对方电脑上（没有这一项的旧记录是打开）
+    #[serde(default = "on")]
+    pub gamepad: bool,
+    /// 音画同步，默认关闭
+    #[serde(default)]
+    pub av_sync: bool,
     /// 新建远程桌面时请求防窥，不保存会话中临时切换的状态。
     #[serde(default)]
     pub auto_privacy: bool,
@@ -97,6 +108,11 @@ pub struct Device {
     pub virtual_display: Option<VirtualDisplaySettings>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub virtual_layout: Vec<VirtualMonitor>,
+}
+
+/// 默认打开的开关
+fn on() -> bool {
+    true
 }
 
 /// 本地显示方式，默认的适应窗口不写。固定倍率只接受显示方式菜单中的档位。
@@ -238,6 +254,9 @@ fn from_table(t: &Table) -> Option<Device> {
             .and_then(mouse_mode)
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
+        clipboard_sync: t.get("clipboard_sync").and_then(Item::as_bool) != Some(false),
+        gamepad: t.get("gamepad").and_then(Item::as_bool) != Some(false),
+        av_sync: t.get("av_sync").and_then(Item::as_bool) == Some(true),
         auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
         auto_host_mute: t.get("auto_host_mute").and_then(Item::as_bool) == Some(true),
         view_style: t.get("view_style").and_then(view_style_from),
@@ -402,6 +421,15 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if d.swap_ctrl_command {
         t["swap_ctrl_command"] = toml_edit::value(true);
     }
+    if !d.clipboard_sync {
+        t["clipboard_sync"] = toml_edit::value(false);
+    }
+    if !d.gamepad {
+        t["gamepad"] = toml_edit::value(false);
+    }
+    if d.av_sync {
+        t["av_sync"] = toml_edit::value(true);
+    }
     if d.auto_privacy {
         t["auto_privacy"] = toml_edit::value(true);
     }
@@ -545,6 +573,9 @@ mod tests {
             }),
             mouse: Some("game".into()),
             swap_ctrl_command: true,
+            clipboard_sync: false,
+            gamepad: false,
+            av_sync: true,
             auto_privacy: true,
             auto_host_mute: true,
             view_style: Some(ViewStyle::Native { percent: 150 }),
@@ -638,6 +669,9 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            clipboard_sync: true,
+            gamepad: true,
+            av_sync: false,
             auto_privacy: false,
             auto_host_mute: false,
             view_style: None,
@@ -648,11 +682,20 @@ mod tests {
         };
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
+        assert!(!bare_table.contains_key("clipboard_sync"));
+        assert!(!bare_table.contains_key("gamepad"));
+        assert!(!bare_table.contains_key("av_sync"));
         assert!(!bare_table.contains_key("auto_privacy"));
         assert!(!bare_table.contains_key("auto_host_mute"));
         assert_eq!(from_table(&bare_table), Some(bare));
         assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
         assert_eq!(serde_json::to_value(&d).unwrap()["autoHostMute"], true);
+        assert_eq!(serde_json::to_value(&d).unwrap()["clipboardSync"], false);
+        assert_eq!(serde_json::to_value(&d).unwrap()["gamepad"], false);
+        assert_eq!(serde_json::to_value(&d).unwrap()["avSync"], true);
+        // 控制台没给这几项时按默认
+        let old: Device = serde_json::from_value(serde_json::json!({ "code": "482913" })).unwrap();
+        assert!(old.clipboard_sync && old.gamepad && !old.av_sync);
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
@@ -717,6 +760,9 @@ code = "654321"
 name = "Mac"
 auto_privacy = "true"
 auto_host_mute = "true"
+clipboard_sync = "false"
+gamepad = 0
+av_sync = "true"
 last_used = 2026-01-02T03:04:05Z
 quality = { fps = 999, bitrate_kbps = 1, max_short = 0, adaptive = true, codec = "H264" }
 view_style = { mode = "native", percent = 125 }
@@ -739,6 +785,11 @@ name = "no code"
         assert_eq!(list[1].name, "Mac");
         assert!(list.iter().all(|d| !d.auto_privacy));
         assert!(list.iter().all(|d| !d.auto_host_mute));
+        // 没写、写错的按默认
+        assert!(
+            list.iter()
+                .all(|d| d.clipboard_sync && d.gamepad && !d.av_sync)
+        );
         assert!(list[1].last_used > 0);
         // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);

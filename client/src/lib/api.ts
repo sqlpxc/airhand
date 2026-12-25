@@ -399,6 +399,12 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 远程桌面里双向同步剪贴板，默认打开（没有就是打开） */
+  clipboardSync?: boolean;
+  /** 远程桌面里把本机的手柄插到对方电脑上，默认打开（没有就是打开） */
+  gamepad?: boolean;
+  /** 音画同步（远程桌面和仅观看共用），默认关闭 */
+  avSync?: boolean;
   /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
   autoPrivacy?: boolean;
   /** 新建远程桌面时请求静音对方的默认输出，不影响本机播放。 */

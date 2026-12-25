@@ -179,7 +179,7 @@ The main window size (`window-size.json`) and Home wallpaper (`wallpaper`) are s
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
 | `[controller]` | Maintained by Airhand: the main window's (the controller's) end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize this controller by it; delete it and you'll have to pair again |
-| `[[device]]` | **My devices** on Home: names, quality, automatic privacy mode `auto_privacy` and host speaker mute `auto_host_mute` (both off by default), view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
+| `[[device]]` | **My devices** on Home: names, quality, automatic privacy mode `auto_privacy` and host speaker mute `auto_host_mute` (both off by default), clipboard sync `clipboard_sync` and gamepads `gamepad` (both on by default), A/V sync `av_sync` (off by default), view style `view_style`, virtual display settings `virtual_display`, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
 
 - Restart Airhand after editing settings by hand (Quit, then open it again); settings changed in the main window's Settings take effect right away. Airhand keeps your edits and comments when it saves the code or devices
 - **Deleted by accident** (the file or the whole directory): it's recreated with the default settings at startup, and within a few seconds while running. If the running app has a copy of the previous configuration, it restores settings including this computer's control code, the server address and fingerprint, autostart (on macOS, the record of Open at login), the UI language, privacy policy and method, end-to-end identities, paired controllers and My devices
@@ -441,7 +441,7 @@ Images are sent as lossless PNGs (up to 32 MiB encoded, 16,384 pixels per side a
 
 ### Copying and pasting files
 
-While clipboard sync is on (the clipboard button in the toolbar, on by default), files and folders can be copied and pasted too, in both directions: copy them on this computer and paste in the remote file manager, or copy them over there and paste here.
+While clipboard sync is on (the clipboard button in the toolbar, on by default; remembered per device in the desktop console, until you refresh the page in the web console), files and folders can be copied and pasted too, in both directions: copy them on this computer and paste in the remote file manager, or copy them over there and paste here.
 
 - Copying only sends a list; the transfer starts when you paste, and the progress bar and Cancel button are the pasting file manager's own. Nothing is transferred if you copy and never paste
 - While the two ends have a direct path (see [How it works → Direct path](architecture.md#direct-path)) any size goes. When everything has to go through the relay server, one paste is limited to what the server allows (50 MiB by default, see `AIRHAND_MAX_FILE_SIZE` in the deployment guide), and you're told when it's over
@@ -458,6 +458,8 @@ See [Known limitations](limitations.md) for the details.
 To start quietly, turn off **Settings → General → Play remote sound when connecting** (on by default) in the desktop or web console. New connections won't request audio until you turn playback on. The desktop console saves this in `config.toml`, the web console in your browser.
 
 **Sound → Play remote sound** in the toolbar affects only the current session, including reconnects. Remote apps still start with sound off. This setting doesn't change the host's speakers or turn on microphone forwarding.
+
+**Sound → A/V sync** is off by default. The desktop console remembers it per device, shared by remote desktop and view-only sessions; the web console forgets it on refresh.
 
 ### Mute host speakers
 
@@ -534,7 +536,7 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
   sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
   ```
 - **macOS, Android and iOS hosts** can't take gamepads (macOS has no way for an app to plug in a virtual gamepad)
-- **Console** (desktop and web): the gamepad button appears in the toolbar once a gamepad has been used here (browsers only report gamepads after a button press). Its menu has the switch, says why when the remote computer can't take gamepads (for example "needs usbip-win2"), and lists the gamepads. Gamepads go to the connection you're viewing; switching tabs puts the remote gamepads back to rest
+- **Console** (desktop and web): the gamepad button appears in the toolbar once a gamepad has been used here (browsers only report gamepads after a button press). Its menu has the switch (remembered per device in the desktop console, until you refresh the page in the web console), says why when the remote computer can't take gamepads (for example "needs usbip-win2"), and lists the gamepads. Gamepads go to the connection you're viewing; switching tabs puts the remote gamepads back to rest
 - **Android**: menu → **Keyboard & input** → **Gamepads**. On a TV, gamepads are sent too (play the computer's games on the TV); press **Select + Start** on the gamepad to open the menu, where the gamepad navigates as usual
 - **iPhone / iPad**: menu → **Gamepads**
 - **On-screen gamepad** (Android, iPhone / iPad): game keys can have gamepad buttons and sticks (the Gamepad (Xbox) template is a whole Xbox 360 controller). They count as one more gamepad of the phone: plugged in with its own number the first time you press one, unplugged when you turn game keys off or switch to a layout without them. When a game makes it vibrate, the phone vibrates (not if Vibrate on press is off in the layout). The switch above covers it too. See [Android → Game keys](android.md#game-keys)

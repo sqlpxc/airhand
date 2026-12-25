@@ -92,6 +92,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
   s.onDisplaySettingsChange = (patch) => setDevices(devices.patchDevice(store.get().devices, s, patch));
+  s.onToggleChange = (patch) => setDevices(devices.patchDevice(store.get().devices, s, patch));
 }
 
 /**

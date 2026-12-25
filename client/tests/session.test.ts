@@ -2037,6 +2037,66 @@ test("扩展屏位置独立于横竖屏，只在独占且被控端支持时调�
   assert.equal(s.extensionPositionSupported, false);
 });
 
+test("剪贴板同步、手柄、音画同步沿用这台设备上次的选择，握手时就不同步剪贴板", async () => {
+  const clipboards: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, _opts, clipboard) => {
+    clipboards.push(clipboard);
+    return granted;
+  });
+  const toggles = (s: any) => [s.clipboardSync, s.gamepadEnabled, s.avSync];
+  // 没记过的设备、之前的版本保存的设备：默认
+  assert.deepEqual(toggles(h.create("desktop")), [true, true, false]);
+  assert.deepEqual(toggles(h.create("desktop", undefined, {})), [true, true, false]);
+
+  const saved: any = {};
+  const first = h.create("desktop", undefined, saved);
+  first.onToggleChange = (patch: object) => Object.assign(saved, plain(patch));
+  await first.start();
+  first.setClipboardSync(false);
+  assert.deepEqual(saved, { clipboardSync: false }, "只记改了的那一项");
+  first.setGamepadEnabled(false);
+  first.setAvSync(true);
+  assert.deepEqual(saved, { clipboardSync: false, gamepad: false, avSync: true });
+
+  const next = h.create("desktop", undefined, saved);
+  assert.deepEqual(toggles(next), [false, false, true]);
+  await next.start();
+  assert.deepEqual(clipboards, [true, false]);
+
+  // 仅观看只用音画同步；远程应用和扩展屏都不用
+  assert.deepEqual(toggles(h.create("viewOnly", undefined, saved)), [false, false, true]);
+  const on = { clipboardSync: true, gamepad: true, avSync: true };
+  assert.deepEqual(toggles(h.create("application", undefined, on)), [false, false, false]);
+  assert.deepEqual(toggles(h.create("extension", undefined, on, { width: 1920, height: 1080 })), [false, false, false]);
+});
+
+test("仅观看临时关掉的剪贴板同步不记成这台设备的偏好，扩展屏里切换开关也不记", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  const patches: object[] = [];
+  s.onToggleChange = (patch: object) => patches.push(plain(patch));
+  await s.start();
+  h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [], current: 0,
+    shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] });
+  h.event({ type: "viewOnly", on: false, locked: false });
+  s.setViewOnly(true);
+  h.event({ type: "viewOnly", on: true, locked: false });
+  assert.equal(s.clipboardSync, false);
+  s.setClipboardSync(true);
+  s.setGamepadEnabled(false);
+  s.setViewOnly(false);
+  h.event({ type: "viewOnly", on: false, locked: false });
+  assert.equal(s.clipboardSync, true);
+  assert.deepEqual(patches, []);
+  s.setClipboardSync(false);
+  assert.deepEqual(patches, [{ clipboardSync: false }]);
+
+  const ext = h.create("extension", undefined, {}, { width: 1920, height: 1080 });
+  ext.onToggleChange = () => assert.fail("不覆盖远程桌面的选择");
+  ext.setGamepadEnabled(true);
+  ext.setAvSync(true);
+});
+
 test("桌面和仅观看恢复本地显示方式，固定倍率与 Windows 缩放互不覆盖", () => {
   const h = sessionHarness();
   const saved = { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false } };

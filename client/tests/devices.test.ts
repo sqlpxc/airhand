@@ -73,6 +73,26 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
 });
 
+test("剪贴板同步、手柄、音画同步按中转和设备保存，互不影响，重新连接不覆盖，移除设备后恢复默认", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const toggles = (d: SavedDevice) => [d.clipboardSync, d.gamepad, d.avSync];
+  let list = remember(remember([], a, 1), b, 2);
+  assert.deepEqual(list.map(toggles), [[true, true, false], [true, true, false]]);
+  list = patchDevice(list, a, { clipboardSync: false });
+  // 桌面重连、终端连接
+  list = remember(remember(list, a, 3), { ...a, quality: null }, 4);
+  assert.deepEqual(list.map(toggles), [[false, true, false], [true, true, false]]);
+  list = patchDevice(list, a, { gamepad: false });
+  list = patchDevice(list, a, { avSync: true });
+  list = patchDevice(list, a, { clipboardSync: true });
+  assert.deepEqual(toggles(remember(list, a, 5)[0]), [true, false, true]);
+  assert.deepEqual(toggles(remember(forgetDevice(list, a), a, 6)[0]), [true, true, false]);
+  // 之前的版本保存的没有这几项
+  const { clipboardSync: _c, gamepad: _g, avSync: _s, ...old } = list[0];
+  assert.deepEqual(toggles(remember([old], a, 7)[0]), [true, true, false]);
+});
+
 test("自动防窥按中转和设备保存，桌面和终端连接不覆盖，移除设备后清除", () => {
   const a = seen("482913");
   const b = { ...a, server: "b:4433" };

@@ -214,7 +214,7 @@ export class RemoteSession implements GamepadTarget {
   scaleMode: ScaleMode = "fit";
   /** 本地缩放收到的画面；不改变画质设置 */
   zoom = 1;
-  /** 双向同步剪贴板文本 */
+  /** 双向同步剪贴板（用户开关，按设备记住，默认开） */
   clipboardSync = true;
   /** 播放远程声音（用户开关；实际只在当前查看的会话上播放） */
   audioEnabled: boolean;
@@ -222,7 +222,7 @@ export class RemoteSession implements GamepadTarget {
   hostMute: boolean | null = null;
   hostMuteFailed = false;
   private hostMuteWanted: boolean;
-  /** 音画同步开关（用户设置；实际只在播放声音时生效） */
+  /** 音画同步开关（用户设置，按设备记住，默认关；实际只在播放声音时生效） */
   avSync = false;
   /** 对方能不能接本机的麦克风（hello 之后对方会说）；对方的版本旧、还没说时为 null：不显示麦克风 */
   micState: MicState | null = null;
@@ -274,7 +274,7 @@ export class RemoteSession implements GamepadTarget {
   gamepadState: GamepadSupport | null = null;
   /** 对方插不上虚拟手柄的原因（英文技术信息） */
   gamepadDetail: string | null = null;
-  /** 把本机的手柄插到对方电脑上（用户开关，默认开；实际只在正在操作的会话上） */
+  /** 把本机的手柄插到对方电脑上（用户开关，按设备记住，默认开；实际只在正在操作的会话上） */
   gamepadEnabled = true;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
@@ -294,6 +294,11 @@ export class RemoteSession implements GamepadTarget {
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   onDisplaySettingsChange: ((patch: Pick<SavedDevice, "viewStyle" | "virtualDisplay" | "virtualLayout">) => void) | null = null;
+  /**
+   * 用户切换了按设备记住的开关：只交出改了的那一项。仅观看会临时关掉剪贴板同步、远程应用和扩展屏不用这些偏好，
+   * 所以不能把会话现在的状态整个记下来
+   */
+  onToggleChange: ((patch: Pick<SavedDevice, "clipboardSync" | "gamepad" | "avSync">) => void) | null = null;
   /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
   shortcutMode: ShortcutMode = "fullscreen";
 
@@ -432,7 +437,8 @@ export class RemoteSession implements GamepadTarget {
     this.audioEnabled = !this.application && store.get().playRemoteSound;
     this.hostMuteWanted = mode === "desktop" && saved?.autoHostMute === true;
     this.privacyWanted = mode === "desktop" && saved?.autoPrivacy === true;
-    if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
+    this.clipboardSync = mode === "desktop" && saved?.clipboardSync !== false;
+    this.gamepadEnabled = mode === "desktop" && saved?.gamepad !== false;
     this.code = code;
     this.codeNum = Number(code.replace(/\D/g, ""));
     this.settings = settings;
@@ -442,6 +448,7 @@ export class RemoteSession implements GamepadTarget {
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
       if (mode === "desktop" || mode === "viewOnly") {
+        this.avSync = saved.avSync === true;
         this.scaleMode = saved.viewStyle?.mode ?? "fit";
         this.zoom = saved.viewStyle?.mode === "native" ? saved.viewStyle.percent / 100 : 1;
         this.virtualDisplayChoice = saved.virtualDisplay ?? null;
@@ -1719,6 +1726,7 @@ export class RemoteSession implements GamepadTarget {
       this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
     }
     if (v && this.gamepadClaimed) gamepads.resync(this);
+    if (this.mode === "desktop") this.onToggleChange?.({ gamepad: v });
     this.emit();
   }
 
@@ -1995,6 +2003,7 @@ export class RemoteSession implements GamepadTarget {
   setAvSync(v: boolean) {
     this.avSync = v;
     this.applySyncState();
+    if (this.mode === "desktop" || this.viewOnly) this.onToggleChange?.({ avSync: v });
     this.emit();
   }
 
@@ -2435,6 +2444,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.viewOnly) return;
     this.clipboardSync = v;
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: v });
+    if (this.mode === "desktop") this.onToggleChange?.({ clipboardSync: v });
     this.emit();
   }
 
