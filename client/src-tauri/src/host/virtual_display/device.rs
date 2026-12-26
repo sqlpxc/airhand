@@ -273,11 +273,17 @@ fn settings_xml(profile: &Profile, gpu: &str) -> String {
         }
         out.push_str("        </resolution>\n");
     }
+    // 按 MttVDD 26.12.3 的 vdd_settings.xml 写全硬件光标能力。只开 HardwareCursor 时，驱动会
+    // 把缺失的宽高读成 -1、Alpha 支持读成 false，可能让系统把光标画进桌面，和本机光标重叠（#393）。
     out.push_str(
-        "    </resolutions>\n    <options>\n        <CustomEdid>false</CustomEdid>\n\
+        "    </resolutions>\n    <cursor>\n        <HardwareCursor>true</HardwareCursor>\n\
+         \x20       <CursorMaxX>128</CursorMaxX>\n        <CursorMaxY>128</CursorMaxY>\n\
+         \x20       <AlphaCursorSupport>true</AlphaCursorSupport>\n\
+         \x20       <XorCursorSupportLevel>2</XorCursorSupportLevel>\n    </cursor>\n\
+         \x20   <options>\n        <CustomEdid>false</CustomEdid>\n\
          \x20       <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n\
-         \x20       <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n\
-         \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
+         \x20       <SDR10bit>false</SDR10bit>\n        <HDRPlus>false</HDRPlus>\n\
+         \x20       <logging>false</logging>\n\
          \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n",
     );
     out
@@ -604,6 +610,14 @@ pub fn uninstall() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn assert_hardware_cursor_settings(xml: &str) {
+        assert!(xml.contains("<HardwareCursor>true</HardwareCursor>"));
+        assert!(xml.contains("<CursorMaxX>128</CursorMaxX>"));
+        assert!(xml.contains("<CursorMaxY>128</CursorMaxY>"));
+        assert!(xml.contains("<AlphaCursorSupport>true</AlphaCursorSupport>"));
+        assert!(xml.contains("<XorCursorSupportLevel>2</XorCursorSupportLevel>"));
+    }
+
     #[test]
     fn layout_capability_needs_the_installed_driver_update() {
         assert!(!per_monitor_workers("11.30.4.434"));
@@ -650,6 +664,7 @@ mod tests {
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
         let plain = settings_xml(Mode::default(), gpu::DEFAULT, None);
+        assert_hardware_cursor_settings(&plain);
         assert!(plain.contains("<friendlyname>default</friendlyname>"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
@@ -707,6 +722,7 @@ mod tests {
             ],
         };
         let xml = settings_xml(&profile, gpu::DEFAULT);
+        assert_hardware_cursor_settings(&xml);
         assert!(xml.contains("<count>3</count>"));
         assert_eq!(xml.matches("<width>1260</width>").count(), 1);
         assert!(profile.supports(&[monitor(2380, 1260), monitor(1080, 1920)]));
