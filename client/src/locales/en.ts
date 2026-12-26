@@ -510,6 +510,7 @@ const en: Record<MsgKey, Msg> = {
   "shortcuts.locked": "Hold Esc to release",
   "shortcuts.failed": "Can't capture system shortcuts",
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
+  "session.swapCtrlCommandWindowsHint": "When on, ⌘C sends Ctrl+C and Control acts as the Win key.",
   "session.clipboard": "Clipboard",
   "session.clipSync": "Two-way clipboard sync",
   "session.clipSyncHint": "Copied text shows up on the other side automatically",

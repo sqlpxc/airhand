@@ -522,6 +522,7 @@ export default {
   "shortcuts.locked": "长按 Esc 放开",
   "shortcuts.failed": "无法接管系统快捷键",
   "session.swapCtrlCommand": "互换 Ctrl 和 ⌘ Command",
+  "session.swapCtrlCommandWindowsHint": "开启后，⌘C 发送 Ctrl+C，Control 键当 Win 键用。",
   "session.clipboard": "剪贴板",
   "session.clipSync": "双向同步剪贴板",
   "session.clipSyncHint": "复制的文本自动出现在另一端",
