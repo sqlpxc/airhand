@@ -1,0 +1,116 @@
+name: iOS 16.1 build
+
+# 在 ios16 分支上编译支持 iOS 16.1+ 的未签名 IPA（TrollStore 直接安装）。
+# 部署目标 16.1 已在 ios/project.yml 与 ios/scripts/build-rust.sh 中改好。
+on:
+  workflow_dispatch:
+  workflow_call:
+  push:
+    branches: [ios16]
+    paths:
+      - 'ios/**'
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/ios16.yml'
+
+concurrency:
+  group: ios16-build
+  cancel-in-progress: true
+
+jobs:
+  ios16:
+    name: iOS 16.1 unsigned IPA
+    runs-on: xcode-27
+    permissions:
+      contents: write
+    steps:
+      # 始终编译 ios16 分支最新提交（被 upstream-sync 通过 workflow_call 调用时，默认检出的是 main）
+      - uses: actions/checkout@v4
+        with:
+          ref: ios16
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks | grep -A1 -i "iOS SDKs"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Build Rust core
+        working-directory: ios
+        run: scripts/build-rust.sh iphoneos release
+      - name: Build app
+        working-directory: ios
+        run: |
+          set +e
+          xcodebuild -project Airhand.xcodeproj -scheme Airhand -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -derivedDataPath build/dd-release \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            AIRHAND_SERVER="${AIRHAND_SERVER:-}" AIRHAND_SERVER_FP="${AIRHAND_SERVER_FP:-}" AIRHAND_UPDATE_REPO="" build > build/xcodebuild.log 2>&1
+          rc=$?
+          echo "exit=$rc"
+          grep -E " error:" build/xcodebuild.log | sed 's|.*/airhand/airhand/ios/||' | sort -u > build/errors.txt || true
+          echo "--- error count: $(wc -l < build/errors.txt)"
+          head -120 build/errors.txt
+          if [ $rc -ne 0 ]; then
+            echo "--- last 60 lines of log"
+            tail -60 build/xcodebuild.log
+          fi
+          exit $rc
+      - name: Package unsigned IPA
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          APP=build/dd-release/Build/Products/Release-iphoneos/Airhand.app
+          ls -la "$APP"
+          rm -rf build/Payload build/Airhand.ipa
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          APP=build/Payload/Airhand.app
+          codesign --force --sign - --entitlements Broadcast/Broadcast.entitlements "$APP/PlugIns/AirhandBroadcast.appex"
+          codesign --force --sign - --entitlements Airhand/Airhand.entitlements "$APP"
+          echo "=== versions / minimum OS"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/PlugIns/AirhandBroadcast.appex/Info.plist"
+          echo "=== binary minos (app / extension)"
+          xcrun vtool -show-build "$APP/Airhand" | grep -E "platform|minos|sdk" || true
+          xcrun vtool -show-build "$APP/PlugIns/AirhandBroadcast.appex/AirhandBroadcast" | grep -E "platform|minos|sdk" || true
+          echo "=== entitlements (app)"
+          codesign -d --entitlements :- "$APP" 2>/dev/null | grep -E "application-groups|group\." || true
+          (cd build && zip -qry Airhand.ipa Payload)
+          rm -rf build/Payload
+          ls -la build/Airhand.ipa
+          cp build/Airhand.ipa "Airhand_ios16.1-unsigned.ipa"
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Airhand-ios16.1-unsigned-ipa
+          path: ios/Airhand_ios16.1-unsigned.ipa
+          if-no-files-found: error
+      - name: Publish to Release ios16-latest
+        working-directory: ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSET=Airhand_ios16.1-unsigned.ipa
+          NOTES="由 ios16 分支自动构建（上游 $(git rev-parse --short HEAD)）。支持 iOS 16.1+，未正式签名（ad-hoc + App Group 权限），用 TrollStore 直接安装。"
+          if gh release view ios16-latest -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload ios16-latest "$ASSET" -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create ios16-latest "$ASSET" -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "Airhand iOS 16.1+ unsigned IPA (auto build)" --notes "$NOTES"
+          fi
+      - name: Upload build log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: |
+            ios/build/xcodebuild.log
+            ios/build/errors.txt
