@@ -2337,6 +2337,20 @@ html.os-linux .stage:has(.metal-ready) {
 }
 html.os-mac .stage .remote-canvas.metal-ready,
 html.os-linux .stage .remote-canvas.metal-ready { opacity: 0; }
+/* Linux Wayland 原生画面在 GTK 窗口表面下面：DOM 只把原生视频矩形留成透明洞，
+   四周用底色补黑，这样工具栏菜单、弹窗、光标等 DOM 浮层都画在视频上面。 */
+html.os-linux .canvas-host:has(.remote-canvas.metal-ready) {
+  overflow: hidden;
+}
+.native-matte {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  box-shadow: 0 0 0 100vmax var(--stage);
+}
+html.os-linux .canvas-host:has(.remote-canvas.metal-ready) .native-matte {
+  display: block;
+}
 .annotation-surface {
   position: absolute;
   inset: 0;

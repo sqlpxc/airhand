@@ -362,6 +362,9 @@ fn show_console_window(app: &AppHandle) {
             #[cfg(not(target_os = "macos"))]
             None => builder,
         };
+        // Linux Wayland 原生层在窗口表面下面：窗口要 RGBA 透明，页面在视频矩形留出透明洞。
+        #[cfg(target_os = "linux")]
+        let builder = builder.transparent(metal::transparent_window());
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（与 styles.css 的 40px 标题栏对齐）
         #[cfg(any(target_os = "macos", target_os = "linux"))]

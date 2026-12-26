@@ -20,7 +20,8 @@ use gstreamer_app as gst_app;
 use gst::prelude::*;
 use gtk::glib::prelude::Cast as _;
 use gtk::prelude::{
-    BoxExt, ContainerExt, CssProviderExt, FixedExt, OverlayExt, StyleContextExt, WidgetExt,
+    BoxExt, ContainerExt, CssProviderExt, EventBoxExt, FixedExt, OverlayExt, StyleContextExt,
+    WidgetExt,
 };
 use tauri::{AppHandle, Manager};
 use webkit2gtk::WebViewExt as _;
@@ -38,10 +39,94 @@ fn ensure_gst() -> bool {
     *GST_READY
 }
 
+/// gtkwaylandsink 创建的是挂在 GTK 顶层表面之上的 Wayland 子表面，会把所有和视频矩形
+/// 重叠的 DOM 浮层（顶部工具栏的画质/音频/设置菜单等）压在下面。这里在 GStreamer
+/// 创建窗口子表面后调用 `wl_subsurface.place_below(subsurface, parent)`，把它放到
+/// GTK 表面下面；页面把视频矩形留透明，菜单/光标等 DOM 浮层就画在视频上面。
+/// `place_below` 是父表面的双缓冲状态，父表面下一次 commit 生效（页面进入 metal-ready
+/// 时会重绘提交；管线就绪后也主动 queue_draw 一次）。
+mod wayland_below {
+    use std::ffi::{CString, c_void};
+    use std::sync::OnceLock;
+
+    type NewInSurface = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
+    type GetSubsurface = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
+    type MarshalFlags =
+        unsafe extern "C" fn(*mut c_void, u32, *const c_void, u32, u32, ...) -> *mut c_void;
+
+    struct Api {
+        new_in_surface: NewInSurface,
+        get_subsurface: GetSubsurface,
+        marshal_flags: MarshalFlags,
+    }
+
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+
+    fn symbol(lib: &str, name: &str) -> Option<*mut c_void> {
+        let lib = CString::new(lib).ok()?;
+        let name = CString::new(name).ok()?;
+        unsafe {
+            let mut handle = libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
+            if handle.is_null() {
+                handle = libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY);
+            }
+            if handle.is_null() {
+                return None;
+            }
+            let ptr = libc::dlsym(handle, name.as_ptr());
+            (!ptr.is_null()).then_some(ptr)
+        }
+    }
+
+    fn api() -> Option<&'static Api> {
+        API.get_or_init(|| {
+            let new_in_surface = symbol("libgstwayland-1.0.so.0", "gst_wl_window_new_in_surface")?;
+            let get_subsurface = symbol("libgstwayland-1.0.so.0", "gst_wl_window_get_subsurface")?;
+            let marshal_flags = symbol("libwayland-client.so.0", "wl_proxy_marshal_flags")?;
+            Some(unsafe {
+                Api {
+                    new_in_surface: std::mem::transmute::<*mut c_void, NewInSurface>(new_in_surface),
+                    get_subsurface: std::mem::transmute::<*mut c_void, GetSubsurface>(get_subsurface),
+                    marshal_flags: std::mem::transmute::<*mut c_void, MarshalFlags>(marshal_flags),
+                }
+            })
+        })
+        .as_ref()
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn gst_wl_window_new_in_surface(
+        display: *mut c_void,
+        parent: *mut c_void,
+    ) -> *mut c_void {
+        let Some(api) = api() else {
+            return std::ptr::null_mut();
+        };
+        let window = unsafe { (api.new_in_surface)(display, parent) };
+        if !window.is_null() && !parent.is_null() {
+            let subsurface = unsafe { (api.get_subsurface)(window) };
+            if !subsurface.is_null() {
+                // wl_subsurface.place_below opcode = 3，version = 1。
+                unsafe {
+                    (api.marshal_flags)(subsurface, 3, std::ptr::null(), 1, 0, parent);
+                }
+            }
+        }
+        window
+    }
+}
+
 /// Wayland 会话优先用 gtkwaylandsink（DMABuf 零拷贝，视频更新不会触发 GTK/WebKit 重绘）；
 /// X11/XWayland 或插件缺失时回退到 gtkglsink。
 /// 只读环境变量和 GStreamer 注册表，不在非主线程调用 GDK。
+pub(super) fn wayland_sink() -> bool {
+    prefer_wayland_sink()
+}
+
 fn prefer_wayland_sink() -> bool {
+    if !ensure_gst() {
+        return false;
+    }
     if gst::ElementFactory::find("gtkwaylandsink").is_none() {
         return false;
     }
@@ -94,8 +179,13 @@ fn widget_ptr<O: glib::prelude::ObjectType>(obj: &O) -> usize {
     obj.as_ptr() as usize
 }
 
-/// 把主窗口的 WebView 包进 GtkOverlay：底下是黑底 + GtkFixed（原生画面），上面是透明 WebView。
+/// 把主窗口的 WebView 包进 GtkOverlay。Wayland 下原生视频子表面放到 GTK 表面下面
+/// （见 `wayland_below`），页面把视频矩形留透明、四周画底色；X11 回退时仍在下面垫黑底 + gtkglsink。
 pub(super) fn attach(window: &tauri::WebviewWindow) {
+    if prefer_wayland_sink() {
+        // 窗口本身也要透明，WebView 没画东西的地方才能露出下面的视频子表面。
+        let _ = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    }
     let _ = window.with_webview(|wv| {
         let view = wv.inner();
         ensure_layer(&view);
@@ -106,6 +196,7 @@ fn ensure_layer(view: &webkit2gtk::WebView) {
     // WebView 背景透明，页面里没画东西的地方露出下面的原生层。
     view.set_background_color(&gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
     let ptr = widget_ptr(view);
+    let wayland = prefer_wayland_sink();
     let mut newly = None;
     LAYER.with(|cell| {
         let mut borrowed = cell.borrow_mut();
@@ -130,17 +221,42 @@ fn ensure_layer(view: &webkit2gtk::WebView) {
         let backdrop = gtk::EventBox::new();
         backdrop.set_hexpand(true);
         backdrop.set_vexpand(true);
-        backdrop.style_context().add_class(BACKDROP_CLASS);
-        let provider = gtk::CssProvider::new();
-        let _ = provider.load_from_data(
-            format!(".{BACKDROP_CLASS} {{ background-color: #000000; }}").as_bytes(),
-        );
-        backdrop
-            .style_context()
-            .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         let fixed = gtk::Fixed::new();
         fixed.set_hexpand(true);
         fixed.set_vexpand(true);
+        if wayland {
+            // 视频在 GTK 窗口表面下面，窗口/容器不能画不透明底色；空白区域由页面的 matte 层补。
+            backdrop.set_visible_window(false);
+            overlay.style_context().add_class("airhand-native-clear");
+            backdrop.style_context().add_class("airhand-native-clear");
+            fixed.style_context().add_class("airhand-native-clear");
+            if let Some(top) = view.toplevel() {
+                top.style_context().add_class("airhand-native-window");
+                if let Ok(window) = top.clone().downcast::<gtk::Window>() {
+                    window.set_app_paintable(true);
+                }
+            }
+            if let Some(screen) = view.screen() {
+                let provider = gtk::CssProvider::new();
+                let _ = provider.load_from_data(
+                    b".airhand-native-window, .airhand-native-window box, .airhand-native-window overlay, .airhand-native-window eventbox, .airhand-native-clear { background-color: transparent; background-image: none; }",
+                );
+                gtk::StyleContext::add_provider_for_screen(
+                    &screen,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
+        } else {
+            backdrop.style_context().add_class(BACKDROP_CLASS);
+            let provider = gtk::CssProvider::new();
+            let _ = provider.load_from_data(
+                format!(".{BACKDROP_CLASS} {{ background-color: #000000; }}").as_bytes(),
+            );
+            backdrop
+                .style_context()
+                .add_provider(&provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        }
         backdrop.add(&fixed);
         overlay.add(&backdrop);
 
@@ -518,6 +634,7 @@ fn build_on_main(
             clear_layer_widget(generation);
             return None;
         }
+        view.queue_draw();
         return Some(PipelineHandle {
             pipeline,
             appsrc,
@@ -618,6 +735,7 @@ fn build_on_main(
         if pipeline.set_state(gst::State::Playing).is_err() {
             return None;
         }
+        view.queue_draw();
         Some(PipelineHandle {
             pipeline,
             appsrc,

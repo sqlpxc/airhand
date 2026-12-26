@@ -75,6 +75,10 @@ fn main() {
             }
         }
         Ok("linux") => {
+            // gtkwaylandsink 的 Wayland 子表面要通过这个符号的包装放到 GTK 表面下面，
+            // 否则 DOM 浮层会被视频盖住（见 src/metal/linux.rs 的 wayland_below）。
+            println!("cargo:rustc-link-arg=-Wl,--export-dynamic-symbol=gst_wl_window_new_in_surface");
+            println!("cargo:rustc-link-arg=-Wl,-u,gst_wl_window_new_in_surface");
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/pipewire.c");
             let pw = pkg_config::Config::new()

@@ -21,6 +21,13 @@ pub fn enabled() -> bool {
         && std::env::var_os("AIRHAND_DISABLE_NATIVE").is_none()
 }
 
+/// Linux Wayland 原生画面把视频子表面放在 GTK 窗口表面下面，窗口本身需要 RGBA
+/// 透明背景；X11 回退的 gtkglsink 画在窗口里面，不需要透明窗口。
+#[cfg(target_os = "linux")]
+pub fn transparent_window() -> bool {
+    enabled() && linux::wayland_sink()
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn decoder_script() -> String {
     let codecs = if enabled() {
