@@ -1277,7 +1277,7 @@ export class RemoteSession implements GamepadTarget {
     this.updateView(now);
   }
 
-  /** 只有 macOS 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
+  /** macOS 和 Linux 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
   private updateNative() {
     const { nativeDecoders, enhance } = store.get();
     if (!nativeDecoders.length) return;

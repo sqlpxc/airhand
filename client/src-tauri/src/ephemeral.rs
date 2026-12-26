@@ -53,6 +53,8 @@ pub fn isolate_caches() {
         // Mesa / NVIDIA 的着色器磁盘缓存（默认 ~/.cache/mesa_shader_cache、~/.nv）
         ("MESA_SHADER_CACHE_DISABLE", "true".into()),
         ("__GL_SHADER_DISK_CACHE", "0".into()),
+        // WebKitGTK 的 WebCodecs 回退路径：解码帧交系统内存，省掉每帧 DMABuf→GL 回读
+        ("WEBKIT_GST_DMABUF_FORMATS", "INVALID".into()),
     ];
     for (k, v) in vars {
         if std::env::var_os(k).is_none() {

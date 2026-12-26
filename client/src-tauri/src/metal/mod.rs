@@ -3,6 +3,8 @@
 mod sample;
 #[cfg(target_os = "macos")]
 mod surface;
+#[cfg(target_os = "linux")]
+mod linux;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -13,15 +15,23 @@ use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::Codec;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn enabled() -> bool {
     std::env::var_os("AIRHAND_DISABLE_METAL").is_none()
+        && std::env::var_os("AIRHAND_DISABLE_NATIVE").is_none()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn decoder_script() -> String {
     let codecs = if enabled() {
-        surface::codecs()
+        #[cfg(target_os = "macos")]
+        {
+            surface::codecs()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux::codecs()
+        }
     } else {
         Vec::new()
     };
@@ -30,16 +40,20 @@ pub fn decoder_script() -> String {
 
 /// `WebviewWindow::set_background_color` 同时设置窗口和 WebView；只清除 WebView 的底色。
 /// 窗口保持不透明，平时仍由网页绘制整张背景，不需要透明窗口或更改窗口样式。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn clear_webview_background(window: &tauri::WebviewWindow) {
-    if enabled() {
-        let _ = window
-            .as_ref()
-            .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    if !enabled() {
+        return;
     }
+    let _ = window
+        .as_ref()
+        .set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+    // Linux：把 WebView 放进 GtkOverlay，下面垫原生 GL 画面所在的层。
+    #[cfg(target_os = "linux")]
+    linux::attach(window);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn output(app: &tauri::AppHandle) -> Option<Arc<dyn NativeVideo>> {
     if !enabled() {
         return None;
@@ -47,14 +61,27 @@ pub fn output(app: &tauri::AppHandle) -> Option<Arc<dyn NativeVideo>> {
     let app = app.clone();
     Some(Arc::new(Output {
         slot: Mutex::default(),
-        open: Arc::new(move |rect| surface::open(&app, rect)),
+        open: Arc::new(move |rect| {
+            #[cfg(target_os = "macos")]
+            {
+                surface::open(&app, rect)
+            }
+            #[cfg(target_os = "linux")]
+            {
+                linux::open(&app, rect)
+            }
+        }),
     }))
 }
 
 trait Decoder: Send + 'static {
     type Image: Send + 'static;
     fn configure(&mut self, config: &Config) -> bool;
-    fn decode(&mut self, bytes: &[u8], pts: u64) -> Option<Self::Image>;
+    fn decode(&mut self, bytes: &[u8], pts: u64, key: bool) -> Option<Self::Image>;
+    /// 解码器异步完成时（GStreamer 管线）从这里取最近一次实际解码耗时，没测到时返回 None
+    fn latency_ms(&self) -> Option<f32> {
+        None
+    }
 }
 
 struct Picture<I> {
@@ -320,9 +347,11 @@ fn decode<D: Decoder>(
         }
         let start = Instant::now();
         let image = decoder
-            .decode(&sample.bytes, h.capture_us)
-            .ok_or("VideoToolbox decode failed")?;
-        let ms = start.elapsed().as_secs_f32() * 1000.0;
+            .decode(&sample.bytes, h.capture_us, h.key)
+            .ok_or("native decode failed")?;
+        let ms = decoder
+            .latency_ms()
+            .unwrap_or_else(|| start.elapsed().as_secs_f32() * 1000.0);
         decode_ms = if decode_ms == 0.0 {
             ms
         } else {
@@ -415,7 +444,7 @@ mod tests {
             config.parameters[0] == [0x67, 1] && config.parameters[1] == [0x68, 2]
         }
 
-        fn decode(&mut self, bytes: &[u8], pts: u64) -> Option<u64> {
+        fn decode(&mut self, bytes: &[u8], pts: u64, _key: bool) -> Option<u64> {
             (bytes == [0, 0, 0, 2, 0x65, 3]).then_some(pts)
         }
     }

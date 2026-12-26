@@ -108,7 +108,7 @@ impl Decoder for VideoToolbox {
         }
     }
 
-    fn decode(&mut self, bytes: &[u8], pts: u64) -> Option<Image> {
+    fn decode(&mut self, bytes: &[u8], pts: u64, _key: bool) -> Option<Image> {
         // SAFETY: player.m 复制压缩样本，返回的非空像素缓冲持有一个 +1 引用。
         unsafe {
             let ptr = ah_vt_decode(self.0.as_ptr(), bytes.as_ptr(), bytes.len(), pts as i64);

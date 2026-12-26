@@ -33,7 +33,7 @@ mod fullscreen;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod metal;
 mod pointer;
 mod popout;
@@ -364,9 +364,10 @@ fn show_console_window(app: &AppHandle) {
         };
         // 无边框：标题栏就是控制台顶部的标签栏（拖动、双击最大化、窗口按钮都由界面处理）。
         // macOS 保留系统的红绿灯按钮，叠在标签栏左侧（与 styles.css 的 40px 标题栏对齐）
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let builder = builder.initialization_script(metal::decoder_script());
         #[cfg(target_os = "macos")]
         let builder = builder
-            .initialization_script(metal::decoder_script())
             .title_bar_style(tauri::TitleBarStyle::Overlay)
             .hidden_title(true)
             .traffic_light_position(tauri::LogicalPosition::new(16.0, 22.0));
@@ -397,7 +398,7 @@ fn show_console_window(app: &AppHandle) {
                 {
                     let _ = w.set_background_color(Some(theme::background(t == tauri::Theme::Dark)));
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux"))]
                 metal::clear_webview_background(&w);
                 #[cfg(windows)]
                 let _ = w.show();
@@ -426,7 +427,7 @@ fn apply_theme(app: &AppHandle, theme: theme::Theme) {
             .or_else(|| w.theme().ok().map(|t| t == tauri::Theme::Dark));
         if let Some(dark) = dark {
             let _ = w.set_background_color(Some(theme::background(dark)));
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             metal::clear_webview_background(&w);
         }
     }

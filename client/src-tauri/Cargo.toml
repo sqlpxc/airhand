@@ -146,6 +146,9 @@ libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_en
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+# 原生视频层：把 WebKitGTK 放进 GtkOverlay，下面垫 gtkwaylandsink / gtkglsink 的画面（见 src/metal/linux.rs）
+gtk = { version = "0.18", features = ["v3_24"] }
+webkit2gtk = { version = "2", features = ["v2_40"] }
 # Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
 gio = "0.18"
 # 通过 RemoteDesktop.ConnectToEIS 返回的套接字发送输入，不依赖系统 libei
