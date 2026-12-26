@@ -17,6 +17,7 @@ import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
+import type { ToolbarPreferences } from "./toolbar";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
@@ -822,6 +823,7 @@ export interface Backend {
   loadWallpaper(): Promise<Wallpaper>;
   saveWallpaper(value: Wallpaper): Promise<void>;
   savePlayRemoteSound?(on: boolean): Promise<void>;
+  saveToolbar?(toolbar: ToolbarPreferences): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

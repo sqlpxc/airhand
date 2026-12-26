@@ -15,6 +15,7 @@ import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
 import { sameDevice } from "../src/lib/devices.ts";
+import { TOOLBAR_EDGES } from "../src/lib/toolbar.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -955,7 +956,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
     decoderSupport,
-    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES, ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, OS: "linux", ...extra,
   });
@@ -983,6 +984,43 @@ test("选路偏好保存在控制端，未知值回退到自动", () => {
   }
   prefs.set("airhand.route", "invalid");
   assert.equal(load().get().route, "auto");
+});
+
+test("悬浮条默认在顶部自动隐藏，固定和位置一同保存，桌面版不依赖浏览器存储", async () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.deepEqual(plain(web.get().toolbar), { edge: "top", pinned: false });
+  await web.setToolbar({ edge: "bottom" });
+  await web.setToolbar({ pinned: true });
+  assert.deepEqual(plain(loadStore(prefs).get().toolbar), { edge: "bottom", pinned: true });
+  const saved: unknown[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_TOOLBAR__: { edge: "left", pinned: false },
+    api: { kind: "desktop", async saveToolbar(value: unknown) { saved.push(plain(value)); } },
+  });
+  await desktop.setToolbar({ pinned: true });
+  await desktop.setToolbar({ pinned: true });
+  await desktop.setToolbar({ edge: "right" });
+  await desktop.setToolbar({ pinned: false });
+  assert.deepEqual(saved, [
+    { edge: "left", pinned: true }, { edge: "right", pinned: true }, { edge: "right", pinned: false },
+  ]);
+  assert.deepEqual(plain(loadStore(prefs).get().toolbar), { edge: "bottom", pinned: true });
+  prefs.set("airhand.toolbarEdge", "invalid");
+  assert.equal(loadStore(prefs).get().toolbar.edge, "top");
+});
+
+test("无法保存时本次仍可固定，过期的写入失败不影响之后的选择", async () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs, { localStorage: undefined });
+  await web.setToolbar({ pinned: true });
+  assert.equal(web.get().toolbar.pinned, true);
+  assert.equal(web.get().toolbarSaveFailed, true);
+  const desktop = loadStore(prefs, {
+    api: { kind: "desktop", async saveToolbar({ pinned }: { pinned: boolean }) { if (pinned) throw Error("read-only"); } },
+  });
+  await Promise.all([desktop.setToolbar({ pinned: true }), desktop.setToolbar({ pinned: false })]);
+  assert.equal(desktop.get().toolbarSaveFailed, false);
 });
 
 test("连接时播放远程声音默认开启，桌面配置和浏览器存储互不影响", () => {
