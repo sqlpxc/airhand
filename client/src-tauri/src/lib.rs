@@ -1457,6 +1457,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "linux")]
+            if matches!(event, WindowEvent::Destroyed) {
+                fullscreen::release_shortcuts(window.label());
+            }
             if window.label() == CONSOLE {
                 match event {
                     WindowEvent::Resized(size) => window_size::resized(window, *size),
