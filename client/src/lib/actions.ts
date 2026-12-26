@@ -325,8 +325,12 @@ export async function quitApp() {
 // ── 全屏 ──
 
 // macOS 桌面版只用窗口全屏：WKWebView 不支持键盘锁定，网页全屏没有用处，
-// 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
-const WEB_FULLSCREEN = !(api.frame && OS === "mac");
+// 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间。
+// Linux 桌面版同样只用窗口全屏：WebKitGTK 不支持 Keyboard Lock，而且它的 HTML 全屏会把
+// F / Esc 直接当成退出全屏（WebKitWebViewBase 的 keyPressEvent），按 F 就掉出全屏；
+// 原生窗口全屏 + 合成器快捷键抑制（见 src-tauri/src/fullscreen/linux.rs）已经够用。
+// 网页版（浏览器全屏 + Keyboard Lock）和 Windows 桌面版（WebView2 Keyboard Lock）仍需要网页全屏。
+const WEB_FULLSCREEN = api.kind === "web" || (api.kind === "desktop" && OS === "win");
 
 /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。可以重复调用 */
 export async function applyFullscreen(on: boolean) {

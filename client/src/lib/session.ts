@@ -304,8 +304,10 @@ export class RemoteSession implements GamepadTarget {
 
   /** 画面和声音（在 Worker 里） */
   private readonly view: MediaView;
-  /** macOS 原生画面只占用主窗口的一个矩形。canvas 留在原位，继续负责布局和命中测试。 */
+  /** macOS/Linux 原生画面只占用主窗口的一个矩形。canvas 留在原位，继续负责布局和命中测试。 */
   private nativeRect: VideoRect | null = null;
+  /** Linux Wayland 原生画面在 GTK 窗口下面：canvas-host 里的这个层把视频矩形外涂成底色。 */
+  private nativeMatte: HTMLDivElement | null = null;
   private nativeViewport = "";
   private nativeGeneration = 0;
   nativeAvailable = false;
@@ -1202,6 +1204,10 @@ export class RemoteSession implements GamepadTarget {
   attach(host: HTMLElement) {
     this.detach();
     this.hostEl = host;
+    this.nativeMatte = document.createElement("div");
+    this.nativeMatte.className = "native-matte";
+    this.nativeMatte.setAttribute("aria-hidden", "true");
+    host.appendChild(this.nativeMatte);
     host.appendChild(this.screen);
     const root = host.closest<HTMLElement>(".session-view");
     if (root && store.get().softwareCursor) this.input.cursor.attach(root);
@@ -1217,7 +1223,11 @@ export class RemoteSession implements GamepadTarget {
     this.resizeObs = null;
     this.scroller.detach();
     this.input.cursor.detach();
-    if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
+    if (this.hostEl) {
+      if (this.nativeMatte && this.nativeMatte.parentElement === this.hostEl) this.hostEl.removeChild(this.nativeMatte);
+      if (this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
+    }
+    this.nativeMatte = null;
     this.hostEl = null;
   }
 
@@ -1278,7 +1288,7 @@ export class RemoteSession implements GamepadTarget {
     this.updateView(now);
   }
 
-  /** 只有 macOS 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
+  /** macOS 和 Linux 桌面版注入此能力。总览、弹窗、滚动画面和需要 Worker 处理的功能保留 Canvas。 */
   private updateNative() {
     const { nativeDecoders, enhance } = store.get();
     if (!nativeDecoders.length) return;
@@ -1292,6 +1302,12 @@ export class RemoteSession implements GamepadTarget {
     // 画面大于滚动区时由浏览器裁切。其余情况只在布局变化时把最终的矩形交给 AppKit。
     if (!r.width || !r.height || r.width > host.width + 0.5 || r.height > host.height + 0.5 ||
         !innerWidth || !innerHeight) return this.stopNative();
+    if (this.nativeMatte) {
+      this.nativeMatte.style.left = `${r.left - host.left}px`;
+      this.nativeMatte.style.top = `${r.top - host.top}px`;
+      this.nativeMatte.style.width = `${r.width}px`;
+      this.nativeMatte.style.height = `${r.height}px`;
+    }
     this.nativeAvailable = true;
     if (!nativeDecoders.includes(this.settings.codec)) return this.stopNative();
     if (this.nativeRetry !== undefined) return;

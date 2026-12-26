@@ -27,8 +27,8 @@ const FULLSCREEN_CHECK_MS = 250;
 /** 自己刚进 / 出全屏这么久之内不按窗口大小的变化改全屏的状态（窗口还在变） */
 const FULLSCREEN_SETTLE_MS = 1500;
 
-// macOS 桌面版只用窗口全屏（见 actions.ts 的 WEB_FULLSCREEN）
-const WEB_FULLSCREEN = !(api.kind === "desktop" && OS === "mac");
+// macOS / Linux 桌面版只用窗口全屏（见 actions.ts 的 WEB_FULLSCREEN）
+const WEB_FULLSCREEN = api.kind === "web" || (api.kind === "desktop" && OS === "win");
 
 let seq = 0;
 /** 开着的弹出窗口：主窗口关掉、刷新时一起关（网页版；桌面版控制台关掉时 Rust 那边也会关） */

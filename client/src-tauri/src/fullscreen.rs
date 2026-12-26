@@ -21,11 +21,35 @@ use tauri::WebviewWindow;
 #[cfg(all(windows, test))]
 mod windows_test;
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 #[cfg(windows)]
 pub use webview2::SeparateFullscreen;
 
 #[cfg(target_os = "macos")]
 pub use mac::{reset, set};
+
+/// Linux Wayland 全屏时抑制桌面环境快捷键（Super、Alt+Tab 等），把按键交给远程画面。
+/// 通过 with_webview/run_on_main_thread 在 GTK 主线程上操作 GDK 的 Wayland 连接。
+#[cfg(target_os = "linux")]
+fn set_shortcuts_inhibited(window: &WebviewWindow, on: bool) {
+    let label = window.label().to_owned();
+    if on {
+        let _ = window.with_webview(move |wv| {
+            let view = wv.inner();
+            linux::inhibit(&label, &view);
+        });
+    } else {
+        let _ = window.run_on_main_thread(move || linux::release(&label));
+    }
+}
+
+/// 窗口销毁（主线程）时释放该窗口的快捷键抑制，避免残留的 Wayland 对象。
+#[cfg(target_os = "linux")]
+pub fn release_shortcuts(label: &str) {
+    linux::release(label);
+}
 
 /// 窗口是不是全屏（Tauri 的 `is_fullscreen` 不知道 macOS 上自己做的全屏）
 pub fn is_on(window: &tauri::Window) -> tauri::Result<bool> {
@@ -70,7 +94,18 @@ pub fn set_native(window: &WebviewWindow, on: bool) -> tauri::Result<()> {
         })
     }
     #[cfg(not(windows))]
-    window.set_fullscreen(on)
+    {
+        #[cfg(target_os = "linux")]
+        if !on {
+            set_shortcuts_inhibited(window, false);
+        }
+        let result = window.set_fullscreen(on);
+        #[cfg(target_os = "linux")]
+        if on && result.is_ok() {
+            set_shortcuts_inhibited(window, true);
+        }
+        result
+    }
 }
 
 /// 窗口模式下的 Keyboard Lock 也需要网页全屏（见 keyboard-lock.ts）。Tauri 监听 WebView2 的

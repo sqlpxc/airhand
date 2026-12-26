@@ -2315,11 +2315,29 @@ input:checked ~ .choice-check { visibility: visible; }
 /* macOS：首帧显示后才露出 WKWebView 下面的 Metal 层。DOM 仍然接收输入、绘制光标和浮层。
    样式跟着实际挂载的画面走，切到主页或总览时不依赖异步的原生窗口消息来遮住旧画面。 */
 html.os-mac:has(.stage .metal-ready),
+html.os-linux:has(.stage .metal-ready),
 html.os-mac .app:has(.stage .metal-ready),
-html.os-mac .stage:has(.metal-ready) {
+html.os-linux .app:has(.stage .metal-ready),
+html.os-mac .stage:has(.metal-ready),
+html.os-linux .stage:has(.metal-ready) {
   background: transparent;
 }
-html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
+html.os-mac .stage .remote-canvas.metal-ready,
+html.os-linux .stage .remote-canvas.metal-ready { opacity: 0; }
+/* Linux Wayland 原生画面在 GTK 窗口表面下面：DOM 只把原生视频矩形留成透明洞，
+   四周用底色补黑，这样工具栏菜单、弹窗、光标等 DOM 浮层都画在视频上面。 */
+html.os-linux .canvas-host:has(.remote-canvas.metal-ready) {
+  overflow: hidden;
+}
+.native-matte {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  box-shadow: 0 0 0 100vmax var(--stage);
+}
+html.os-linux .canvas-host:has(.remote-canvas.metal-ready) .native-matte {
+  display: block;
+}
 .annotation-surface {
   position: absolute;
   inset: 0;
