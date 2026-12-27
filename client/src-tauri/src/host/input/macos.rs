@@ -4,6 +4,8 @@
 //! * 按住鼠标键移动时发"拖动"事件，连续点击带上点击次数（否则双击、拖动窗口都不起作用）；
 //! * 滚轮按像素发送（触控板的平滑滚动也能还原），120 = 一格 ≈ 3 行；
 //! * 坐标：显示器内的归一化坐标 → 全局坐标（点）；
+//! * macOS 27 起，同一次按下的按下、拖动、抬起必须带同一个 `kCGMouseEventNumber`，并从会话事件层投递；
+//!   否则点击之后只移动鼠标也会被 AppKit 当成还在拖动（终端/网页里变成扩选文字）；
 //! * 每个事件都带着 [`INJECTED`] 记号：防窥模式挡住本机的键盘鼠标时只放过它们（见 `virtual_display` 的
 //!   `curtain`）。
 
@@ -16,6 +18,7 @@ use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventType, CGMouseButton, CGScrollEventUnit,
 };
+use objc2_foundation::NSProcessInfo;
 use tracing::warn;
 
 use super::mackeys::{self, Modifier};
@@ -34,6 +37,8 @@ const DISPLAY_CACHE: Duration = Duration::from_secs(2);
 const TEXT_CHUNK: usize = 20;
 /// 检查"辅助功能"权限的间隔（检查要和系统服务通信，不能每个事件都查）
 const PERMISSION_CHECK: Duration = Duration::from_secs(10);
+/// macOS 27 起合成鼠标事件的投递位置和事件号规则变了（见 `post_mouse`）
+const MACOS_MOUSE_EVENT_NUMBER_VERSION: isize = 27;
 
 // 设备无关的修饰键标志（`kCGEventFlagMask*`）和左右键的设备相关位（`NX_DEVICE*KEYMASK`）
 const FLAG_SHIFT: u64 = 0x0002_0000;
@@ -106,6 +111,14 @@ pub struct MacInjector {
     permission_checked: Option<Instant>,
     /// 已经提示过没有权限（授权之后又收回会再提示一次）
     warned: bool,
+    /// 是否按 macOS 27 的鼠标规则发送（第一次用到鼠标时查一次系统版本）
+    modern_mouse: Option<bool>,
+    /// 下一次按下要分配的事件号（macOS 27）
+    mouse_next: u32,
+    /// 每个按钮当前按下使用的事件号，下标同 `CGMouseButton`（0 左、1 右、2 中、3 后、4 前）
+    mouse_numbers: [u32; 5],
+    /// 每个按钮当前按下的点击次数（拖动事件也要带上）
+    mouse_clicks: [i64; 5],
 }
 
 impl MacInjector {
@@ -170,6 +183,8 @@ impl MacInjector {
         for b in std::mem::take(&mut self.buttons) {
             self.mouse_button(b, false);
         }
+        self.mouse_numbers = [0; 5];
+        self.mouse_clicks = [0; 5];
         self.wheel = (0.0, 0.0);
     }
 
@@ -204,6 +219,61 @@ impl MacInjector {
         self.source.as_ref().map(|s| s.0.clone())
     }
 
+    /// 是否使用 macOS 27 的合成鼠标规则
+    fn modern_mouse(&mut self) -> bool {
+        *self.modern_mouse.get_or_insert_with(|| {
+            NSProcessInfo::processInfo()
+                .operatingSystemVersion()
+                .majorVersion
+                >= MACOS_MOUSE_EVENT_NUMBER_VERSION
+        })
+    }
+
+    /// 鼠标事件的源：macOS 27 上使用系统默认源（nil），避免 combined session 源下
+    /// 按下/抬起状态和事件号对不上；旧系统保持原来的事件源
+    fn mouse_source(&mut self, modern: bool) -> Option<CFRetained<CGEventSource>> {
+        if modern {
+            None
+        } else {
+            self.source()
+        }
+    }
+
+    /// 为一次新的按下分配鼠标事件号（macOS 27）。种子取系统当前计数，避免和本机/其他程序发过的号重合。
+    fn next_mouse_number(&mut self) -> u32 {
+        if self.mouse_next == 0 {
+            let state = CGEventSourceStateID::HIDSystemState;
+            self.mouse_next = CGEventSource::counter_for_event_type(
+                state,
+                CGEventType::LeftMouseDown,
+            )
+            .wrapping_add(CGEventSource::counter_for_event_type(
+                state,
+                CGEventType::RightMouseDown,
+            ))
+            .wrapping_add(CGEventSource::counter_for_event_type(
+                state,
+                CGEventType::OtherMouseDown,
+            ));
+        }
+        self.mouse_next = self.mouse_next.wrapping_add(1);
+        if self.mouse_next == 0 {
+            self.mouse_next = 1;
+        }
+        self.mouse_next
+    }
+
+    fn button_slot(b: MouseButton) -> Option<usize> {
+        match b {
+            MouseButton::Left => Some(0),
+            MouseButton::Right => Some(1),
+            MouseButton::Middle => Some(2),
+            MouseButton::Back => Some(3),
+            MouseButton::Forward => Some(4),
+            MouseButton::Unknown(_) => None,
+        }
+    }
+
     /// 当前按住的修饰键对应的标志
     fn flags(&self) -> u64 {
         let mut f = self
@@ -220,6 +290,22 @@ impl MacInjector {
     fn post(&self, ev: &CGEvent, flags: u64) {
         CGEvent::set_flags(Some(ev), CGEventFlags(flags));
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(ev));
+    }
+
+    /// 发鼠标事件。macOS 27 起走会话事件层（AppKit 才会把注入的按下、拖动、抬起当成同一次操作），
+    /// 并且事件用 nil 源创建，所以要在这里补上防窥模式认的 [`INJECTED`] 记号。
+    fn post_mouse(&self, ev: &CGEvent, flags: u64, modern: bool) {
+        CGEvent::set_flags(Some(ev), CGEventFlags(flags));
+        if modern {
+            CGEvent::set_integer_value_field(
+                Some(ev),
+                CGEventField::EventSourceUserData,
+                INJECTED,
+            );
+            CGEvent::post(CGEventTapLocation::SessionEventTap, Some(ev));
+        } else {
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(ev));
+        }
     }
 
     // ───────────── 鼠标 ─────────────
@@ -271,23 +357,57 @@ impl MacInjector {
     /// 发一个移动事件（按住键时是拖动），带上移动量
     fn post_move(&mut self, p: CGPoint, dx: i64, dy: i64) {
         // 按住某个键移动 = 拖动（按住多个键时以左键为准）
-        let (ty, button) = if self.buttons.contains(&MouseButton::Left) {
-            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+        let (ty, button, held) = if self.buttons.contains(&MouseButton::Left) {
+            (
+                CGEventType::LeftMouseDragged,
+                CGMouseButton::Left,
+                Some(MouseButton::Left),
+            )
         } else if self.buttons.contains(&MouseButton::Right) {
-            (CGEventType::RightMouseDragged, CGMouseButton::Right)
-        } else if let Some(b) = self.buttons.iter().next() {
-            (CGEventType::OtherMouseDragged, cg_button(*b))
+            (
+                CGEventType::RightMouseDragged,
+                CGMouseButton::Right,
+                Some(MouseButton::Right),
+            )
+        } else if let Some(b) = self.buttons.iter().next().copied() {
+            (
+                CGEventType::OtherMouseDragged,
+                cg_button(b),
+                Some(b),
+            )
         } else {
-            (CGEventType::MouseMoved, CGMouseButton::Left)
+            (CGEventType::MouseMoved, CGMouseButton::Left, None)
         };
+        let modern = self.modern_mouse();
         let flags = self.flags();
-        let src = self.source();
+        let src = self.mouse_source(modern);
         let Some(ev) = CGEvent::new_mouse_event(src.as_deref(), ty, p, button) else {
             return;
         };
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::MouseEventDeltaX, dx);
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::MouseEventDeltaY, dy);
-        self.post(&ev, flags);
+        if modern {
+            if let Some(b) = held {
+                if let Some(slot) = Self::button_slot(b) {
+                    let number = self.mouse_numbers[slot];
+                    if number != 0 {
+                        // 拖动必须沿用按下的那个事件号和点击次数（macOS 27 的 AppKit 靠它配对）
+                        CGEvent::set_integer_value_field(
+                            Some(&ev),
+                            CGEventField::MouseEventNumber,
+                            i64::from(number),
+                        );
+                        let click = self.mouse_clicks[slot].max(1);
+                        CGEvent::set_integer_value_field(
+                            Some(&ev),
+                            CGEventField::MouseEventClickState,
+                            click,
+                        );
+                    }
+                }
+            }
+        }
+        self.post_mouse(&ev, flags, modern);
     }
 
     fn mouse_button(&mut self, b: MouseButton, down: bool) {
@@ -308,10 +428,39 @@ impl MacInjector {
             (_, true) => CGEventType::OtherMouseDown,
             (_, false) => CGEventType::OtherMouseUp,
         };
+        let modern = self.modern_mouse();
+        let slot = Self::button_slot(b);
+        let count = if modern && !down {
+            slot.map(|slot| self.mouse_clicks[slot])
+                .filter(|&c| c > 0)
+                .unwrap_or(count)
+        } else {
+            count
+        };
+        if modern && down {
+            if let Some(slot) = slot {
+                self.mouse_numbers[slot] = self.next_mouse_number();
+                self.mouse_clicks[slot] = count;
+            }
+        }
+        let event_number = if modern {
+            slot.and_then(|slot| {
+                let n = self.mouse_numbers[slot];
+                (n != 0).then_some(n)
+            })
+        } else {
+            None
+        };
         let flags = self.flags();
-        let src = self.source();
+        let src = self.mouse_source(modern);
         let button = cg_button(b);
         let Some(ev) = CGEvent::new_mouse_event(src.as_deref(), ty, p, button) else {
+            if modern && !down {
+                if let Some(slot) = slot {
+                    self.mouse_numbers[slot] = 0;
+                    self.mouse_clicks[slot] = 0;
+                }
+            }
             return;
         };
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::MouseEventClickState, count);
@@ -320,7 +469,20 @@ impl MacInjector {
             CGEventField::MouseEventButtonNumber,
             button.0 as i64,
         );
-        self.post(&ev, flags);
+        if let Some(number) = event_number {
+            CGEvent::set_integer_value_field(
+                Some(&ev),
+                CGEventField::MouseEventNumber,
+                i64::from(number),
+            );
+        }
+        self.post_mouse(&ev, flags, modern);
+        if modern && !down {
+            if let Some(slot) = slot {
+                self.mouse_numbers[slot] = 0;
+                self.mouse_clicks[slot] = 0;
+            }
+        }
     }
 
     /// 这次按下是第几次连续点击（同一个键、时间间隔和位置都很近时累加）
@@ -357,8 +519,9 @@ impl MacInjector {
         }
         self.wheel.0 -= px;
         self.wheel.1 -= py;
+        let modern = self.modern_mouse();
         let flags = self.flags();
-        let src = self.source();
+        let src = self.mouse_source(modern);
         // wheel1：正数 = 向上；wheel2：正数 = 向左（我们的 dx 正数是向右）
         let Some(ev) = CGEvent::new_scroll_wheel_event2(
             src.as_deref(),
@@ -370,7 +533,7 @@ impl MacInjector {
         ) else {
             return;
         };
-        self.post(&ev, flags);
+        self.post_mouse(&ev, flags, modern);
     }
 
     // ───────────── 键盘 ─────────────
