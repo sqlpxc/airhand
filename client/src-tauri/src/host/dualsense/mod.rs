@@ -1,5 +1,6 @@
 //! One wired DualSense per desktop session. The USB/IP clock runs locally;
 //! no control or isochronous transfer waits for a network round trip.
+mod audio_guard;
 mod descriptors;
 use airhand_dock::usb::{
     ControlOutcome as Reply, DeviceInfo, LinkEvent, SetupPacket, UsbDevice, VirtualDevice,
@@ -48,12 +49,25 @@ pub(super) fn handle(slot: &mut Option<Pad>, generation: u32, frame: Up, out: &O
                 {
                     return;
                 }
+                let audio_guard = audio_guard::AudioDefaultGuard::capture();
                 match super::dock::get().and_then(|dock| dock.plug(&d)) {
                     Ok(_plugged) => {
                         d.device().send(Down::Attached);
-                        while closed.recv_timeout(Duration::from_secs(1))
-                            == Err(mpsc::RecvTimeoutError::Timeout)
-                        {
+                        let attached_at = std::time::Instant::now();
+                        loop {
+                            let timeout = if attached_at.elapsed() < Duration::from_secs(10) {
+                                Duration::from_millis(200)
+                            } else {
+                                Duration::from_secs(1)
+                            };
+                            if closed.recv_timeout(timeout)
+                                != Err(mpsc::RecvTimeoutError::Timeout)
+                            {
+                                break;
+                            }
+                            if attached_at.elapsed() < Duration::from_secs(10) {
+                                audio_guard.restore_if_hijacked();
+                            }
                             if !d.is_connected() {
                                 d.device().send(Down::Failed);
                                 break;
@@ -120,6 +134,22 @@ struct Device {
     state: Mutex<State>,
 }
 
+fn safe_feature_len(id: u8) -> Option<usize> {
+    match id {
+        0x08 => Some(48),
+        0x0a => Some(27),
+        0x21 => Some(5),
+        0x22 => Some(64),
+        0x81 => Some(64),
+        0x82 => Some(10),
+        0x83 => Some(64),
+        0x84 => Some(64),
+        0x85 => Some(3),
+        0xa0 => Some(2),
+        _ => None,
+    }
+}
+
 struct State {
     input: [u8; 64],
     fresh: bool,
@@ -128,6 +158,8 @@ struct State {
     recording: bool,
     speaker: Volume,
     microphone: Volume,
+    audio_ctrl: [u8; 5],
+    diag_cmd: [u8; 2],
 }
 
 #[derive(Default)]
@@ -198,6 +230,8 @@ impl Device {
                 recording: false,
                 speaker: Volume::default(),
                 microphone: Volume::default(),
+                audio_ctrl: [0x21, 0, 0, 0, 0],
+                diag_cmd: [0, 0],
             }),
         }
     }
@@ -231,15 +265,64 @@ impl UsbDevice for Device {
             (0x81, 6, 0x2100) => data(reply, &descriptors::HID),
             (0x81, 6, 0x2200) => data(reply, &descriptors::report()),
             (0xa1, 1, 0x101) => data(reply, &self.state.lock().unwrap().input),
-            (0xa1, 1, 0x300..=0x3ff) => self
-                .features
-                .iter()
-                .find(|f| f[0] == s.value_low())
-                .map_or(Reply::Stall, |f| data(reply, f)),
+            (0xa1, 1, 0x300..=0x3ff) => {
+                let id = s.value_low();
+                if let Some(f) = self.features.iter().find(|f| f[0] == id) {
+                    data(reply, f)
+                } else if id == 0x21 {
+                    data(reply, &self.state.lock().unwrap().audio_ctrl)
+                } else if id == 0x81 {
+                    let st = self.state.lock().unwrap();
+                    let mut buf = [0u8; 64];
+                    buf[0] = 0x81;
+                    buf[1] = st.diag_cmd[0];
+                    buf[2] = st.diag_cmd[1];
+                    buf[3] = 0x02;
+                    data(reply, &buf)
+                } else if let Some(len) = safe_feature_len(id) {
+                    let mut buf = vec![0u8; len];
+                    buf[0] = id;
+                    data(reply, &buf)
+                } else {
+                    Reply::Stall
+                }
+            }
             (0x21, 9, 0x202) if self.on_out(3, payload) => Reply::Ack,
+            (0x21, 9, 0x300..=0x3ff) => {
+                let id = s.value_low();
+                match id {
+                    0x80 => {
+                        let mut st = self.state.lock().unwrap();
+                        if payload.len() >= 3 {
+                            st.diag_cmd = [payload[1], payload[2]];
+                        }
+                        Reply::Ack
+                    }
+                    0x21 if payload.len() >= 5 => {
+                        let mut st = self.state.lock().unwrap();
+                        st.audio_ctrl.copy_from_slice(&payload[..5]);
+                        st.audio_ctrl[0] = 0x21;
+                        Reply::Ack
+                    }
+                    _ if safe_feature_len(id).is_some() => Reply::Ack,
+                    _ => Reply::NotHandled,
+                }
+            }
             (0x21, 10, _) => Reply::Ack,
+            (0x21, 11, _) => Reply::Ack,
             (0xa1, 2, _) => data(reply, &[0]),
-            _ => Reply::NotHandled,
+            (0xa1, 3, _) => data(reply, &[1]),
+            _ => {
+                tracing::debug!(
+                    request_type = s.request_type,
+                    request = s.request,
+                    value = s.value,
+                    index = s.index,
+                    len = payload.len(),
+                    "unhandled DualSense HID control request"
+                );
+                Reply::NotHandled
+            }
         }
     }
 
@@ -369,6 +452,39 @@ mod tests {
         }
         let write = SetupPacket::from_bytes([0x21, 9, 0xf0, 3, 3, 0, 64, 0]);
         assert_eq!(d.control(&write, &[0xf0; 64], &mut []), Reply::NotHandled);
+        let get_f0 = SetupPacket::from_bytes([0xa1, 1, 0xf0, 3, 3, 0, 64, 0]);
+        assert_eq!(d.control(&get_f0, &[], &mut buf[..64]), Reply::Stall);
+    }
+
+    #[test]
+    fn safe_feature_reports_and_diagnostics() {
+        let (p, ..) = pad();
+        let d = p.as_ref().unwrap().device.device();
+        let mut buf = [0u8; 64];
+
+        let get_21 = SetupPacket::from_bytes([0xa1, 1, 0x21, 3, 3, 0, 5, 0]);
+        assert_eq!(d.control(&get_21, &[], &mut buf[..5]), Reply::Data(5));
+        assert_eq!(&buf[..5], &[0x21, 0, 0, 0, 0]);
+
+        let set_21 = SetupPacket::from_bytes([0x21, 9, 0x21, 3, 3, 0, 5, 0]);
+        assert_eq!(d.control(&set_21, &[0x21, 1, 2, 3, 4], &mut []), Reply::Ack);
+        assert_eq!(d.control(&get_21, &[], &mut buf[..5]), Reply::Data(5));
+        assert_eq!(&buf[..5], &[0x21, 1, 2, 3, 4]);
+
+        let set_80 = SetupPacket::from_bytes([0x21, 9, 0x80, 3, 3, 0, 64, 0]);
+        let mut cmd = [0u8; 64];
+        cmd[0] = 0x80;
+        cmd[1] = 0x09;
+        cmd[2] = 0x02;
+        assert_eq!(d.control(&set_80, &cmd, &mut []), Reply::Ack);
+
+        let get_81 = SetupPacket::from_bytes([0xa1, 1, 0x81, 3, 3, 0, 64, 0]);
+        assert_eq!(d.control(&get_81, &[], &mut buf), Reply::Data(64));
+        assert_eq!(&buf[..4], &[0x81, 0x09, 0x02, 0x02]);
+
+        let get_22 = SetupPacket::from_bytes([0xa1, 1, 0x22, 3, 3, 0, 64, 0]);
+        assert_eq!(d.control(&get_22, &[], &mut buf), Reply::Data(64));
+        assert_eq!(buf[0], 0x22);
     }
 
     #[test]
