@@ -379,6 +379,8 @@ struct Desktop {
     presence: ending::Slot,
     /// 控制端的手柄（见 [`gamepad`]）
     gamepads: Gamepads,
+    #[cfg(windows)]
+    dualsense: Option<super::dualsense::Pad>,
     /// 这台电脑能不能接手柄变了
     gamepad_changes: watch::Receiver<gamepad::Status>,
     /// 告诉过控制端的（一样的不再发）
@@ -461,6 +463,8 @@ impl Desktop {
                 _ => None,
             },
             identity: None,
+            #[cfg(windows)]
+            dualsense: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
             gamepad_sent: None,
@@ -629,6 +633,16 @@ impl Desktop {
         let (state, detail) = status.clone();
         info!(session_id = self.session_id, ?state, ?detail, "gamepads");
         self.out.send(&HostMsg::Gamepad { state, detail })?;
+        #[cfg(windows)]
+        if state == airhand_proto::session::GamepadSupport::Ready
+            && self.extension.is_none()
+            && !self.view_only
+        {
+            self.out.send(&HostMsg::DualSense(
+                0,
+                airhand_proto::session::DualSenseDown::Available,
+            ))?;
+        }
         self.gamepad_sent = Some(status);
         Ok(())
     }
@@ -910,6 +924,10 @@ impl Desktop {
             self.mic.sent = None;
             self.gamepads = Gamepads::new(self.controller, self.session_id, self.out.clone());
             gamepad::ended(self.session_id, true);
+            #[cfg(windows)]
+            {
+                self.dualsense = None;
+            }
             self.gamepad_sent = None;
             self.privacy_at_start = false;
             self.privacy_sent = None;
@@ -1180,6 +1198,19 @@ impl Platform for Desktop {
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
             Request::Camera(_) | Request::CameraFrame { .. }
                 if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
+            #[cfg(windows)]
+            Request::DualSense(generation, frame)
+                if self.injector.is_some() && !self.view_only && self.extension.is_none() =>
+            {
+                if matches!(frame, airhand_proto::session::DualSenseUp::Open { .. }) {
+                    let remove: Vec<_> = (0..airhand_proto::session::MAX_GAMEPADS)
+                        .map(|pad| InputEvent::GamepadRemoved { pad })
+                        .collect();
+                    self.gamepads.handle(&remove);
+                }
+                super::dualsense::handle(&mut self.dualsense, generation, frame, &self.out);
+            }
+            Request::DualSense(..) => {}
             Request::Camera(0) => self.camera = None,
             Request::Camera(generation) => {
                 if self.camera.is_none() {
@@ -1201,6 +1232,10 @@ impl Platform for Desktop {
             Request::Input(mut events) => {
                 // 手柄不经过注入线程（那里可能正慢慢地输入一长段文字），直接交给虚拟手柄；"释放所有按键"两边都要
                 if gamepad::involves_gamepads(&events) {
+                    #[cfg(windows)]
+                    if self.dualsense.is_some() {
+                        events.retain(|e| !matches!(e, InputEvent::Gamepad { .. }));
+                    }
                     self.gamepads.handle(&events);
                     events.retain(|e| {
                         !matches!(
@@ -1530,6 +1565,10 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        #[cfg(windows)]
+        {
+            self.dualsense = None;
+        }
         self.annotations = Annotations::default();
         self.camera = None;
         if let Some(injector) = &mut self.injector {

@@ -175,6 +175,7 @@ pub enum Request {
     Mic(bool),
     /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
     Camera(u32),
+    DualSense(u32, airhand_proto::session::DualSenseUp),
     CameraFrame {
         generation: u32,
         jpeg: bytes::Bytes,

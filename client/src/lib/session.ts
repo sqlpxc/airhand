@@ -277,6 +277,12 @@ export class RemoteSession implements GamepadTarget {
   gamepadDetail: string | null = null;
   /** 把本机的手柄插到对方电脑上（用户开关，默认开；实际只在正在操作的会话上） */
   gamepadEnabled = true;
+  dualSenseAvailable = false;
+  dualSenseEnabled = false;
+  dualSenseMic = false;
+  dualSenseAttached = false;
+  dualSenseError: string | null = null;
+  private dualSenseGeneration = 0;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
@@ -599,6 +605,8 @@ export class RemoteSession implements GamepadTarget {
     this.extensionRotatable = this.extensionShared = false;
     this.extensionPositionSupported = false;
     // 手柄也是：对方说了能接才发
+    this.dualSenseAvailable = this.dualSenseEnabled = this.dualSenseMic = this.dualSenseAttached = false;
+    this.dualSenseError = null;
     this.gamepadState = null;
     this.gamepadDetail = null;
     this.gamepadTold = false;
@@ -968,11 +976,20 @@ export class RemoteSession implements GamepadTarget {
         this.applyCursor();
         break;
       }
+      case "dualSense":
+        if (this.viewOnly || this.mode !== "desktop") return;
+        if (!ev.generation) this.dualSenseAvailable = true;
+        else if (this.dualSenseEnabled && ev.generation === this.dualSenseGeneration) {
+          if (ev.error) this.failDualSense(ev.error);
+          else this.dualSenseAttached = true;
+        }
+        break;
       case "gamepad": {
         if (this.viewOnly) return;
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
         this.gamepadDetail = ev.detail;
+        if (this.dualSenseEnabled && ev.state !== "ready") this.failDualSense("USB/IP");
         // 刚能接（例如对方刚装好驱动）：把手柄现在的样子完整地发一遍，之前没发出去的也在里面
         if (!could && this.gamepadSendable) {
           if (this.notice?.kind === "gamepadUnavailable") this.notice = null;
@@ -983,7 +1000,7 @@ export class RemoteSession implements GamepadTarget {
       }
       case "rumble":
         if (this.viewOnly) return;
-        gamepads.rumble(this, ev.pad, ev.large, ev.small);
+        if (!this.dualSenseEnabled) gamepads.rumble(this, ev.pad, ev.large, ev.small);
         return;
       case "clipboardFiles":
         if (this.viewOnly) return;
@@ -1716,6 +1733,10 @@ export class RemoteSession implements GamepadTarget {
   setGamepadEnabled(v: boolean) {
     if (this.viewOnly || this.gamepadEnabled === v) return;
     this.gamepadEnabled = v;
+    if (!v && this.dualSenseEnabled) {
+      this.stopDualSense();
+      if (this.gamepadClaimed) gamepads.claim(this);
+    }
     if (!v && this.gamepadState !== null) {
       this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
     }
@@ -1723,9 +1744,43 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  setDualSense(on: boolean, microphone = false) {
+    if (on && (!this.gamepadClaimed || !this.gamepadEnabled || !this.dualSenseAvailable ||
+        this.gamepadState !== "ready" || this.sid === null)) return;
+    this.stopDualSense();
+    this.dualSenseError = null;
+    if (on && this.sid !== null) {
+      gamepads.release(this);
+      this.dualSenseEnabled = true;
+      this.dualSenseMic = microphone;
+      this.enqueue(Array.from({ length: MAX_PADS }, (_, pad) => ({ type: "gamepadRemoved", pad }) as const), true);
+      const generation = this.dualSenseGeneration = (this.dualSenseGeneration + 1) >>> 0 || 1;
+      void this.link.command({ cmd: "dualSense", sid: this.sid, generation, microphone }).catch(() => {
+        if (this.dualSenseEnabled && generation === this.dualSenseGeneration) {
+          this.failDualSense("USB/IP");
+          this.emit();
+        }
+      });
+    } else if (this.gamepadClaimed) gamepads.claim(this);
+    this.emit();
+  }
+
+  private stopDualSense() {
+    if (this.dualSenseEnabled && this.sid !== null) {
+      this.command({ cmd: "dualSense", sid: this.sid, generation: 0, microphone: false });
+    }
+    this.dualSenseEnabled = this.dualSenseMic = this.dualSenseAttached = false;
+  }
+
+  private failDualSense(error: string) {
+    this.stopDualSense();
+    this.dualSenseError = error;
+    if (this.gamepadClaimed) gamepads.claim(this);
+  }
+
   /** 本机的手柄发得过去：开关打开着，对方能接（插不上的也发：对方在用到时再试） */
   get gamepadSendable(): boolean {
-    return this.gamepadEnabled && (this.gamepadState === "ready" || this.gamepadState === "failed");
+    return this.gamepadEnabled && !this.dualSenseEnabled && (this.gamepadState === "ready" || this.gamepadState === "failed");
   }
 
   /**
@@ -1734,6 +1789,7 @@ export class RemoteSession implements GamepadTarget {
    */
   private syncGamepads() {
     const want = !this.viewOnly && !this.annotating && this.foreground && this.interactive && this.sid !== null && !this.disposed && this.gamepadState !== null;
+    if (!want) this.stopDualSense();
     if (want === this.gamepadClaimed) return;
     this.gamepadClaimed = want;
     if (want) gamepads.claim(this);
@@ -1742,6 +1798,7 @@ export class RemoteSession implements GamepadTarget {
 
   /** 本机手柄的输入（GamepadHub 只在这个会话是正在操作的那个时交过来） */
   gamepadInput(events: InputEvent[], urgent: boolean) {
+    if (this.dualSenseEnabled) return;
     if (this.gamepadSendable) {
       this.enqueue(events, urgent);
       return;

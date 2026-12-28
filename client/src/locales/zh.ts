@@ -749,6 +749,13 @@ export default {
   "privacy.unavailableMac": "对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand",
 
   // 手柄：这里接着的手柄插到对方电脑上，成为虚拟的 Xbox 360 手柄（见 lib/gamepad.ts）
+  "gamepad.native": "DualSense 原生 USB（实验性）",
+  "gamepad.nativeHint": "仅接一只标准版 DualSense。开启后暂停 Xbox 360 兼容模式，离开当前连接时关闭。",
+  "gamepad.mic": "转发手柄麦克风",
+  "gamepad.micHint": "切换时会重新连接手柄。开启后，远程电脑上的应用可以录音。",
+  "gamepad.connected": "Windows 已接入 DualSense",
+  "gamepad.connecting": "正在连接 DualSense…",
+  "gamepad.nativeError": "原生连接失败（{detail}），已恢复 Xbox 360 模式。请检查 USB 数据线、权限和驱动后重试。",
   "gamepad.send": "把手柄插到对方电脑上",
   "gamepad.ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上（正在查看这个连接时），游戏可以让它震动",
   "gamepad.noDriverWindows": "对方电脑要先装手柄驱动 usbip-win2：在那台电脑上重新运行 Airhand 的安装程序，选择安装它（也可以从 github.com/vadimgrn/usbip-win2/releases 下载），不用重启 Airhand",

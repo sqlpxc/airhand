@@ -370,7 +370,9 @@ impl Sender {
         if self.view_only()
             && matches!(
                 msg,
-                ControllerMsg::Input { .. } | ControllerMsg::Annotate { .. }
+                ControllerMsg::Input { .. }
+                    | ControllerMsg::Annotate { .. }
+                    | ControllerMsg::DualSense(..)
             )
         {
             return Ok(());
@@ -389,6 +391,9 @@ impl Sender {
                 [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
+            ControllerMsg::DualSense(_, airhand_proto::session::DualSenseUp::Input(_)) => {
+                (Kind::Input, (0, 0), 0)
+            }
             ControllerMsg::Annotate { .. } => (Kind::Annotation, (0, 0), 0),
             _ => (Kind::Command, (0, 0), 0),
         };

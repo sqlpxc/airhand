@@ -75,6 +75,7 @@
 //! 会话断了照常重连，带着 [`SessionEvent::TerminalOpened`] 给的 `token` 和收到了哪里再开，就接回原来的终端。
 
 mod cursor;
+pub mod dualsense;
 mod link;
 mod queue;
 mod receiver;
@@ -262,6 +263,12 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 本机选择 USB DualSense 和是否允许录音。代号 0 关闭。
+    DualSense {
+        sid: u32,
+        generation: u32,
+        microphone: bool,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
@@ -389,6 +396,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
             | Command::ViewOnly { sid, .. }
+            | Command::DualSense { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Camera { sid, .. }
             | Command::Annotate { sid, .. }
@@ -474,6 +482,7 @@ struct Live {
 }
 
 struct SessionHandle {
+    ui: std::sync::Weak<dyn SessionUi>,
     tx: queue::Sender,
     terminal: bool,
     /// 大块通道（剪贴板）：编码好的消息
@@ -805,6 +814,7 @@ impl ControllerService {
             }
             Frontend::Browser => (session::Mode::Browser, None),
         };
+        let weak_ui = Arc::downgrade(&ui);
         let io = session::SessionIo {
             control: link.control,
             bulk: (link.bulk.0, bulk_rx, link.bulk.1),
@@ -840,6 +850,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                ui: weak_ui,
                 tx,
                 terminal,
                 bulk: bulk_tx,
@@ -936,6 +947,24 @@ impl ControllerService {
                     return Ok(());
                 }
                 (sid, ControllerMsg::VirtualLayout(monitors))
+            }
+            Command::DualSense {
+                sid,
+                generation,
+                microphone,
+            } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if let Some(ui) = s.ui.upgrade()
+                    && let Some(port) = ui.dualsense()
+                {
+                    if generation == 0 {
+                        port.stop();
+                    } else if !s.tx.view_only() && !s.terminal {
+                        port.start(s, generation, microphone)?;
+                    }
+                }
+                return Ok(());
             }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();

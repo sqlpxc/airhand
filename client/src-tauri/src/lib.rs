@@ -26,6 +26,8 @@ mod clipfiles;
 mod config;
 mod console;
 mod devices;
+#[cfg(target_os = "macos")]
+mod dualsense;
 #[cfg(test)]
 mod e2e;
 mod ephemeral;

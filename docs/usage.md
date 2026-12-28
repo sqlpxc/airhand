@@ -540,6 +540,20 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
 - **On-screen gamepad** (Android, iPhone / iPad): game keys can have gamepad buttons and sticks (the Gamepad (Xbox) template is a whole Xbox 360 controller). They count as one more gamepad of the phone: plugged in with its own number the first time you press one, unplugged when you turn game keys off or switch to a layout without them. When a game makes it vibrate, the phone vibrates (not if Vibrate on press is off in the layout). The switch above covers it too. See [Android → Game keys](android.md#game-keys)
 - Up to four gamepads per controller. Buttons map by position (A at the bottom, as on an Xbox pad), whatever the labels on yours. When a gamepad is unplugged here, the remote one is unplugged too. If the connection drops, the remote gamepads stay plugged for 30 seconds so a reconnect doesn't make the game see them disconnect; disconnecting unplugs them right away
 
+#### Native DualSense USB (experimental)
+
+Use builds containing this feature on **both** the macOS desktop controller and Windows host. Xbox 360 compatibility remains the default.
+
+1. Install usbip-win2 on Windows. Connect one standard DualSense (`054C:0CE6`) to the Mac using a USB data cable. Bluetooth, Edge and multiple DualSense controllers are unsupported.
+2. In an interactive desktop session, open the gamepad menu and enable **Native DualSense USB**. If the option is missing, check both builds, the Windows driver and control permissions.
+3. Wait for attachment before launching the game. Check `joy.cpl`, hardware ID `VID_054C&PID_0CE6` in Device Manager and both audio endpoints in Sound settings. Leave the playback endpoint enabled for four-channel haptics. Check other remapping software if the game only sees Xbox.
+4. **Forward controller microphone** defaults to off. Changing it reconnects the device. With consent, the Mac requests microphone permission and captures the controller input when Windows opens the recording interface. Otherwise Windows receives silence.
+5. Native mode suspends all Xbox mappings for this session. Turning it off, switching away, entering view-only mode, disconnecting or a device error ends native forwarding. Enable it again to resume.
+
+Windows emulates a fixed wired DualSense composite device. The Mac uses IOHID and Core Audio. The session carries input reports (including motion and touch), output reports (including triggers and lights), read-only calibration, pairing information including device identifiers, firmware version, and 48 kHz PCM. Four-channel playback and stereo capture use about 3.1 and 1.5 Mbit/s respectively before overhead.
+
+This game-oriented bridge excludes arbitrary USB requests, firmware updates, pairing changes and vendor maintenance commands. Support depends on the game. Compare against a local Windows USB connection in the same title, checking touch, gyro, both adaptive triggers, detailed haptics, LEDs, speaker, headset insertion and microphone. Switch back and check for duplicate input.
+
 ### Remote app
 
 From the desktop or web console, control **one already-open window** on a Windows host. Both ends need an updated Airhand. The host needs Windows 10 (1903 or later) or 11 with Windows Graphics Capture support. Both installation types work. Sign in to Windows and unlock the host desktop first. Window capture runs as the signed-in user even with an all-users installation.

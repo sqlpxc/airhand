@@ -734,6 +734,13 @@ const en: Record<MsgKey, Msg> = {
   // The remote computer is a Mac: its displays are blanked and covered, no virtual display (see client/src-tauri/src/host/virtual_display/curtain.rs)
   "privacy.offMac": "Blanks all of the remote Mac's displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect",
   "privacy.startingMac": "Turning on",
+  "gamepad.native": "Native DualSense USB (experimental)",
+  "gamepad.nativeHint": "Connect one standard DualSense. Pauses Xbox 360 mode and turns off when you leave this session.",
+  "gamepad.mic": "Forward controller microphone",
+  "gamepad.micHint": "Reconnects the controller. Remote applications can record while enabled.",
+  "gamepad.connected": "DualSense attached to Windows",
+  "gamepad.connecting": "Connecting DualSense…",
+  "gamepad.nativeError": "Connection failed ({detail}). Xbox 360 mode restored. Check the USB cable, permissions and driver, then retry.",
   "gamepad.send": "Plug gamepads into the remote computer",
   "gamepad.ready": "Each gamepad connected here shows up on the remote computer as an Xbox 360 controller while you're viewing this connection. Games can make it vibrate",
   "gamepad.noDriverWindows": "The remote computer needs the gamepad driver usbip-win2: run the Airhand installer there again and choose to install it (or get it from github.com/vadimgrn/usbip-win2/releases). No need to restart Airhand",

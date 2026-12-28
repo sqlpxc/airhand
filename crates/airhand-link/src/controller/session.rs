@@ -221,6 +221,10 @@ impl AckState {
 ///
 /// 返回 `Err` 表示界面已经不在了（窗口关了、浏览器断开了），会话随之结束。
 pub trait SessionUi: Send + Sync + 'static {
+    fn dualsense(&self) -> Option<&super::dualsense::Port> {
+        None
+    }
+
     /// 本进程的播放器可以直接接收已校验、排好序的视频包（不得在这里等解码）。
     /// 接收后由会话立即确认；未接管时原封不动地退回，仍走 `packet` 和界面的确认。
     fn native_video(&self, _header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
@@ -358,6 +362,8 @@ pub enum SessionEvent {
     },
     /// 第 `pad` 个手柄该怎么震（大马达、小马达，0-255），直到下一次；都是 0 是停下
     Rumble { pad: u8, large: u8, small: u8 },
+    /// USB DualSense 原生模式。代号 0 是本机和对方都支持，非零是挂载结果。
+    DualSense { generation: u32, error: Option<String> },
     /// 终端会话握手确认后，可接回的终端（没有时也会收到空列表）
     TerminalAvailable { terminals: Vec<AvailableTerminal> },
     /// 终端开好了 / 接回来了（`resumed`，见 `airhand_proto::terminal`）。`token`：断线重连之后接回它用的
@@ -879,6 +885,9 @@ pub(super) async fn run(
                     if on {
                         remote.lock().unwrap().take();
                         camera.request(0);
+                        if let Some(port) = out.dualsense() {
+                            port.stop();
+                        }
                     }
                     let _ = out.event(SessionEvent::ViewOnly { on, locked });
                 }
@@ -1028,6 +1037,13 @@ pub(super) async fn run(
                         shared,
                         position,
                     });
+                }
+                HostMsg::DualSense(generation, frame) => {
+                    if !control_tx.view_only()
+                        && let Some(port) = out.dualsense()
+                    {
+                        port.receive(generation, frame, out.as_ref());
+                    }
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）

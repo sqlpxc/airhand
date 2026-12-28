@@ -131,6 +131,8 @@ pub struct Setup {
     pub session: Option<fn() -> SessionGuard>,
     /// 桌面版可选的本机视频输出。每条控制台连接独立，不能跨服务器按 ch 找画面。
     pub video: Option<Arc<dyn NativeVideo>>,
+    /// 可选的本机 USB 手柄驱动。每个连接独立，浏览器不提供。
+    pub dualsense: Option<crate::controller::dualsense::Driver>,
     /// 仍用 WebView 显示，但由本机解开特定格式。网页控制台不启用，避免原始像素上网。
     pub local_decode: Option<LocalDecode>,
 }
@@ -445,6 +447,7 @@ where
         clipboard: setup.clipboard,
         session: setup.session,
         video: setup.video,
+        dualsense: setup.dualsense,
         local_decode: setup.local_decode,
         tasks: JoinSet::new(),
     };
@@ -577,6 +580,7 @@ impl Outbox {
 
 /// 一个会话的输出：带上控制台选的 `ch` 发给控制台
 struct ConsoleUi {
+    dualsense: Option<crate::controller::dualsense::Port>,
     ch: u32,
     out: Outbox,
     video: Option<Arc<dyn NativeVideo>>,
@@ -595,6 +599,10 @@ impl Drop for ConsoleUi {
 }
 
 impl SessionUi for ConsoleUi {
+    fn dualsense(&self) -> Option<&crate::controller::dualsense::Port> {
+        self.dualsense.as_ref()
+    }
+
     fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
         match &self.video {
             Some(video) if header.stream == 0 => video.submit(self.ch, header, packet),
@@ -634,6 +642,7 @@ impl SessionUi for ConsoleUi {
 type RemoteFiles = Arc<Mutex<HashMap<(u32, u32), Arc<tokio::sync::Mutex<RemoteFile>>>>>;
 
 struct Console {
+    dualsense: Option<crate::controller::dualsense::Driver>,
     svc: Arc<ControllerService>,
     /// 控制台这边复制的文件：被控端来取时问控制台
     local: Arc<LocalLink>,
@@ -855,6 +864,7 @@ impl Console {
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
                 let video = self.video.clone();
+                let dualsense = self.dualsense.map(crate::controller::dualsense::Port::new);
                 let local_decode = self.local_decode;
                 self.tasks.spawn(async move {
                     let ui = Arc::new(ConsoleUi {
@@ -863,6 +873,7 @@ impl Console {
                         video,
                         local_decode,
                         decoders: Mutex::default(),
+                        dualsense,
                         _guard: guard,
                     });
                     let r = svc.connect(&code, opts, ui, frontend).await;
@@ -1134,6 +1145,7 @@ mod tests {
             ch: 37,
             out,
             video: None,
+            dualsense: None,
             local_decode: Some(LocalDecode {
                 codec: Codec::Riv,
                 open: || {
@@ -1181,6 +1193,7 @@ mod tests {
             ch: 7,
             out,
             video: None,
+            dualsense: None,
             local_decode: None,
             decoders: Mutex::default(),
             _guard: None,
@@ -1452,6 +1465,7 @@ mod tests {
             clipboard: None,
             session: None,
             video: None,
+            dualsense: None,
             local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
@@ -1537,6 +1551,7 @@ mod tests {
             clipboard: None,
             session: Some(guard),
             video: None,
+            dualsense: None,
             local_decode: None,
         };
         let served = tokio::spawn(serve(pipe, setup));

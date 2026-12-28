@@ -93,6 +93,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
           : c.cmd === "virtualLayout" ? [c.cmd, c.sid, plain(c.monitors)]
           : c.cmd === "mic" || c.cmd === "audio" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "dualSense" ? [c.cmd, c.sid, c.generation, c.microphone]
           : c.cmd === "camera" ? [c.cmd, c.sid, c.generation]
           : c.cmd === "annotate" ? [c.cmd, c.sid, c.generation, plain(c.action)]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
@@ -1900,6 +1901,41 @@ test("后台会话断开或重连时，独立窗口不等主画面重新挂载�
     assert.deepEqual(rendered.at(-1), ["default", false]);
     s.dispose();
   }
+});
+
+test("DualSense USB requires capability and consent, suppresses Xbox, rejects old generations and stops on blur", () => {
+  const h = sessionHarness();
+  const s = h.session;
+  const sent: any[] = [];
+  Object.assign(s, {
+    sid: 7, foreground: true, interactive: true, gamepadState: "ready", gamepadEnabled: true,
+    gamepadClaimed: true, dualSenseGeneration: 0, hostPlatform: "windows",
+    input: { enqueue: (events: any[]) => sent.push(plain(events)), releaseAll() {}, interactive: true },
+    layout() {},
+  });
+  const commands = () => h.calls.filter(c => c[0] === "dualSense");
+  const status = (generation: number, error: string | null = null) => s.onEvent({ type: "dualSense", generation, error });
+  s.setDualSense(true);
+  assert.deepEqual(commands(), []);
+  status(0);
+  s.setDualSense(true);
+  assert.deepEqual(commands(), [["dualSense", 7, 1, false]]);
+  assert.deepEqual(sent[0], [0, 1, 2, 3].map(pad => ({ type: "gamepadRemoved", pad })));
+  s.gamepadInput([{ type: "gamepad", pad: 0, buttons: 1 }], true);
+  assert.equal(sent.length, 1);
+  status(1);
+  assert.equal(s.dualSenseAttached, true);
+  s.setDualSense(true, true);
+  assert.deepEqual(commands().slice(-2), [["dualSense", 7, 0, false], ["dualSense", 7, 2, true]]);
+  status(1, "late");
+  assert.equal(s.dualSenseEnabled, true);
+  status(2, "USB/IP");
+  assert.equal(s.gamepadSendable, true);
+  assert.equal(s.dualSenseMic, false);
+  s.setDualSense(true);
+  s.setInteractive(false);
+  assert.equal(s.dualSenseEnabled, false);
+  assert.deepEqual(commands().at(-1), ["dualSense", 7, 0, false]);
 });
 
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {

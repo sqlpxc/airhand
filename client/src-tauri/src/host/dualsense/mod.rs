@@ -1,0 +1,432 @@
+//! One wired DualSense per desktop session. The USB/IP clock runs locally;
+//! no control or isochronous transfer waits for a network round trip.
+mod descriptors;
+use airhand_dock::usb::{
+    ControlOutcome as Reply, DeviceInfo, LinkEvent, SetupPacket, UsbDevice, VirtualDevice,
+};
+use airhand_link::host::Outbox;
+use airhand_proto::session::{DualSenseDown as Down, DualSenseUp as Up, HostMsg};
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, mpsc},
+    time::Duration,
+};
+
+pub(super) struct Pad {
+    device: VirtualDevice<Device>,
+    // Disconnect wakes the worker, which owns and drops the blocking USB lease.
+    _lease: mpsc::Sender<()>,
+}
+
+pub(super) fn handle(slot: &mut Option<Pad>, generation: u32, frame: Up, out: &Outbox) {
+    if generation == 0 {
+        return;
+    }
+    if let Up::Open {
+        calibration,
+        pairing,
+        firmware,
+    } = frame
+    {
+        if slot.is_some() {
+            return;
+        }
+        let features = [calibration, pairing, firmware];
+        if !valid_features(&features) {
+            let _ = out.send(&HostMsg::DualSense(generation, Down::Failed));
+            return;
+        }
+        let device = VirtualDevice::new(Device::new(generation, out.clone(), features));
+        let d = device.clone();
+        let (lease, closed) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("airhand-dualsense-usb".into())
+            .spawn(move || {
+                if closed
+                    .try_recv()
+                    .is_err_and(|e| e == mpsc::TryRecvError::Disconnected)
+                {
+                    return;
+                }
+                match super::dock::get().and_then(|dock| dock.plug(&d)) {
+                    Ok(_plugged) => {
+                        d.device().send(Down::Attached);
+                        while closed.recv_timeout(Duration::from_secs(1))
+                            == Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            if !d.is_connected() {
+                                d.device().send(Down::Failed);
+                                break;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "DualSense USB/IP attach failed");
+                        d.device().send(Down::Failed);
+                    }
+                }
+            })
+            .is_ok()
+        {
+            *slot = Some(Pad {
+                device,
+                _lease: lease,
+            });
+        } else {
+            device.device().send(Down::Failed);
+        }
+        return;
+    }
+    let Some(pad) = slot
+        .as_ref()
+        .filter(|p| p.device.device().generation == generation)
+    else {
+        return;
+    };
+    let device = pad.device.device();
+    match frame {
+        Up::Close => *slot = None,
+        Up::Input(data) if data.len() == 64 && data[0] == 1 => {
+            let mut state = device.state.lock().unwrap();
+            state.input.copy_from_slice(&data);
+            state.fresh = true;
+            drop(state);
+            pad.device.notify_in(0x84);
+        }
+        Up::Microphone(pcm) if pcm.len() <= 1920 && pcm.len() % 4 == 0 => {
+            let mut state = device.state.lock().unwrap();
+            if state.recording {
+                state.mic.extend(pcm);
+                let excess = state.mic.len().saturating_sub(192 * 48);
+                state.mic.drain(..excess);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn valid_features(features: &[Vec<u8>; 3]) -> bool {
+    features
+        .iter()
+        .zip([(5, 41), (9, 20), (32, 64)])
+        .all(|(b, (id, n))| b.len() == n && b[0] == id)
+}
+
+struct Device {
+    info: DeviceInfo,
+    features: [Vec<u8>; 3],
+    generation: u32,
+    out: Outbox,
+    state: Mutex<State>,
+}
+
+struct State {
+    input: [u8; 64],
+    fresh: bool,
+    playback: Vec<u8>,
+    mic: VecDeque<u8>,
+    recording: bool,
+    speaker: Volume,
+    microphone: Volume,
+}
+
+#[derive(Default)]
+struct Volume {
+    mute: bool,
+    db: i16,
+}
+
+fn data(reply: &mut [u8], bytes: &[u8]) -> Reply {
+    let n = bytes.len().min(reply.len());
+    reply[..n].copy_from_slice(&bytes[..n]);
+    Reply::Data(n)
+}
+
+impl Volume {
+    // UAC1 master mute / volume, in 1/256 dB units.
+    fn control(&mut self, s: &SetupPacket, payload: &[u8], reply: &mut [u8]) -> Reply {
+        const MIN: i16 = -64 * 256;
+        match (s.request_type, s.request, s.value) {
+            (0xa1, 0x81, 0x100) => data(reply, &[self.mute as u8]),
+            (0xa1, 0x81, 0x200) => data(reply, &self.db.to_le_bytes()),
+            (0xa1, 0x82, 0x200) => data(reply, &MIN.to_le_bytes()),
+            (0xa1, 0x83, 0x200) => data(reply, &[0, 0]),
+            (0xa1, 0x84, 0x200) => data(reply, &[0, 1]),
+            (0x21, 1, 0x100) if payload.len() == 1 => {
+                self.mute = payload[0] != 0;
+                Reply::Ack
+            }
+            (0x21, 1, 0x200) if payload.len() == 2 => {
+                self.db = i16::from_le_bytes([payload[0], payload[1]]).clamp(MIN, 0);
+                Reply::Ack
+            }
+            _ => Reply::NotHandled,
+        }
+    }
+
+    fn apply(&self, pcm: &mut [u8]) {
+        if self.mute {
+            pcm.fill(0);
+        } else if self.db != 0 {
+            let gain = 10f32.powf(self.db as f32 / 5120.0);
+            for sample in pcm.chunks_exact_mut(2) {
+                let v = i16::from_le_bytes([sample[0], sample[1]]);
+                sample.copy_from_slice(&((v as f32 * gain) as i16).to_le_bytes());
+            }
+        }
+    }
+}
+
+impl Device {
+    fn new(generation: u32, out: Outbox, features: [Vec<u8>; 3]) -> Self {
+        let mut input = [0; 64];
+        input[0] = 1;
+        input[1..5].fill(128);
+        input[8] = 8;
+        input[33] = 128;
+        input[37] = 128;
+        Self {
+            info: descriptors::info(),
+            features,
+            generation,
+            out,
+            state: Mutex::new(State {
+                input,
+                fresh: false,
+                playback: Vec::with_capacity(1920),
+                mic: VecDeque::with_capacity(192 * 58),
+                recording: false,
+                speaker: Volume::default(),
+                microphone: Volume::default(),
+            }),
+        }
+    }
+
+    fn send(&self, frame: Down) -> bool {
+        self.out
+            .send(&HostMsg::DualSense(self.generation, frame))
+            .is_ok()
+    }
+}
+
+impl UsbDevice for Device {
+    fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    fn control(&self, s: &SetupPacket, payload: &[u8], reply: &mut [u8]) -> Reply {
+        if s.index == 0x200 || s.index == 0x500 {
+            let mut st = self.state.lock().unwrap();
+            let volume = if s.index == 0x200 {
+                &mut st.speaker
+            } else {
+                &mut st.microphone
+            };
+            return volume.control(s, payload, reply);
+        }
+        if s.index != 3 {
+            return Reply::NotHandled;
+        }
+        match (s.request_type, s.request, s.value) {
+            (0x81, 6, 0x2100) => data(reply, &descriptors::HID),
+            (0x81, 6, 0x2200) => data(reply, &descriptors::report()),
+            (0xa1, 1, 0x101) => data(reply, &self.state.lock().unwrap().input),
+            (0xa1, 1, 0x300..=0x3ff) => self
+                .features
+                .iter()
+                .find(|f| f[0] == s.value_low())
+                .map_or(Reply::Stall, |f| data(reply, f)),
+            (0x21, 9, 0x202) if self.on_out(3, payload) => Reply::Ack,
+            (0x21, 10, _) => Reply::Ack,
+            (0xa1, 2, _) => data(reply, &[0]),
+            _ => Reply::NotHandled,
+        }
+    }
+
+    fn poll_in(&self, endpoint: u8, buf: &mut [u8]) -> Option<usize> {
+        let mut st = self.state.lock().unwrap();
+        if endpoint != 0x84 || !st.fresh || buf.len() < 64 {
+            return None;
+        }
+        buf[..64].copy_from_slice(&st.input);
+        st.fresh = false;
+        Some(64)
+    }
+
+    fn on_out(&self, endpoint: u8, bytes: &[u8]) -> bool {
+        endpoint == 3
+            && (48..=64).contains(&bytes.len())
+            && bytes[0] == 2
+            && self.send(Down::Output(bytes.to_vec()))
+    }
+
+    fn iso_out(&self, endpoint: u8, _: u64, bytes: &[u8]) {
+        if endpoint != 1 || bytes.len() > 392 || bytes.len() % 8 != 0 {
+            return;
+        }
+        let mut st = self.state.lock().unwrap();
+        st.playback.extend_from_slice(bytes);
+        if st.playback.len() >= 384 * 4 {
+            let mut block = std::mem::replace(&mut st.playback, Vec::with_capacity(1920));
+            st.speaker.apply(&mut block);
+            drop(st);
+            self.send(Down::Playback(block));
+        }
+    }
+
+    fn iso_in(&self, endpoint: u8, _: u64, buf: &mut [u8]) -> usize {
+        if endpoint != 0x82 {
+            return 0;
+        }
+        let mut st = self.state.lock().unwrap();
+        let n = buf.len().min(192) & !3;
+        for b in &mut buf[..n] {
+            *b = st.mic.pop_front().unwrap_or(0);
+        }
+        st.microphone.apply(&mut buf[..n]);
+        n
+    }
+
+    fn on_link(&self, event: LinkEvent) {
+        let mut st = self.state.lock().unwrap();
+        match event {
+            LinkEvent::AlternateSetting { interface: 1, .. } => {
+                st.playback.clear();
+                return;
+            }
+            LinkEvent::AlternateSetting {
+                interface: 2,
+                alternate,
+            } => st.recording = alternate == 1,
+            LinkEvent::Reset | LinkEvent::Configured(0) | LinkEvent::Disconnected => {
+                st.recording = false;
+                st.playback.clear();
+            }
+            _ => return,
+        }
+        st.mic.clear();
+        let recording = st.recording;
+        drop(st);
+        self.send(Down::Recording(recording));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airhand_link::host::queue;
+    use airhand_proto::{SessionLane, framing};
+
+    fn pad() -> (
+        Option<Pad>,
+        Outbox,
+        queue::LaneReceiver,
+        queue::LaneReceiver,
+    ) {
+        let (out, control, bulk) = queue::channel();
+        let features = [vec![5; 41], vec![9; 20], vec![32; 64]];
+        assert!(valid_features(&features));
+        let device = VirtualDevice::new(Device::new(7, out.clone(), features));
+        (
+            Some(Pad {
+                device,
+                _lease: mpsc::channel().0,
+            }),
+            out,
+            control,
+            bulk,
+        )
+    }
+
+    fn receive(rx: &mut queue::LaneReceiver, lane: SessionLane) -> Down {
+        let b = rx.try_recv().expect("missing USB output");
+        let msg: HostMsg = framing::decode_known(&b[framing::PREFIX..]).unwrap();
+        assert_eq!(msg.lane(), lane);
+        let HostMsg::DualSense(7, frame) = msg else {
+            panic!()
+        };
+        frame
+    }
+
+    #[test]
+    fn composite_enumeration_and_features() {
+        let (p, ..) = pad();
+        let d = p.as_ref().unwrap().device.device();
+        assert_eq!((d.info.vendor_id(), d.info.product_id()), (0x54c, 0xce6));
+        assert_eq!(d.info.num_interfaces(), 4);
+        assert_eq!(d.info.endpoint(1).unwrap().max_packet_size, 392);
+        assert_eq!(d.info.endpoint(0x82).unwrap().iso_period(), 8);
+        assert_eq!(d.info.endpoint(0x84).unwrap().interface, 3);
+        assert_eq!(d.info.endpoint(3).unwrap().interface, 3);
+        let mut buf = [0; 273];
+        let request = SetupPacket::from_bytes([0x81, 6, 0, 0x22, 3, 0, 17, 1]);
+        assert_eq!(d.control(&request, &[], &mut buf), Reply::Data(273));
+        assert_eq!(buf[272], 192);
+        for (id, n) in [(5, 41), (9, 20), (32, 64)] {
+            let get = SetupPacket::from_bytes([0xa1, 1, id, 3, 3, 0, 64, 0]);
+            assert_eq!(d.control(&get, &[], &mut buf[..64]), Reply::Data(n));
+            assert_eq!(buf[0], id);
+        }
+        let write = SetupPacket::from_bytes([0x21, 9, 0xf0, 3, 3, 0, 64, 0]);
+        assert_eq!(d.control(&write, &[0xf0; 64], &mut []), Reply::NotHandled);
+    }
+
+    #[test]
+    fn raw_hid_and_generation_isolation() {
+        let (mut p, out, mut control, _) = pad();
+        let device = p.as_ref().unwrap().device.clone();
+        let d = device.device();
+        let mut report: Vec<u8> = (1..=64).collect();
+        let mut buf = [0; 64];
+        handle(&mut p, 6, Up::Input(report.clone()), &out);
+        handle(&mut p, 7, Up::Input(vec![1; 65]), &out);
+        assert_eq!(d.poll_in(0x84, &mut buf), None);
+        handle(&mut p, 7, Up::Input(report.clone()), &out);
+        assert_eq!(d.poll_in(0x84, &mut buf), Some(64));
+        assert_eq!(&buf[..], report);
+        assert_eq!(d.poll_in(0x84, &mut buf), None);
+        assert!(!d.on_out(3, &report));
+        report[0] = 2;
+        assert!(d.on_out(3, &report));
+        assert_eq!(
+            receive(&mut control, SessionLane::Control),
+            Down::Output(report)
+        );
+        handle(&mut p, 6, Up::Close, &out);
+        assert!(p.is_some());
+        handle(&mut p, 7, Up::Close, &out);
+        assert!(p.is_none());
+    }
+
+    #[test]
+    fn four_channel_output_and_demand_gated_stereo_input() {
+        let (mut p, out, mut control, mut bulk) = pad();
+        let device = p.as_ref().unwrap().device.clone();
+        let d = device.device();
+        let pcm: Vec<u8> = (0..=255u8).cycle().take(384 * 4).collect();
+        for block in pcm.chunks(384) {
+            d.iso_out(1, 0, block);
+        }
+        assert_eq!(receive(&mut bulk, SessionLane::Bulk), Down::Playback(pcm));
+        let mut buf = [0; 196];
+        handle(&mut p, 7, Up::Microphone(vec![9; 192]), &out);
+        d.on_link(LinkEvent::AlternateSetting {
+            interface: 2,
+            alternate: 1,
+        });
+        assert_eq!(
+            receive(&mut control, SessionLane::Control),
+            Down::Recording(true)
+        );
+        assert_eq!(d.iso_in(0x82, 0, &mut buf), 192);
+        assert_eq!(buf, [0; 196]);
+        handle(&mut p, 7, Up::Microphone(vec![9; 192]), &out);
+        assert_eq!(d.iso_in(0x82, 0, &mut buf), 192);
+        assert_eq!(&buf[..192], &[9; 192]);
+        d.on_link(LinkEvent::Reset);
+        assert_eq!(
+            receive(&mut control, SessionLane::Control),
+            Down::Recording(false)
+        );
+    }
+}

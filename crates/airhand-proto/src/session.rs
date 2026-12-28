@@ -189,6 +189,45 @@ use crate::cbor::open_enum;
 use crate::files::FileMsg;
 use crate::terminal::{TermEvent, TermRequest};
 
+/// Standard USB DualSense only. Never accept descriptors or arbitrary control requests
+/// from a peer. Input/output include their HID report ID. Audio is interleaved
+/// little-endian signed PCM16, 48 kHz, up to 10 ms per message.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum DualSenseUp {
+    #[n(0)]
+    Open {
+        #[cbor(n(0), with = "minicbor::bytes")]
+        calibration: Vec<u8>,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        pairing: Vec<u8>,
+        #[cbor(n(2), with = "minicbor::bytes")]
+        firmware: Vec<u8>,
+    },
+    #[n(1)]
+    Input(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(2)]
+    Microphone(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(3)]
+    Close,
+}
+
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum DualSenseDown {
+    /// Generation zero only. Older clients ignore this new HostMsg.
+    #[n(0)]
+    Available,
+    #[n(1)]
+    Attached,
+    #[n(2)]
+    Failed,
+    #[n(3)]
+    Output(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(4)]
+    Playback(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(5)]
+    Recording(#[n(0)] bool),
+}
+
 /// 被控端 → 控制端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum HostMsg {
@@ -362,6 +401,9 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
+    /// USB DualSense 会话代号与数据。代号 0 只用于能力声明。
+    #[n(29)]
+    DualSense(#[n(0)] u32, #[n(1)] DualSenseDown),
     /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
     #[n(28)]
     VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
@@ -683,6 +725,8 @@ impl HostMsg {
     /// 这条消息走哪条通道（见模块说明的"走哪条通道"）
     pub fn lane(&self) -> SessionLane {
         match self {
+            HostMsg::DualSense(_, DualSenseDown::Playback(_)) => SessionLane::Bulk,
+            HostMsg::DualSense(..) => SessionLane::Control,
             HostMsg::Files(Some(m)) => m.lane(),
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
@@ -1186,6 +1230,9 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
+    /// USB DualSense 会话代号与数据。代号 0 只用于能力声明。
+    #[n(25)]
+    DualSense(#[n(0)] u32, #[n(1)] DualSenseUp),
     /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
     #[n(24)]
     VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
@@ -1194,6 +1241,8 @@ pub enum ControllerMsg {
 impl ControllerMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
+            Self::DualSense(_, DualSenseUp::Microphone(_)) => SessionLane::Bulk,
+            Self::DualSense(..) => SessionLane::Control,
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
             Self::Clipboard { .. } => SessionLane::Bulk,

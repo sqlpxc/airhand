@@ -13,6 +13,8 @@ pub(crate) mod desktop;
 mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
+#[cfg(windows)]
+mod dualsense;
 pub mod encoder;
 pub(crate) mod ending;
 pub(crate) mod gamepad;

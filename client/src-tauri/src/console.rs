@@ -221,6 +221,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         video: crate::metal::output(&app),
         #[cfg(not(target_os = "macos"))]
         video: None,
+        #[cfg(target_os = "macos")]
+        dualsense: Some(crate::dualsense::run),
+        #[cfg(not(target_os = "macos"))]
+        dualsense: None,
         local_decode: Some(console::LocalDecode {
             codec: airhand_proto::session::Codec::Riv,
             open: riv_decoder,

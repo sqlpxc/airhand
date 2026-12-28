@@ -57,11 +57,23 @@ fn main() {
                 .flag("-fblocks")
                 .file(video)
                 .compile("airhand_metal");
+            let dualsense = "src/dualsense/macos.m";
+            println!("cargo:rerun-if-changed={dualsense}");
+            cc::Build::new()
+                .std("gnu11")
+                .flag("-fobjc-arc")
+                .flag("-fblocks")
+                .file(dualsense)
+                .compile("airhand_dualsense");
             awdl_helper();
             for framework in [
                 "AppKit",
                 "AVFAudio",
                 "CoreAudio",
+                "AudioUnit",
+                "AudioToolbox",
+                "AVFoundation",
+                "IOKit",
                 "CoreGraphics",
                 "CoreMedia",
                 "CoreVideo",
