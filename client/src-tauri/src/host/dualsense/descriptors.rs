@@ -32,7 +32,7 @@ pub fn info() -> DeviceInfo {
     DeviceInfo::new(Speed::High, device, config)
         .expect("static DualSense profile")
         .with_string(1, "Sony Interactive Entertainment")
-        .with_string(2, "Wireless Controller")
+        .with_string(2, "DualSense Wireless Controller")
 }
 
 #[rustfmt::skip]

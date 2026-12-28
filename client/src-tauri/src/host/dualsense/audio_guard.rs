@@ -1,5 +1,5 @@
 //! Prevents Windows from hijacking default Playback / Capture endpoints when the
-//! virtual DualSense (`Wireless Controller`) USB audio device attaches.
+//! virtual DualSense (`DualSense Wireless Controller`) USB audio device attaches.
 //! Uses the undocumented `IPolicyConfig::SetDefaultEndpoint` COM interface (slot 13).
 use std::ffi::c_void;
 use windows::Win32::Foundation::PROPERTYKEY;
@@ -22,7 +22,10 @@ const PKEY_DEVICE_INTERFACE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-const DUALSENSE_IFACE_NAME: &str = "Wireless Controller";
+const DUALSENSE_IFACE_NAMES: [&str; 2] = [
+    "DualSense Wireless Controller",
+    "Wireless Controller",
+];
 
 #[repr(C)]
 struct PolicyConfigVtbl {
@@ -152,11 +155,13 @@ impl AudioDefaultGuard {
 }
 
 fn is_dualsense_name(found: &str) -> bool {
-    found == DUALSENSE_IFACE_NAME
-        || found
-            .strip_suffix(DUALSENSE_IFACE_NAME)
-            .and_then(|p| p.strip_suffix("- "))
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    DUALSENSE_IFACE_NAMES.iter().any(|&name| {
+        found == name
+            || found
+                .strip_suffix(name)
+                .and_then(|p| p.strip_suffix("- "))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 unsafe fn endpoint_id(device: &IMMDevice) -> Option<String> {
@@ -186,10 +191,15 @@ mod tests {
 
     #[test]
     fn matches_dualsense_interface_names() {
+        assert!(is_dualsense_name("DualSense Wireless Controller"));
+        assert!(is_dualsense_name("2- DualSense Wireless Controller"));
+        assert!(is_dualsense_name("12- DualSense Wireless Controller"));
         assert!(is_dualsense_name("Wireless Controller"));
         assert!(is_dualsense_name("2- Wireless Controller"));
         assert!(is_dualsense_name("12- Wireless Controller"));
         assert!(!is_dualsense_name("Realtek(R) Audio"));
+        assert!(!is_dualsense_name("My DualSense Wireless Controller"));
+        assert!(!is_dualsense_name("- DualSense Wireless Controller"));
         assert!(!is_dualsense_name("My Wireless Controller"));
         assert!(!is_dualsense_name("- Wireless Controller"));
     }

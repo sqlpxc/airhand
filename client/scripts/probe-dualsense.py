@@ -95,13 +95,22 @@ def watch():
     import comtypes
     import psutil
     from pycaw.api.audiopolicy import IAudioSessionControl2
-    from pycaw.api.endpointvolume import IAudioMeterInformation
+    from pycaw.api.endpointvolume import IAudioEndpointVolume, IAudioMeterInformation
     from pycaw.constants import DEVICE_STATE, EDataFlow
     from pycaw.utils import AudioUtilities
 
     devices = AudioUtilities.GetAllDevices(EDataFlow.eRender.value, DEVICE_STATE.ACTIVE.value)
     dev = only([d for d in devices if controller(d.FriendlyName)], "controller render endpoint")
-    print(dev.FriendlyName, "30 seconds, endpoint peak and active audio sessions", flush=True)
+    vol_info = ""
+    try:
+        endpoint_vol = dev._dev.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+        endpoint_vol = endpoint_vol.QueryInterface(IAudioEndpointVolume)
+        muted = bool(endpoint_vol.GetMute())
+        level = endpoint_vol.GetMasterVolumeLevelScalar()
+        vol_info = f" (volume={level:.0%}, muted={muted})"
+    except comtypes.COMError:
+        vol_info = " (volume=unavailable)"
+    print(f"{dev.FriendlyName}{vol_info} 30 seconds, endpoint peak and active audio sessions", flush=True)
     meter = dev._dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None)
     meter = meter.QueryInterface(IAudioMeterInformation)
     manager = dev.AudioSessionManager
