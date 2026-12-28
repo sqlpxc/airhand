@@ -156,6 +156,7 @@ struct State {
     playback: Vec<u8>,
     mic: VecDeque<u8>,
     recording: bool,
+    silent_blocks: u8,
     speaker: Volume,
     microphone: Volume,
     audio_ctrl: [u8; 5],
@@ -228,6 +229,7 @@ impl Device {
                 playback: Vec::with_capacity(1920),
                 mic: VecDeque::with_capacity(192 * 58),
                 recording: false,
+                silent_blocks: 0,
                 speaker: Volume::default(),
                 microphone: Volume::default(),
                 audio_ctrl: [0x21, 0, 0, 0, 0],
@@ -352,8 +354,16 @@ impl UsbDevice for Device {
         if st.playback.len() >= 384 * 4 {
             let mut block = std::mem::replace(&mut st.playback, Vec::with_capacity(1920));
             st.speaker.apply(&mut block);
-            drop(st);
-            self.send(Down::Playback(block));
+            let silent = block.iter().all(|&b| b == 0);
+            if !silent {
+                st.silent_blocks = 0;
+                drop(st);
+                self.send(Down::Playback(block));
+            } else if st.silent_blocks < 8 {
+                st.silent_blocks += 1;
+                drop(st);
+                self.send(Down::Playback(block));
+            }
         }
     }
 
@@ -375,6 +385,7 @@ impl UsbDevice for Device {
         match event {
             LinkEvent::AlternateSetting { interface: 1, .. } => {
                 st.playback.clear();
+                st.silent_blocks = 0;
                 return;
             }
             LinkEvent::AlternateSetting {
@@ -384,6 +395,7 @@ impl UsbDevice for Device {
             LinkEvent::Reset | LinkEvent::Configured(0) | LinkEvent::Disconnected => {
                 st.recording = false;
                 st.playback.clear();
+                st.silent_blocks = 0;
             }
             _ => return,
         }
@@ -524,6 +536,27 @@ mod tests {
             d.iso_out(1, 0, block);
         }
         assert_eq!(receive(&mut bulk, SessionLane::Bulk), Down::Playback(pcm));
+        let zeros = vec![0u8; 384 * 4];
+        for _ in 0..12 {
+            for block in zeros.chunks(384) {
+                d.iso_out(1, 0, block);
+            }
+        }
+        for _ in 0..8 {
+            assert_eq!(
+                receive(&mut bulk, SessionLane::Bulk),
+                Down::Playback(zeros.clone())
+            );
+        }
+        assert!(bulk.try_recv().is_none());
+        let active = vec![1u8; 384 * 4];
+        for block in active.chunks(384) {
+            d.iso_out(1, 0, block);
+        }
+        assert_eq!(
+            receive(&mut bulk, SessionLane::Bulk),
+            Down::Playback(active)
+        );
         let mut buf = [0; 196];
         handle(&mut p, 7, Up::Microphone(vec![9; 192]), &out);
         d.on_link(LinkEvent::AlternateSetting {

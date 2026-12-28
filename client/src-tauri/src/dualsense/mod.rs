@@ -1,6 +1,6 @@
 //! Native USB only. All IOKit calls, including teardown, run on this worker.
 use airhand_link::controller::dualsense::Io;
-use airhand_proto::session::{DualSenseDown as Down, DualSenseUp as Up};
+use airhand_proto::session::DualSenseUp as Up;
 use std::{
     ffi::c_void,
     sync::Mutex,
@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn ah_ds_poll(device: *mut c_void, report: *mut u8) -> i32;
     fn ah_ds_output(device: *mut c_void, report: *const u8, len: usize) -> bool;
     fn ah_ds_audio(device: *mut c_void, bytes: *const u8, len: usize);
+    fn ah_ds_audio_idle(device: *mut c_void);
     fn ah_ds_record(device: *mut c_void, on: bool) -> i32;
     fn ah_ds_read(device: *mut c_void, bytes: *mut u8, len: usize) -> bool;
     fn ah_ds_close(device: *mut c_void);
@@ -81,17 +82,20 @@ pub fn run(io: &Io) -> Result<(), String> {
     let mut report = [0; 64];
     let mut pcm = [0; 192 * 4];
     let mut last = Instant::now();
+    let mut last_audio: Option<Instant> = None;
     while io.active() {
-        for frame in io.output.try_iter().take(16) {
-            match frame {
-                Down::Playback(b) => unsafe { ah_ds_audio(raw, b.as_ptr(), b.len()) },
-                Down::Output(b) => {
-                    if !unsafe { ah_ds_output(raw, b.as_ptr(), b.len()) } {
-                        return Err("USB HID SET_REPORT".into());
-                    }
-                }
-                _ => {}
+        for b in io.output.try_iter().take(32) {
+            if !unsafe { ah_ds_output(raw, b.as_ptr(), b.len()) } {
+                return Err("USB HID SET_REPORT".into());
             }
+        }
+        for b in io.playback.try_iter().take(32) {
+            unsafe { ah_ds_audio(raw, b.as_ptr(), b.len()) };
+            last_audio = Some(Instant::now());
+        }
+        if last_audio.is_some_and(|t| t.elapsed() >= Duration::from_millis(600)) {
+            unsafe { ah_ds_audio_idle(raw) };
+            last_audio = None;
         }
         let want = io.recording();
         if want != recording && (!want || Instant::now() >= permission_check) {

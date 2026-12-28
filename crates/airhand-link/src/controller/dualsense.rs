@@ -49,7 +49,8 @@ impl Link {
 pub struct Io {
     link: Arc<Link>,
     pub microphone: bool,
-    pub output: Receiver<Down>,
+    pub output: Receiver<Vec<u8>>,
+    pub playback: Receiver<Vec<u8>>,
 }
 
 impl Io {
@@ -71,7 +72,8 @@ impl Io {
 
 struct Worker {
     link: Arc<Link>,
-    output: SyncSender<Down>,
+    output: SyncSender<Vec<u8>>,
+    playback: SyncSender<Vec<u8>>,
 }
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -116,11 +118,13 @@ impl Port {
             live: Mutex::new(true),
             recording: AtomicBool::new(false),
         });
-        let (output, rx) = mpsc::sync_channel(32);
+        let (output, output_rx) = mpsc::sync_channel(64);
+        let (playback, playback_rx) = mpsc::sync_channel(64);
         let io = Io {
             link: link.clone(),
             microphone,
-            output: rx,
+            output: output_rx,
+            playback: playback_rx,
         };
         let ui = s.ui.clone();
         let run = self.driver;
@@ -139,7 +143,11 @@ impl Port {
                 }
             })
             .map_err(Problem::failed)?;
-        *worker = Some(Worker { link, output });
+        *worker = Some(Worker {
+            link,
+            output,
+            playback,
+        });
         Ok(())
     }
 
@@ -167,10 +175,15 @@ impl Port {
             // Never lose a stop request to a full audio queue.
             Down::Recording(on) => w.link.recording.store(on, Ordering::Release),
             Down::Available => {}
-            Down::Playback(ref b) if b.is_empty() || b.len() > 3840 || b.len() % 8 != 0 => {}
-            Down::Output(ref b) if !(48..=64).contains(&b.len()) || b[0] != 2 => {}
-            _ => {
-                let _ = w.output.try_send(frame);
+            Down::Playback(b) => {
+                if !b.is_empty() && b.len() <= 3840 && b.len() % 8 == 0 {
+                    let _ = w.playback.try_send(b);
+                }
+            }
+            Down::Output(b) => {
+                if (48..=64).contains(&b.len()) && b[0] == 2 {
+                    let _ = w.output.try_send(b);
+                }
             }
         }
     }
@@ -214,16 +227,19 @@ mod tests {
             live: Mutex::new(true),
             recording: AtomicBool::new(false),
         });
-        let (output, rx) = mpsc::sync_channel(1);
+        let (output, output_rx) = mpsc::sync_channel(1);
+        let (playback, playback_rx) = mpsc::sync_channel(1);
         let port = Port::new(|_| unreachable!());
         *port.worker.lock().unwrap() = Some(Worker {
             link: link.clone(),
             output,
+            playback,
         });
         let mut io = Io {
             link,
             microphone: false,
-            output: rx,
+            output: output_rx,
+            playback: playback_rx,
         };
         port.receive(1, Down::Recording(true), &Ui);
         assert!(!io.send(Up::Microphone(vec![1; 192])));
@@ -238,6 +254,11 @@ mod tests {
             ControllerMsg::DualSense(1, Up::Microphone(_))
         ));
         port.receive(1, Down::Playback(vec![0; 384]), &Ui);
+        let mut out_report = vec![0; 48];
+        out_report[0] = 2;
+        port.receive(1, Down::Output(out_report.clone()), &Ui);
+        assert_eq!(io.output.try_recv().unwrap(), out_report);
+        assert_eq!(io.playback.try_recv().unwrap(), vec![0; 384]);
         port.receive(1, Down::Recording(false), &Ui);
         assert!(!io.recording());
         port.receive(2, Down::Recording(true), &Ui);

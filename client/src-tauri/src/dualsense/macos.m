@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CAPACITY 32768
+#define CAPACITY 65536
 #define SCRATCH_FRAMES 4096
 
 typedef struct {
@@ -85,7 +85,8 @@ static OSStatus play(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTi
     Ring *r = &d->playback;
     UInt32 pcmBytes = frames * 8;
     uint32_t available = atomic_load(&r->write) - atomic_load(&r->read);
-    if (!d->primed && available >= MAX(384u * 8u, pcmBytes)) d->primed = true;
+    UInt32 primeBytes = MIN((UInt32)(CAPACITY / 2), MAX(768u * 8u, pcmBytes * 2u));
+    if (!d->primed && available >= primeBytes) d->primed = true;
     if (!d->primed || available < pcmBytes) {
         zeroOutputBuffers(buffers, 0, frames);
         d->primed = false;
@@ -452,6 +453,10 @@ DS *ah_ds_open(int *error, char *detail, size_t detail_len) {
             ah_ds_close(d);
             return NULL;
         }
+        // Keep the audio unit idle until non-silent haptic/speaker audio arrives,
+        // otherwise an active silent USB audio stream suppresses HID 0x02 rumble.
+        stop(&d->speaker);
+        d->primed = false;
         return d;
     }
 }
@@ -482,7 +487,19 @@ bool ah_ds_output(DS *d, const uint8_t *report, size_t n) {
 }
 
 void ah_ds_audio(DS *d, const uint8_t *bytes, size_t n) {
+    if (!d->speaker) {
+        @autoreleasepool {
+            if (!start(d, false, NULL, 0)) return;
+        }
+    }
     push(&d->playback, bytes, (uint32_t)n);
+}
+
+void ah_ds_audio_idle(DS *d) {
+    if (!d->speaker) return;
+    stop(&d->speaker);
+    d->primed = false;
+    atomic_store(&d->playback.read, atomic_load(&d->playback.write));
 }
 
 int ah_ds_record(DS *d, bool on) {
