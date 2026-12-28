@@ -93,6 +93,30 @@ cargo test --lib clipfiles -- --ignored --test-threads=1
 # Linux：要 FUSE 和 X11（WSLg 也行），挂载之后读文件、看剪贴板里的 text/uri-list
 ```
 
+### DualSense 震动排查
+
+在仓库根目录运行。Mac 测试直接编译项目里的音频回调和 HID 代码，默认不访问硬件。加 `--device` 前先关闭原生透传，USB 连接一只标准 DualSense，静放在桌上。手柄会短震几次。
+
+```sh
+clang -std=gnu11 -fobjc-arc -fblocks client/tests/dualsense-playback.m \
+  -framework Foundation -framework CoreFoundation -framework CoreAudio -framework AudioToolbox \
+  -framework AudioUnit -framework AVFoundation -framework IOKit -o /tmp/airhand-ds-test
+/tmp/airhand-ds-test
+/tmp/airhand-ds-test --device
+```
+
+真机测试会先发送普通或增强震动，再发停止包，随后直接播放 ch2 或 ch3 的触觉音频。比较每段和静止时的加速度变化均方根值。应当看到 HID 和两个 PCM 段都明显高于静止值。此测试不经过 Windows 或网络。
+
+在 Windows 被控端启用原生透传，保持 Mac 的会话处于前台。安装 [uv](https://docs.astral.sh/uv/) 后，在游戏和 Steam 退出时分别运行前两条命令。第三条命令只观察手柄播放设备，运行期间在 Steam 中点“呼叫”或在游戏里触发震动。
+
+```powershell
+uv run client/scripts/probe-dualsense.py hid
+uv run client/scripts/probe-dualsense.py pcm
+uv run client/scripts/probe-dualsense.py watch
+```
+
+`hid` 依次测传统和增强震动的左右马达。`pcm` 先清除模拟震动模式，按 ch0–3 顺序播放，前两路用于耳机或扬声器，后两路用于触觉。`watch` 记录 30 秒的活动音频会话和设备总峰值，无法判断单个声道或 HID 报告。
+
 ## 调试工具
 
 ```bash

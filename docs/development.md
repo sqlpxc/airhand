@@ -96,6 +96,30 @@ cargo test --lib clipfiles -- --ignored --test-threads=1
 # Linux: needs FUSE and X11 (WSLg works); mounts, reads the files and checks text/uri-list on the clipboard
 ```
 
+### DualSense vibration diagnostics
+
+Run from the repository root. The Mac test compiles the actual audio callback and HID code. The default run needs no device. Before using `--device`, turn off passthrough and place one standard USB DualSense on a table. It will vibrate briefly.
+
+```sh
+clang -std=gnu11 -fobjc-arc -fblocks client/tests/dualsense-playback.m \
+  -framework Foundation -framework CoreFoundation -framework CoreAudio -framework AudioToolbox \
+  -framework AudioUnit -framework AVFoundation -framework IOKit -o /tmp/airhand-ds-test
+/tmp/airhand-ds-test
+/tmp/airhand-ds-test --device
+```
+
+The hardware test sends legacy or enhanced rumble, stops it, then plays haptics directly on ch2 or ch3. Compare the acceleration delta RMS against the resting readings. Both HID and both PCM stages should rise clearly above rest. This test bypasses Windows and the network.
+
+On the Windows host, enable native passthrough and keep the Mac session focused. With [uv](https://docs.astral.sh/uv/) installed, run the first two commands with Steam and games closed. The third only observes the controller render endpoint. Trigger a Steam identification pulse or in-game effect during that run.
+
+```powershell
+uv run client/scripts/probe-dualsense.py hid
+uv run client/scripts/probe-dualsense.py pcm
+uv run client/scripts/probe-dualsense.py watch
+```
+
+`hid` tests both motors in legacy and enhanced modes. `pcm` clears emulated rumble and plays ch0–3 in order, first headset or speaker, then haptics. `watch` reports active audio sessions and the endpoint peak for 30 seconds. It cannot identify individual channels or HID reports.
+
 ## Debugging tools
 
 ```bash

@@ -29,6 +29,7 @@ typedef struct {
     int16_t playScratch[SCRATCH_FRAMES * 4];
     float recL[SCRATCH_FRAMES], recR[SCRATCH_FRAMES];
     int16_t recPcm[SCRATCH_FRAMES * 2];
+    UInt32 waitingFrames;
     bool primed, permissionRequested;
 } DS;
 
@@ -83,23 +84,27 @@ static OSStatus play(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTi
         }
     }
     Ring *r = &d->playback;
-    UInt32 pcmBytes = frames * 8;
-    uint32_t available = atomic_load(&r->write) - atomic_load(&r->read);
-    UInt32 primeBytes = MIN((UInt32)(CAPACITY / 2), MAX(768u * 8u, pcmBytes * 2u));
-    if (!d->primed && available >= primeBytes) d->primed = true;
-    if (!d->primed || available < pcmBytes) {
+    UInt32 available = (atomic_load(&r->write) - atomic_load(&r->read)) / 8;
+    // Keep the jitter buffer for sustained playback, but bound the wait when
+    // the host stops sending after a short effect. Never replay a stranded tail.
+    UInt32 primeFrames = MIN((UInt32)(CAPACITY / 16), MAX(768u, frames * 2u));
+    if (!available || (!d->primed && available < primeFrames && d->waitingFrames < primeFrames)) {
+        d->waitingFrames = available ? d->waitingFrames + frames : 0;
         zeroOutputBuffers(buffers, 0, frames);
         d->primed = false;
         return noErr;
     }
+    d->waitingFrames = 0;
+    UInt32 renderFrames = MIN(available, frames);
+    d->primed = renderFrames == frames;
     float *ch0 = buffers->mBuffers[0].mData;
     float *ch1 = buffers->mBuffers[1].mData;
     float *ch2 = buffers->mBuffers[2].mData;
     float *ch3 = buffers->mBuffers[3].mData;
     const float scale = 1.0f / 32768.0f;
     UInt32 done = 0;
-    while (done < frames) {
-        UInt32 chunk = MIN(frames - done, (UInt32)SCRATCH_FRAMES);
+    while (done < renderFrames) {
+        UInt32 chunk = MIN(renderFrames - done, (UInt32)SCRATCH_FRAMES);
         if (!pop(r, (uint8_t *)d->playScratch, chunk * 8)) {
             zeroOutputBuffers(buffers, done, frames);
             d->primed = false;
@@ -114,8 +119,10 @@ static OSStatus play(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTi
         }
         done += chunk;
     }
-    for (UInt32 c = 0; c < 4; c++) {
-        buffers->mBuffers[c].mDataByteSize = outBytes;
+    if (done < frames) {
+        zeroOutputBuffers(buffers, done, frames);
+    } else {
+        for (UInt32 c = 0; c < 4; c++) buffers->mBuffers[c].mDataByteSize = outBytes;
     }
     return noErr;
 }
@@ -310,7 +317,7 @@ static void ensureSampleRate(AudioDeviceID dev) {
     }
 }
 
-static bool start(DS *d, bool input, char *detail, size_t detailLen) {
+static bool setupAudio(DS *d, bool input, bool probe, char *detail, size_t detailLen) {
     AudioDeviceID dev = input ? d->micDevice : d->speakerDevice;
     if (!dev) {
         setDetail(detail, detailLen, "no DualSense audio device");
@@ -369,7 +376,7 @@ static bool start(DS *d, bool input, char *detail, size_t detailLen) {
         step = "setCallback";
     } else if ((st = AudioUnitInitialize(*unit))) {
         step = "initialize";
-    } else if ((st = AudioOutputUnitStart(*unit))) {
+    } else if (!probe && (st = AudioOutputUnitStart(*unit))) {
         step = "start";
     }
 
@@ -397,17 +404,31 @@ static void removed(void *ctx, IOReturn result, void *sender) {
     ((DS *)ctx)->removed = true;
 }
 
+// USB report 0x02, offsets include the report ID. See hid-playstation.c and
+// SDL_hidapi_ps5.c. Bit 1 selects emulated rumble even with both motors at zero,
+// which silences PCM haptics until another report clears it.
+static void prepareOutput(uint8_t out[48], const uint8_t *report) {
+    memcpy(out, report, 48);
+    bool rumble = (out[1] & 0x01) || (out[39] & 0x04);
+    if (rumble && (out[1] & 0x02) && !out[3] && !out[4]) {
+        out[1] &= ~0x03;
+        out[39] &= ~0x04;
+    }
+}
+
+static bool resetEffects(DS *d) {
+    // Disable trigger effects and return to PCM mode. Mode survives HID close.
+    uint8_t off[48] = {2, 0x0c};
+    off[11] = off[22] = 0x05;
+    return !IOHIDDeviceSetReport(d->hid, kIOHIDReportTypeOutput, 2, off, sizeof(off));
+}
+
 void ah_ds_close(DS *d) {
     stop(&d->microphone);
     stop(&d->speaker);
     if (d->scheduled) {
         IOHIDDeviceUnscheduleFromRunLoop(d->hid, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-        if (!d->removed) {
-            // Release both triggers and stop continuous rumble when leaving a game.
-            uint8_t off[48] = {2, 0x0f};
-            off[11] = off[22] = 0x05;
-            IOHIDDeviceSetReport(d->hid, kIOHIDReportTypeOutput, 2, off, sizeof(off));
-        }
+        if (!d->removed) resetEffects(d);
         IOHIDDeviceClose(d->hid, kIOHIDOptionsTypeNone);
     }
     CFRelease(d->hid);
@@ -449,14 +470,17 @@ DS *ah_ds_open(int *error, char *detail, size_t detail_len) {
         NSNumber *locNum = (__bridge NSNumber *)IOHIDDeviceGetProperty(d->hid, CFSTR(kIOHIDLocationIDKey));
         uint32_t locationId = locNum ? locNum.unsignedIntValue : 0;
         if (!findAudioDevices(d, product, locationId, detail, detail_len) ||
-            !start(d, false, detail, detail_len)) {
+            !setupAudio(d, false, true, detail, detail_len)) {
             ah_ds_close(d);
             return NULL;
         }
-        // Keep the audio unit idle until non-silent haptic/speaker audio arrives,
-        // otherwise an active silent USB audio stream suppresses HID 0x02 rumble.
+        // Validate the format without starting an empty USB stream.
         stop(&d->speaker);
-        d->primed = false;
+        if (!resetEffects(d)) {
+            setDetail(detail, detail_len, "DualSense HID reset effects");
+            ah_ds_close(d);
+            return NULL;
+        }
         return d;
     }
 }
@@ -482,14 +506,20 @@ int ah_ds_poll(DS *d, uint8_t *report) {
 
 bool ah_ds_output(DS *d, const uint8_t *report, size_t n) {
     if (n < 48 || n > 64 || report[0] != 2) return false;
-    size_t len = n > 48 ? 48 : n;
-    return !IOHIDDeviceSetReport(d->hid, kIOHIDReportTypeOutput, 2, report, (CFIndex)len);
+    uint8_t out[48];
+    prepareOutput(out, report);
+    return !IOHIDDeviceSetReport(d->hid, kIOHIDReportTypeOutput, 2, out, sizeof(out));
 }
 
 void ah_ds_audio(DS *d, const uint8_t *bytes, size_t n) {
     if (!d->speaker) {
+        // Windows forwards up to eight silent blocks even on a fresh stream.
+        // Only use them to drain active playback, never to wake an idle unit.
+        size_t i = 0;
+        while (i < n && !bytes[i]) i++;
+        if (i == n) return;
         @autoreleasepool {
-            if (!start(d, false, NULL, 0)) return;
+            if (!setupAudio(d, false, false, NULL, 0)) return;
         }
     }
     push(&d->playback, bytes, (uint32_t)n);
@@ -499,6 +529,7 @@ void ah_ds_audio_idle(DS *d) {
     if (!d->speaker) return;
     stop(&d->speaker);
     d->primed = false;
+    d->waitingFrames = 0;
     atomic_store(&d->playback.read, atomic_load(&d->playback.write));
 }
 
@@ -517,7 +548,7 @@ int ah_ds_record(DS *d, bool on) {
             }
             return 0; // Poll authorization without blocking the HID run loop.
         }
-        return status == AVAuthorizationStatusAuthorized && start(d, true, NULL, 0) ? 1 : -1;
+        return status == AVAuthorizationStatusAuthorized && setupAudio(d, true, false, NULL, 0) ? 1 : -1;
     }
 }
 
