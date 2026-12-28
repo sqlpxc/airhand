@@ -9,7 +9,8 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
@@ -22,10 +23,7 @@ const PKEY_DEVICE_INTERFACE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
 
 const CLSID_POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-const DUALSENSE_IFACE_NAMES: [&str; 2] = [
-    "DualSense Wireless Controller",
-    "Wireless Controller",
-];
+const DUALSENSE_IFACE_NAMES: [&str; 2] = ["DualSense Wireless Controller", "Wireless Controller"];
 
 #[repr(C)]
 struct PolicyConfigVtbl {
@@ -72,15 +70,35 @@ impl Drop for PolicyConfig {
     }
 }
 
+// COM apartments must be initialized and released on the same thread.
+pub(super) struct Com(std::marker::PhantomData<*mut ()>);
+
+impl Com {
+    pub(super) fn init() -> Option<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Some(Self(std::marker::PhantomData))
+        } else {
+            tracing::warn!(?hr, "DualSense audio endpoint protection unavailable");
+            None
+        }
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+
 pub(super) struct AudioDefaultGuard {
     saved: Vec<(EDataFlow, ERole, String)>,
 }
 
 impl AudioDefaultGuard {
-    pub(super) fn capture() -> Self {
+    pub(super) fn capture(_com: &Com) -> Self {
         let mut saved = Vec::new();
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             else {
@@ -109,7 +127,6 @@ impl AudioDefaultGuard {
             return;
         }
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let Ok(enumerator): windows::core::Result<IMMDeviceEnumerator> =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             else {

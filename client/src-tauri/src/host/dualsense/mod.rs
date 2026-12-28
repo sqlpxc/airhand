@@ -9,14 +9,138 @@ use airhand_link::host::Outbox;
 use airhand_proto::session::{DualSenseDown as Down, DualSenseUp as Up, HostMsg};
 use std::{
     collections::VecDeque,
-    sync::{Mutex, mpsc},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::{Duration, Instant},
 };
 
 pub(super) struct Pad {
     device: VirtualDevice<Device>,
-    // Disconnect wakes the worker, which owns and drops the blocking USB lease.
-    _lease: mpsc::Sender<()>,
+    worker: mpsc::SyncSender<Job>,
+}
+
+impl Drop for Pad {
+    fn drop(&mut self) {
+        self.device.device().closed.store(true, Ordering::Release);
+        // A full queue already guarantees a wake-up. Every job reaps closed pads.
+        let _ = self.worker.try_send(Job::Wake);
+    }
+}
+
+enum Job {
+    Plug(VirtualDevice<Device>),
+    Wake,
+}
+
+fn usb_worker() -> std::io::Result<mpsc::SyncSender<Job>> {
+    static WORKER: Mutex<Option<mpsc::SyncSender<Job>>> = Mutex::new(None);
+    let mut worker = WORKER.lock().unwrap();
+    if let Some(tx) = worker.as_ref() {
+        return Ok(tx.clone());
+    }
+    let (tx, rx) = mpsc::sync_channel(32);
+    std::thread::Builder::new()
+        .name("airhand-dualsense-usb".into())
+        .spawn(move || {
+            // Release the COM apartment when the last USB lease goes away.
+            while let Ok(job) = rx.recv() {
+                if matches!(job, Job::Wake) {
+                    continue;
+                }
+                let com = audio_guard::Com::init();
+                run_worker(&rx, job, |device| {
+                    let audio = com.as_ref().map(audio_guard::AudioDefaultGuard::capture);
+                    match super::dock::get().and_then(|dock| dock.plug(device)) {
+                        Ok(plugged) => Some((plugged, audio)),
+                        Err(error) => {
+                            tracing::warn!(%error, "DualSense USB/IP attach failed");
+                            None
+                        }
+                    }
+                });
+            }
+        })?;
+    *worker = Some(tx.clone());
+    Ok(tx)
+}
+
+struct Attached<L> {
+    device: VirtualDevice<Device>,
+    _lease: L,
+    audio: Option<audio_guard::AudioDefaultGuard>,
+    protect_until: Instant,
+    next_check: Instant,
+}
+
+// One owner for blocking USB operations across sessions. A close can race
+// with plug() itself, so recheck the device before acknowledging it.
+fn run_worker<L>(
+    rx: &mpsc::Receiver<Job>,
+    mut job: Job,
+    mut plug: impl FnMut(&VirtualDevice<Device>) -> Option<(L, Option<audio_guard::AudioDefaultGuard>)>,
+) {
+    let mut active: Vec<Attached<L>> = Vec::new();
+    loop {
+        // Drop every retired lease *before* capturing defaults for the next plug.
+        active.retain_mut(|pad| {
+            let d = pad.device.device();
+            if d.closed.load(Ordering::Acquire) {
+                return false;
+            }
+            let now = Instant::now();
+            if now < pad.next_check {
+                return true;
+            }
+            if !pad.device.is_connected() {
+                d.send(Down::Failed);
+                return false;
+            }
+            if now < pad.protect_until
+                && let Some(audio) = &pad.audio
+            {
+                audio.restore_if_hijacked();
+                pad.next_check = now + Duration::from_millis(200);
+            } else {
+                pad.next_check = now + Duration::from_secs(1);
+            }
+            true
+        });
+        if let Job::Plug(device) = job
+            && !device.device().closed.load(Ordering::Acquire)
+        {
+            let attached = plug(&device);
+            let d = device.device();
+            if !d.closed.load(Ordering::Acquire) {
+                if let Some((lease, audio)) = attached {
+                    d.send(Down::Attached);
+                    let now = Instant::now();
+                    active.push(Attached {
+                        device,
+                        _lease: lease,
+                        audio,
+                        protect_until: now + Duration::from_secs(10),
+                        next_check: now + Duration::from_millis(200),
+                    });
+                } else {
+                    d.send(Down::Failed);
+                }
+            }
+        }
+        job = match active.iter().map(|p| p.next_check).min() {
+            None => match rx.try_recv() {
+                Ok(job) => job,
+                Err(_) => return,
+            },
+            Some(next) => match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(job) => job,
+                Err(mpsc::RecvTimeoutError::Timeout) => Job::Wake,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            },
+        };
+    }
 }
 
 pub(super) fn handle(slot: &mut Option<Pad>, generation: u32, frame: Up, out: &Outbox) {
@@ -29,63 +153,16 @@ pub(super) fn handle(slot: &mut Option<Pad>, generation: u32, frame: Up, out: &O
         firmware,
     } = frame
     {
-        if slot.is_some() {
-            return;
-        }
         let features = [calibration, pairing, firmware];
-        if !valid_features(&features) {
+        if slot.is_some() || !valid_features(&features) {
             let _ = out.send(&HostMsg::DualSense(generation, Down::Failed));
             return;
         }
         let device = VirtualDevice::new(Device::new(generation, out.clone(), features));
-        let d = device.clone();
-        let (lease, closed) = mpsc::channel();
-        if std::thread::Builder::new()
-            .name("airhand-dualsense-usb".into())
-            .spawn(move || {
-                if closed
-                    .try_recv()
-                    .is_err_and(|e| e == mpsc::TryRecvError::Disconnected)
-                {
-                    return;
-                }
-                let audio_guard = audio_guard::AudioDefaultGuard::capture();
-                match super::dock::get().and_then(|dock| dock.plug(&d)) {
-                    Ok(_plugged) => {
-                        d.device().send(Down::Attached);
-                        let attached_at = std::time::Instant::now();
-                        loop {
-                            let timeout = if attached_at.elapsed() < Duration::from_secs(10) {
-                                Duration::from_millis(200)
-                            } else {
-                                Duration::from_secs(1)
-                            };
-                            if closed.recv_timeout(timeout)
-                                != Err(mpsc::RecvTimeoutError::Timeout)
-                            {
-                                break;
-                            }
-                            if attached_at.elapsed() < Duration::from_secs(10) {
-                                audio_guard.restore_if_hijacked();
-                            }
-                            if !d.is_connected() {
-                                d.device().send(Down::Failed);
-                                break;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "DualSense USB/IP attach failed");
-                        d.device().send(Down::Failed);
-                    }
-                }
-            })
-            .is_ok()
+        if let Ok(worker) = usb_worker()
+            && worker.try_send(Job::Plug(device.clone())).is_ok()
         {
-            *slot = Some(Pad {
-                device,
-                _lease: lease,
-            });
+            *slot = Some(Pad { device, worker });
         } else {
             device.device().send(Down::Failed);
         }
@@ -128,6 +205,7 @@ fn valid_features(features: &[Vec<u8>; 3]) -> bool {
 
 struct Device {
     info: DeviceInfo,
+    closed: AtomicBool,
     features: [Vec<u8>; 3],
     generation: u32,
     out: Outbox,
@@ -220,6 +298,7 @@ impl Device {
         input[37] = 128;
         Self {
             info: descriptors::info(),
+            closed: AtomicBool::new(false),
             features,
             generation,
             out,
@@ -425,7 +504,7 @@ mod tests {
         (
             Some(Pad {
                 device,
-                _lease: mpsc::channel().0,
+                worker: mpsc::sync_channel(1).0,
             }),
             out,
             control,
@@ -497,6 +576,72 @@ mod tests {
         let get_22 = SetupPacket::from_bytes([0xa1, 1, 0x22, 3, 3, 0, 64, 0]);
         assert_eq!(d.control(&get_22, &[], &mut buf), Reply::Data(64));
         assert_eq!(buf[0], 0x22);
+    }
+
+    #[test]
+    fn conflicting_open_fails_without_replacing_the_active_pad() {
+        let (mut slot, out, mut control, _bulk) = pad();
+        let open = Up::Open {
+            calibration: vec![5; 41],
+            pairing: vec![9; 20],
+            firmware: vec![32; 64],
+        };
+        handle(&mut slot, 8, open, &out);
+        let bytes = control.try_recv().unwrap();
+        let msg: HostMsg = framing::decode_known(&bytes[framing::PREFIX..]).unwrap();
+        assert!(matches!(msg, HostMsg::DualSense(8, Down::Failed)));
+        handle(&mut slot, 8, Up::Close, &out);
+        assert_eq!(slot.unwrap().device.device().generation, 7);
+    }
+
+    #[test]
+    fn reconnect_releases_active_and_cancelled_leases_before_replacement() {
+        use std::cell::Cell;
+        struct Lease<'a>(&'a Cell<bool>);
+        impl Drop for Lease<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+
+        let (mut first, _, mut first_control, _) = pad();
+        let (mut opening, _, mut old_control, _) = pad();
+        let (mut skipped, _, mut skipped_control, _) = pad();
+        let (last, _, mut control, _) = pad();
+        let (tx, rx) = mpsc::sync_channel(4);
+        for slot in [&first, &opening, &skipped, &last] {
+            tx.send(Job::Plug(slot.as_ref().unwrap().device.clone()))
+                .unwrap();
+        }
+        drop(tx);
+        let busy = Cell::new(false);
+        let other = Cell::new(false);
+        let mut plugs = 0;
+        run_worker(&rx, rx.recv().unwrap(), |_| {
+            plugs += 1;
+            if plugs == 2 {
+                // A different session is attaching. Close both the active
+                // and in-flight pad and cancel one more queued open.
+                assert!(busy.get());
+                first.take();
+                opening.take();
+                skipped.take();
+                other.set(true);
+                return Some((Lease(&other), None));
+            }
+            assert!(!other.get(), "cancelled USB lease still held");
+            assert!(!busy.replace(true), "old USB lease still held");
+            Some((Lease(&busy), None))
+        });
+        assert_eq!(plugs, 3);
+        assert!(!busy.get());
+        assert_eq!(
+            receive(&mut first_control, SessionLane::Control),
+            Down::Attached
+        );
+        assert!(old_control.try_recv().is_none());
+        assert!(skipped_control.try_recv().is_none());
+        assert_eq!(receive(&mut control, SessionLane::Control), Down::Attached);
     }
 
     #[test]
