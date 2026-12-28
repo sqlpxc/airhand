@@ -19,7 +19,7 @@ use crate::queue::{Item, Limit, Mail, Mailbox};
 use crate::transport::Frames;
 use airhand_proto::{
     framing,
-    session::{ControllerMsg, INPUT_MAX_AGE, InputEvent, MAX_GAMEPADS},
+    session::{ControllerMsg, DualSenseUp, INPUT_MAX_AGE, InputEvent, MAX_GAMEPADS},
 };
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +43,8 @@ enum Kind {
     Delta,
     /// 只有第几个手柄、按着哪些按钮的状态：按钮一样的只留最后一个（只是摇杆、扳机动了）
     Pad(u8, u16),
+    /// USB 报告含第 0 字节的报告 ID。只合并同一代、按钮和两个触点 ID（含离开标志）都没变的报告。
+    DualSense(u32, [u8; 6]),
     /// 可靠的整笔标注，只有收回控制权时才丢弃。
     Annotation,
     /// 不是输入的命令（切换显示器、请求关键帧、剪贴板……）：不会过时，不丢
@@ -391,8 +393,16 @@ impl Sender {
                 [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
-            ControllerMsg::DualSense(_, airhand_proto::session::DualSenseUp::Input(_)) => {
-                (Kind::Input, (0, 0), 0)
+            ControllerMsg::DualSense(generation, DualSenseUp::Input(report)) => {
+                let kind = if report.len() == 64 && report[0] == 1 {
+                    let edges = [
+                        report[8], report[9], report[10], report[11], report[33], report[37],
+                    ];
+                    Kind::DualSense(*generation, edges)
+                } else {
+                    Kind::Input
+                };
+                (kind, (0, 0), 0)
             }
             ControllerMsg::Annotate { .. } => (Kind::Annotation, (0, 0), 0),
             _ => (Kind::Command, (0, 0), 0),
@@ -410,9 +420,14 @@ impl Sender {
         };
         // 移动只和紧挨着的移动合并（队尾只会是输入或命令，确认这类状态不在队列里）；手柄只和紧挨着的、
         // 同一个手柄按钮一样的状态合并
-        if matches!(kind, Kind::Move | Kind::Delta | Kind::Pad(..))
-            && m.back().is_some_and(|i| i.meta.kind == kind)
-        {
+        // DualSense 保留正常调度抖动期间的运动采样。积压到 4 条时才合并相邻的同状态报告。
+        const USB_BACKLOG: Limit = Limit {
+            messages: 4,
+            ..LIMIT
+        };
+        let coalesce = matches!(kind, Kind::Move | Kind::Delta | Kind::Pad(..))
+            || matches!(kind, Kind::DualSense(..)) && m.full(USB_BACKLOG, 0);
+        if coalesce && m.back().is_some_and(|i| i.meta.kind == kind) {
             let old = m.pop_back().expect("checked above").meta;
             if kind == Kind::Delta {
                 meta.delta = (
@@ -689,6 +704,49 @@ mod tests {
         tx.send(input(vec![InputEvent::MouseDelta { dx: 1, dy: 1 }]))
             .unwrap();
         assert_eq!(queued(&tx).len(), 5);
+    }
+
+    #[test]
+    fn dualsense_backlog_preserves_edges_generations_and_order() {
+        let (tx, _rx) = channel();
+        let input = |generation, sample, buttons, first, second| {
+            let mut report = vec![0; 64];
+            report[0] = 1;
+            report[7] = sample;
+            report[8] = buttons;
+            report[33] = first;
+            report[37] = second;
+            ControllerMsg::DualSense(generation, DualSenseUp::Input(report))
+        };
+        for sample in 0..=200 {
+            tx.send(input(1, sample, 0, 128, 128)).unwrap();
+        }
+        let mut expected = vec![
+            input(1, 0, 0, 128, 128),
+            input(1, 1, 0, 128, 128),
+            input(1, 2, 0, 128, 128),
+            input(1, 200, 0, 128, 128),
+        ];
+        for msg in [
+            input(1, 201, 1, 128, 128),
+            input(1, 202, 0, 128, 128),
+            input(1, 203, 0, 1, 128),
+            input(1, 204, 0, 1, 2),
+            input(2, 205, 0, 1, 2),
+            KEYFRAME,
+            input(2, 206, 0, 1, 2),
+            ControllerMsg::DualSense(2, DualSenseUp::Close),
+        ] {
+            tx.send(msg.clone()).unwrap();
+            expected.push(msg);
+        }
+        let wire = |messages: Vec<ControllerMsg>| {
+            messages
+                .iter()
+                .map(|m| encode(m).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wire(queued(&tx)), wire(expected));
     }
 
     /// 手柄：网络慢、排着的时候，只有摇杆、扳机变了的状态只留最新的；按钮变了的、别的手柄的不合并

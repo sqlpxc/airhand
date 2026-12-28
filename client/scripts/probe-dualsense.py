@@ -1,6 +1,12 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["hidapi==0.16.0", "sounddevice==0.5.6", "pycaw==20260927; sys_platform == 'win32'"]
+# dependencies = [
+#   "hidapi==0.16.0",
+#   "sounddevice==0.5.6",
+#   "pycaw==20260927; sys_platform == 'win32'",
+#   "comtypes; sys_platform == 'win32'",
+#   "psutil; sys_platform == 'win32'",
+# ]
 # ///
 """Windows: uv run probe-dualsense.py {hid,pcm,watch}. No changes to audio defaults."""
 import argparse

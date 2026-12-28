@@ -115,8 +115,16 @@ pub fn run(io: &Io) -> Result<(), String> {
             0 if last.elapsed() < Duration::from_secs(3) => {}
             _ => return Err("DualSense disconnected".into()),
         }
-        if recording && unsafe { ah_ds_read(raw, pcm.as_mut_ptr(), pcm.len()) } {
-            io.send(Up::Microphone(pcm.to_vec()));
+        // CoreAudio can deliver several 4 ms blocks at once. Bound catch-up
+        // so a busy microphone never starves HID or playback.
+        if recording {
+            for _ in 0..4 {
+                if !unsafe { ah_ds_read(raw, pcm.as_mut_ptr(), pcm.len()) }
+                    || !io.send(Up::Microphone(pcm.to_vec()))
+                {
+                    break;
+                }
+            }
         }
     }
     Ok(())

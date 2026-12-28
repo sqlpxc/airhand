@@ -1903,6 +1903,42 @@ test("后台会话断开或重连时，独立窗口不等主画面重新挂载�
   }
 });
 
+test("DualSense stops on view-only and reopens with fresh consent after control returns", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("viewOnly");
+  await s.start();
+  h.event({ type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [], current: 0,
+    shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] });
+  s.setForeground(true);
+  s.setInteractive(true);
+  const commands = () => h.calls.filter(c => c[0] === "dualSense");
+  const grant = () => {
+    s.setViewOnly(false);
+    h.event({ type: "viewOnly", on: false, locked: false });
+    h.event({ type: "gamepad", state: "ready", detail: null });
+    h.event({ type: "dualSense", generation: 0, error: null });
+  };
+  h.event({ type: "viewOnly", on: true, locked: false });
+  grant();
+  assert.equal(s.dualSenseAvailable, true);
+  s.setGamepadEnabled(true);
+  s.setDualSense(true, true);
+  h.event({ type: "dualSense", generation: 1, error: null });
+  assert.equal(s.dualSenseAttached, true);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  assert.equal(s.dualSenseEnabled, false);
+  assert.equal(s.dualSenseMic, false);
+  s.setDualSense(true);
+  h.event({ type: "viewOnly", on: true, locked: false });
+  grant();
+  assert.deepEqual(commands(), [["dualSense", 7, 1, true], ["dualSense", 7, 0, false]]);
+  s.setDualSense(true);
+  assert.deepEqual(commands().at(-1), ["dualSense", 7, 2, false]);
+  h.event({ type: "dualSense", generation: 2, error: null });
+  assert.equal(s.dualSenseAttached, true);
+  s.dispose();
+});
+
 test("DualSense USB requires capability and consent, suppresses Xbox, rejects old generations and stops on blur", () => {
   const h = sessionHarness();
   const s = h.session;

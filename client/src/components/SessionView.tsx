@@ -797,7 +797,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       {s.dualSenseError && <div className="dd-foot small" role="alert">{t("gamepad.nativeError", { detail: s.dualSenseError })}</div>}
                     </>
                   )}
-                  {!s.dualSenseEnabled && <>
+                  {!s.dualSenseEnabled && pads.length > 0 && <>
                     <div className="dd-foot muted small">{t("gamepad.pads")}</div>
                     {pads.map((p) => (
                       <div key={p.pad} className="dd-foot small">
