@@ -765,7 +765,8 @@ impl Desktop {
         if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
             return;
         }
-        self.clip = Some(ClipSync::new());
+        // Host 剪贴板在会话开始前已有的内容也要推给客户端（#398）。
+        self.clip = Some(ClipSync::new_syncing_current());
     }
 
     fn missing_permissions(&self) -> (bool, bool) {

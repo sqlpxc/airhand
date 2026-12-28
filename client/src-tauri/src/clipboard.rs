@@ -459,6 +459,21 @@ impl ClipSync {
         }
     }
 
+    /// 同 [`ClipSync::new`]，但把会话开始时剪贴板里已有的内容当作一次变化：
+    /// 基线归零，第一次轮询就会把当前剪贴板推送给客户端（#398）。
+    pub fn new_syncing_current() -> Self {
+        Self {
+            last_seq: 0,
+            synced: Arc::new(AtomicU64::new(0)),
+            applied: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn baseline_seq(&self) -> u32 {
+        self.last_seq
+    }
+
     /// 本机剪贴板有新内容（文本、图片或复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
         // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。
@@ -747,6 +762,14 @@ mod tests {
         assert!(writer.push(text("cancelled"), &synced));
         drop(synced);
         writer.drain(|_| panic!("a closed session must not write queued text"));
+    }
+
+    #[test]
+    fn a_session_can_start_with_the_current_clipboard_as_its_baseline() {
+        // new() 只同步会话开始之后的变化；new_syncing_current() 把开始时
+        // 已经存在的内容当作一次变化，第一次轮询就会推送（#398）。
+        assert_eq!(ClipSync::new().baseline_seq(), sequence());
+        assert_eq!(ClipSync::new_syncing_current().baseline_seq(), 0);
     }
 }
 
