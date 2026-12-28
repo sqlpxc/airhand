@@ -97,6 +97,28 @@ fn composite(
     Ok(())
 }
 
+// The RGB input has no alpha channel. yuvutils 0.8.3's NEON converter
+// writes zero alpha in its short tail. Keep the SIMD path for complete
+// blocks and expand at most 15 trailing pixels ourselves.
+fn opaque_rgb(rgb: &[u8], rgba: &mut [u8]) -> Result<()> {
+    let bulk = rgb.len() / (16 * 3) * 16;
+    let (src, tail) = rgb.split_at(bulk * 3);
+    let (dst, rest) = rgba.split_at_mut(bulk * 4);
+    if bulk > 0 {
+        let width = bulk as u32;
+        yuvutils_rs::rgb_to_rgba(src, width * 3, dst, width * 4, width, 1)?;
+    }
+    for (src, dst) in tail
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .zip(rest.as_chunks_mut::<4>().0)
+    {
+        *dst = [src[0], src[1], src[2], 255];
+    }
+    Ok(())
+}
+
 impl Decoder {
     pub(crate) fn new(gpu: bool) -> Self {
         Self {
@@ -215,30 +237,19 @@ impl Stream {
             let rgba = Arc::make_mut(&mut desktop);
             for r in screen.regions {
                 let w = r.right - r.left;
-                // yuvutils processes whole strides, including the last row.
-                // Give subrectangles at the bottom edge a tight final stride.
+                // Full rows form a single contiguous span. Partial rows must
+                // not overwrite the unchanged pixels between them.
                 if w == size.width() {
                     let from = r.top * w;
                     let end = r.bottom * w;
-                    yuvutils_rs::rgb_to_rgba(
-                        &screen.rgb[from * 3..end * 3],
-                        width * 3,
-                        &mut rgba[from * 4..end * 4],
-                        width * 4,
-                        width,
-                        (r.bottom - r.top) as u32,
-                    )?;
+                    opaque_rgb(&screen.rgb[from * 3..end * 3], &mut rgba[from * 4..end * 4])?;
                 } else {
                     for y in r.top..r.bottom {
                         let start = y * size.width() + r.left;
                         let end = start + w;
-                        yuvutils_rs::rgb_to_rgba(
+                        opaque_rgb(
                             &screen.rgb[start * 3..end * 3],
-                            w as u32 * 3,
                             &mut rgba[start * 4..end * 4],
-                            w as u32 * 4,
-                            w as u32,
-                            1,
                         )?;
                     }
                 }
@@ -355,6 +366,19 @@ mod tests {
         }
         assert!(composite(&mut rgba, 2, rect, &[1; 7]).is_err());
         assert_eq!(rgba, [0; 16]);
+    }
+
+    #[test]
+    fn desktop_patches_are_opaque_at_every_simd_boundary() -> Result<()> {
+        for width in 1..=33 {
+            let rgb: Vec<_> = (0..width * 3).map(|n| n as u8).collect();
+            let mut rgba = vec![0; width * 4];
+            opaque_rgb(&rgb, &mut rgba)?;
+            for (src, dst) in rgb.chunks_exact(3).zip(rgba.chunks_exact(4)) {
+                assert_eq!(dst, [src[0], src[1], src[2], 255], "width {width}");
+            }
+        }
+        Ok(())
     }
 
     #[test]

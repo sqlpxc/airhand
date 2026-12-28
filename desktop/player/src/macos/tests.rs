@@ -51,10 +51,35 @@ fn retained_nv12_outlives_decoder_and_cpu_mode_reads_back() -> Result<()> {
         for gpu in [true, false] {
             let mut decoder = Decoder::new(codec, 160, 128, gpu)?;
             assert!(decoder.decode(&keyframe, u64::MAX).is_err());
-            let frame = decoder.decode(&keyframe, 0)?.context("missing keyframe")?;
+            // VTIsHardwareDecodeSupported is codec-wide. A hosted Mac can
+            // still have no decoder for this particular profile and size.
+            // Only kVTCouldNotFindVideoDecoderErr permits the fallback path.
+            let (frame, expect_gpu) = match decoder.decode(&keyframe, 0) {
+                Err(e)
+                    if matches!(e.downcast_ref::<SessionError>(), Some(SessionError(-12906))) =>
+                {
+                    let mut stream = crate::StreamDecoder::new(gpu);
+                    let header = crate::VideoHeader {
+                        codec,
+                        width: 160,
+                        height: 128,
+                        key: true,
+                        ..Default::default()
+                    };
+                    let result = stream.decode(header, &keyframe, false);
+                    if codec == Codec::H265 {
+                        // HEVC has no software backend; the caller must renegotiate.
+                        assert!(result.is_err());
+                        continue;
+                    }
+                    (result?, false)
+                }
+                other => (other?, gpu),
+            };
+            let frame = frame.context("missing keyframe")?;
             drop(decoder);
             assert_eq!((frame.width, frame.height), (160, 128));
-            assert_eq!(matches!(frame.pixels, Pixels::Gpu(_)), gpu);
+            assert_eq!(matches!(frame.pixels, Pixels::Gpu(_)), expect_gpu);
             let rgba = std::thread::spawn(move || frame.into_rgba())
                 .join()
                 .unwrap()?;

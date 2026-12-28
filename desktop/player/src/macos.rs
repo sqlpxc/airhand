@@ -56,6 +56,17 @@ pub(crate) fn supported(codec: Codec) -> bool {
 
 struct Session(NonNull<c_void>);
 
+#[derive(Debug)]
+struct SessionError(i32);
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "VideoToolbox configuration failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for SessionError {}
+
 impl Drop for Session {
     fn drop(&mut self) {
         // SAFETY: The session is exclusively owned and all decode calls are synchronous.
@@ -106,7 +117,7 @@ impl Decoder {
                 &mut raw,
             )
         };
-        ensure!(status == 0, "VideoToolbox configuration failed: {status}");
+        ensure!(status == 0, SessionError(status));
         Ok(Session(NonNull::new(raw).context("missing VT session")?))
     }
 
