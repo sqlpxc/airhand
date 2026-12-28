@@ -8,7 +8,7 @@ use std::{
 };
 
 unsafe extern "C" {
-    fn ah_ds_open(error: *mut i32) -> *mut c_void;
+    fn ah_ds_open(error: *mut i32, detail: *mut u8, detail_len: usize) -> *mut c_void;
     fn ah_ds_feature(device: *mut c_void, id: u8, bytes: *mut u8, len: usize) -> bool;
     fn ah_ds_poll(device: *mut c_void, report: *mut u8) -> i32;
     fn ah_ds_output(device: *mut c_void, report: *const u8, len: usize) -> bool;
@@ -52,8 +52,14 @@ pub fn run(io: &Io) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(10));
     };
     let mut error = 0;
-    let raw = unsafe { ah_ds_open(&mut error) };
+    let mut detail = [0u8; 256];
+    let raw = unsafe { ah_ds_open(&mut error, detail.as_mut_ptr(), detail.len()) };
     if raw.is_null() {
+        let len = detail.iter().position(|&b| b == 0).unwrap_or(detail.len());
+        let msg = String::from_utf8_lossy(&detail[..len]).trim().to_string();
+        if !msg.is_empty() {
+            return Err(msg);
+        }
         return Err(match error {
             2 => "USB HID access",
             3 => "DualSense 48 kHz / 4 ch output",
