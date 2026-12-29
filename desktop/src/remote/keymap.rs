@@ -338,7 +338,7 @@ impl Remote {
         true
     }
 
-    pub(super) fn keyboard_panel(&self, sid: u32, _w: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn keyboard_panel(&self, sid: u32, w: &Window, cx: &mut Context<Self>) -> Div {
         let mut panel = column().w_full().flex_none().gap(px(6.));
         if !self.keys_live(sid) {
             return panel.child(tools::caption(tr(
@@ -377,7 +377,7 @@ impl Remote {
         }
         if self.access.desktop_control(self.launch.mode, self.platform) {
             panel = panel
-                .child(self.shortcut_policy(sid, _w, cx))
+                .child(self.shortcut_policy(sid, w, cx))
                 .child(tools::divider())
                 .child(tools::section_label(tr("直接发送", "Send to remote")));
         }
@@ -531,8 +531,8 @@ impl Remote {
             )
         } else if cfg!(target_os = "linux") {
             tr(
-                "关闭面板后向桌面环境申请转发 Alt+Tab 等。Esc 暂停，点击画面恢复。",
-                "Close to request shortcuts such as Alt+Tab from your desktop. Esc pauses; click to resume.",
+                "关闭面板后申请接管。Esc 暂停，点击画面恢复。",
+                "Close to request capture. Esc pauses; click the picture to resume.",
             )
         } else {
             tr(

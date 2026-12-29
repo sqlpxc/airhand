@@ -24,6 +24,7 @@ impl Placement {
         edge: Edge,
         pivot: Option<f32>,
         preferred: f32,
+        height_limit: f32,
     ) -> Self {
         // Re-evaluate the free space after dragging, zooming or toggling F11.
         // Use the opposite side rather than covering the invoking button.
@@ -58,7 +59,9 @@ impl Placement {
             edge,
             pivot: pivot.unwrap_or(0.5).clamp(0., 1.),
             width: preferred.min((width - GAP * 2.).max(1.)),
-            max_height: (height - GAP * 2.).min(area.height * 0.62).clamp(1., 360.),
+            max_height: (height - GAP * 2.)
+                .min(area.height * 0.62)
+                .clamp(1., height_limit),
         }
     }
 
@@ -308,6 +311,13 @@ impl Remote {
             self.dock.toolbar.edge,
             self.dock.pivot,
             preferred + gutter.as_f32() - pad,
+            // The capture hint can wrap, and macOS can add a permission
+            // button. Keep the mapping entry visible on a normal desktop.
+            if page == Page::Panel(Panel::Keyboard) && !nested {
+                460.
+            } else {
+                360.
+            },
         );
         let close = |cx: &Context<Self>| {
             tools::button("close-panel", false, cx)
@@ -501,7 +511,7 @@ mod tests {
                     let bar =
                         edge.floating(area, if edge.side() { 420. } else { 780. }, Some(anchor));
                     for pivot in [0., 0.5, 1.] {
-                        let placement = Placement::new(area, bar, edge, Some(pivot), 408.);
+                        let placement = Placement::new(area, bar, edge, Some(pivot), 408., 460.);
                         for natural in [90., 240., 810.] {
                             let r = placement.bounds(natural);
                             assert!(r.left >= 0. && r.top >= caption);
