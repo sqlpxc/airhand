@@ -64,7 +64,7 @@ import kotlin.math.sign
 class RemoteView(context: Context, private val host: Host) : FrameLayout(context), SurfaceHolder.Callback {
 
     interface Host {
-        fun onSurface(surface: Surface?)
+        fun onSurface(surface: Surface?, width: Int, height: Int)
 
         /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
         fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
@@ -227,15 +227,23 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     internal val videoSurface = _videoSurface.asStateFlow()
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        host.onSurface(holder.surface)
         _videoSurface.value = holder.surface
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // 创建后也会调用一次。这里报告的是缓冲区尺寸，不是缩放后的视图尺寸。
+        host.onSurface(holder.surface, width, height)
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         _videoSurface.value = null
-        host.onSurface(null)
+        host.onSurface(null, 0, 0)
+    }
+
+    /** RIV 在原始画布上合成，再由 SurfaceView 一次缩放到 content。直出视频由 MediaCodec 管理缓冲区。 */
+    internal fun setRivBufferSize(size: Pair<Int, Int>?) {
+        if (size == null) surfaceView.holder.setSizeFromLayout()
+        else surfaceView.holder.setFixedSize(size.first, size.second)
     }
 
     fun setVideoSize(w: Int, h: Int) {

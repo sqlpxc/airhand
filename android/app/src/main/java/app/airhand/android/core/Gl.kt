@@ -91,7 +91,7 @@ class Egl(recordable: Boolean = true) {
 }
 
 /** SurfaceTexture 或者持久的桌面纹理。裁剪视频只覆盖它自己的矩形。 */
-class TextureBlit(external: Boolean = true) {
+class TextureBlit(external: Boolean = true, filter: Int = GLES20.GL_LINEAR) {
     private val target = if (external) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
     val texture: Int
     private val program: Int
@@ -109,22 +109,30 @@ class TextureBlit(external: Boolean = true) {
         GLES20.glGenTextures(1, t, 0)
         texture = t[0]
         GLES20.glBindTexture(target, texture)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MIN_FILTER, filter)
+        GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, filter)
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        // mediump 在 4K 纹理上可能把相邻像素的中心舍入到同一坐标。ES 2.0 的片元 highp 是可选的。
+        val texCoord = """
+            #ifdef GL_FRAGMENT_PRECISION_HIGH
+            varying highp vec2 vTex;
+            #else
+            varying mediump vec2 vTex;
+            #endif
+        """.trimIndent()
         program = link(
             """
             attribute vec4 aPos;
             attribute vec4 aTex;
             uniform mat4 uTexMatrix;
-            varying vec2 vTex;
+            $texCoord
             void main() { gl_Position = aPos; vTex = (uTexMatrix * aTex).xy; }
             """.trimIndent(),
             """
             ${if (external) "#extension GL_OES_EGL_image_external : require" else ""}
             precision mediump float;
-            varying vec2 vTex;
+            $texCoord
             uniform ${if (external) "samplerExternalOES" else "sampler2D"} sTex;
             void main() { gl_FragColor = texture2D(sTex, vTex); }
             """.trimIndent(),

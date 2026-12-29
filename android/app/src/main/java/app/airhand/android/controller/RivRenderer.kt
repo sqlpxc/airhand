@@ -34,7 +34,8 @@ internal class RivRenderer(
         egl.release()
         throw e
     }
-    private val screen = TextureBlit(external = false)
+    // The desktop and the window are now 1:1. Never blend neighboring glyph pixels.
+    private val screen = TextureBlit(external = false, filter = GLES20.GL_NEAREST)
     private val flip = floatArrayOf(1f,0f,0f,0f, 0f,-1f,0f,0f, 0f,0f,1f,0f, 0f,1f,0f,1f)
     private val matrix = FloatArray(16)
     private val u = IntArray(12)
