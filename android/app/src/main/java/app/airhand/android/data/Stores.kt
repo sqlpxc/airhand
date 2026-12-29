@@ -137,6 +137,7 @@ data class Settings(
     val fps: Int = Preset.DEFAULT.fps,
     val kbps: Int = Preset.DEFAULT.kbps,
     val maxShort: Int = Preset.DEFAULT.maxShort,
+    val autoResolution: Boolean = true,
     val adaptive: Boolean = true,
     val touchMode: TouchMode = TouchMode.AUTO,
     /** 连接后播放对方的声音 */
@@ -202,10 +203,12 @@ data class Settings(
     val controllerServer get() = if (lanControl || relays.isEmpty()) Lan.SERVER else selectedRelay.server
 
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.RIV) =
-        Quality(fps, kbps, maxShort, adaptive, effective)
+        Quality(fps, kbps, maxShort, adaptive, effective, autoResolution = autoResolution)
 
     /** 只存用户设置，不把协商结果、自动回退或屏幕缩放写成偏好。 */
-    fun withQuality(q: Quality) = copy(fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive)
+    fun withQuality(q: Quality) = copy(
+        fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive, autoResolution = q.autoResolution,
+    )
 
     fun toJson(): JSONObject = JSONObject()
         .put("route", route.wire)
@@ -219,6 +222,7 @@ data class Settings(
         .put("fps", fps)
         .put("bitrateKbps", kbps)
         .put("maxShort", maxShort)
+        .put("autoResolution", autoResolution)
         .put("adaptive", adaptive)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
@@ -273,6 +277,7 @@ data class Settings(
             val selected = Relay.canonicalAddress(o.optString("selectedServer"))
             val lanPort = (o.opt("lanPort") as? Int)?.takeIf { it in 1..65535 }
             val identity = validIdentity(o.optString("controllerIdentity")).orEmpty()
+            val savedShort = o.optInt("maxShort", -1).takeIf(Quality::validShort)
             return Settings(
                 relays = relays,
                 selectedServer = relays.firstOrNull { it.server == selected }?.server ?: relays.firstOrNull()?.server.orEmpty(),
@@ -284,7 +289,9 @@ data class Settings(
                 language = AppLanguage.of(o.optStringOrNull("language")),
                 fps = o.optInt("fps", d.fps).takeIf { it in Quality.FPS } ?: d.fps,
                 kbps = o.optInt("bitrateKbps", d.kbps).takeIf { it in Quality.KBPS } ?: d.kbps,
-                maxShort = o.optInt("maxShort", d.maxShort).takeIf(Quality::validShort) ?: d.maxShort,
+                maxShort = savedShort ?: d.maxShort,
+                // 旧设置只有固定上限，不能把用户保存的原始分辨率 (0) 解释成自动。
+                autoResolution = o.optBoolean("autoResolution", savedShort == null),
                 adaptive = o.optBoolean("adaptive", d.adaptive),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),

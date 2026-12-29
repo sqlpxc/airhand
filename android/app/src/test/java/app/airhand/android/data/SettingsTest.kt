@@ -11,6 +11,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun autoResolutionIsLocalAndDistinctFromExplicitNative() {
+        assertTrue(Settings.parse(JSONObject()).autoResolution)
+        for (cap in listOf(0, 938)) {
+            val fixed = Settings.parse(JSONObject().put("maxShort", cap))
+            assertFalse(fixed.autoResolution)
+            val auto = fixed.copy(autoResolution = true)
+            assertEquals(auto, Settings.parse(auto.toJson()))
+            assertFalse(auto.quality().toJson().has("autoResolution"))
+        }
+        assertTrue(Preset.HD.quality(Codec.RIV).autoResolution)
+        assertFalse(Preset.NATIVE.quality(Codec.RIV).autoResolution)
+    }
+
     @Test fun routePreferenceDefaultsAndRoundTrips() {
         assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject()).route)
         assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject().put("route", "unknown")).route)

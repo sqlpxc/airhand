@@ -66,8 +66,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     interface Host {
         fun onSurface(surface: Surface?, width: Int, height: Int)
 
-        /** 画面放大了 / 缩回去了：整个画面现在显示多大（本机像素），用来向对方要更清楚的画面 */
-        fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float)
+        fun onViewport(width: Int, height: Int, zoom: Float, fit: Boolean)
         fun onInput(events: List<Any>, now: Boolean)
         fun onToggleKeyboard()
         fun onMouseMoved(mouse: VirtualMouse)
@@ -271,7 +270,11 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     /** 画面恢复为没有放大时的样子（按 [scaleMode]） */
     fun fit() {
-        if (videoW == 0 || videoH == 0 || width == 0 || height == 0) return
+        if (width == 0 || height == 0) return
+        if (videoW == 0 || videoH == 0) {
+            host.onViewport(width, height, 1f, scaleMode == ScaleMode.FIT)
+            return
+        }
         if (scaleMode == ScaleMode.AUTO) {
             val frame = tvCrop.frame(videoW, videoH, width, height)
             content.set(frame.left, frame.top, frame.left + frame.width, frame.top + frame.height)
@@ -430,7 +433,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         surfaceView.translationX = content.left
         surfaceView.translationY = content.top
         overlay.invalidate()
-        host.onZoom(zoomed, content.width(), content.height())
+        // 键盘只平移画面；传完整视图尺寸，避免每次输入都重建编码器。
+        host.onViewport(width, height, if (zoomed) rel else 1f, scaleMode == ScaleMode.FIT)
     }
 
     // ───────────────────────────── 指针 ─────────────────────────────

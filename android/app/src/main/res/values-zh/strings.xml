@@ -99,9 +99,9 @@
     <string name="quality_custom">自定义</string>
     <string name="quality_presets">画质预设</string>
     <string name="quality_auto">自动</string>
-    <string name="quality_native">原画</string>
+    <string name="quality_native">原始</string>
     <string name="quality_short">短边上限（像素）</string>
-    <string name="quality_short_hint">0 表示原画，也可输入 64–65535。保持原比例，不超过对方屏幕的实际分辨率。</string>
+    <string name="quality_short_hint">自动按显示区域调整，不超过画质上限。原始（0）不限分辨率，也可输入固定短边上限 64–65535。</string>
     <string name="quality_fps_hint">1–120 fps。画面静止时实际帧率会降低。</string>
     <string name="quality_bitrate_hint">0.1–100 Mbps，最多保留三位小数。</string>
     <string name="quality_adaptive">自适应码率</string>

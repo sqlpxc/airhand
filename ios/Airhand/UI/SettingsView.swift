@@ -1,5 +1,21 @@
 import SwiftUI
 
+struct StreamResolutionPicker: View {
+    @Binding var selection: StreamResolution
+
+    var body: some View {
+        Picker(L.t("stream_resolution"), selection: $selection) {
+            ForEach(StreamResolution.allCases, id: \.self) { option in
+                switch option {
+                case .auto: Text(L.t("stream_auto")).tag(option)
+                case .native: Text(L.t("stream_native")).tag(option)
+                default: Text(verbatim: "\(option.cap(0))p").tag(option)
+                }
+            }
+        }
+    }
+}
+
 /// 设置：服务器、本机、远程控制的默认值、数据、关于
 struct SettingsView: View {
     @Bindable var app: AppModel
@@ -56,6 +72,7 @@ struct SettingsView: View {
                             Text(L.t("preset_\(p.rawValue)")).tag(p.rawValue)
                         }
                     }
+                    StreamResolutionPicker(selection: $app.settings.resolution)
                     Picker(L.t("codec"), selection: $app.settings.codec) {
                         Text(L.t("codec_auto")).tag("")
                         ForEach(VideoDecoder.decodable) { c in Text(c.label).tag(c.wire) }

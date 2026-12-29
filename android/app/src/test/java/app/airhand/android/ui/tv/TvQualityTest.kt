@@ -9,6 +9,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvQualityTest {
+    @Test fun switchingBackToAutoRestoresThePresetLimit() {
+        val param = QualityParameter.SHORT
+        val hd = Preset.HD.quality(Codec.RIV)
+        val native = param.apply(hd, 0)
+        assertEquals(false, native.autoResolution)
+        assertEquals(0, native.maxShort)
+        assertEquals(hd, param.apply(native, param.value(hd)))
+        val auto = param.apply(Preset.NATIVE.quality(Codec.RIV), param.value(hd))
+        assertTrue(auto.autoResolution)
+        assertEquals(0, auto.maxShort)
+    }
+
     @Test fun allPresetsHaveSelectableValuesWithoutDuplicates() {
         val initial = Preset.DEFAULT.quality(Codec.H265)
         for (param in QualityParameter.entries) {

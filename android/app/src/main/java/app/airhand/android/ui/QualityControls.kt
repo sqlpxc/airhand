@@ -62,14 +62,17 @@ internal fun presetName(p: Preset): String = stringResource(
     },
 )
 
+// 仅供选项列表使用；数值输入、存储和协议里 0 仍表示无上限。
+private const val AUTO = -1
+
 internal enum class QualityParameter(val title: Int, val hint: Int, val choices: List<Int>) {
-    SHORT(R.string.hud_resolution, R.string.quality_short_hint, listOf(540, 720, 1080, 1440, 2160, 0)),
+    SHORT(R.string.hud_resolution, R.string.quality_short_hint, listOf(AUTO, 540, 720, 1080, 1440, 2160, 0)),
     FPS(R.string.hud_fps, R.string.quality_fps_hint, listOf(24, 30, 45, 60, 90, 120)),
     BITRATE(R.string.hud_bitrate, R.string.quality_bitrate_hint, listOf(500, 2000, 4000, 8000, 16000, 30000, 50000)),
     ;
 
     fun value(q: Quality) = when (this) {
-        SHORT -> q.maxShort
+        SHORT -> if (q.autoResolution) AUTO else q.maxShort
         FPS -> q.fps
         BITRATE -> q.kbps
     }
@@ -83,14 +86,22 @@ internal enum class QualityParameter(val title: Int, val hint: Int, val choices:
     }
 
     fun apply(q: Quality, n: Int) = when (this) {
-        SHORT -> q.copy(maxShort = n)
+        SHORT -> if (n == AUTO) {
+            // 切回自动时恢复预设上限。自定义帧率或码率沿用原有上限。
+            val preset = Preset.entries.firstOrNull { it.fps == q.fps && it.kbps == q.kbps }
+            if (q.autoResolution) q else q.copy(maxShort = preset?.maxShort ?: q.maxShort, autoResolution = true)
+        } else q.copy(maxShort = n, autoResolution = false)
         FPS -> q.copy(fps = n)
         BITRATE -> q.copy(kbps = n)
     }
 
     @Composable
     fun label(n: Int): String = when (this) {
-        SHORT -> if (n == 0) stringResource(R.string.quality_native) else "${n}p"
+        SHORT -> when (n) {
+            AUTO -> stringResource(R.string.quality_auto)
+            0 -> stringResource(R.string.quality_native)
+            else -> "${n}p"
+        }
         FPS -> "$n fps"
         BITRATE -> "${Quality.mbps(n)} Mbps"
     }
@@ -201,9 +212,10 @@ private fun QualityFields(q: Quality, inSession: Boolean, onEdit: (QualityParame
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ParameterDialog(param: QualityParameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
-    fun selected(n: Int) = param.input(n).let { TextFieldValue(it, TextRange(0, it.length)) }
+    fun selected(n: Int) = (if (n == AUTO) "" else param.input(n)).let { TextFieldValue(it, TextRange(0, it.length)) }
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(selected(initial)) }
-    val value = param.parse(field.text)
+    var automatic by rememberSaveable { mutableStateOf(initial == AUTO) }
+    val value = if (automatic) AUTO else param.parse(field.text)
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -212,7 +224,11 @@ private fun ParameterDialog(param: QualityParameter, initial: Int, onDismiss: ()
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = field,
-                    onValueChange = { field = it },
+                    onValueChange = {
+                        if (it.text != field.text) automatic = false
+                        field = it
+                    },
+                    placeholder = { if (automatic) Text(stringResource(R.string.quality_auto)) },
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     singleLine = true,
                     isError = value == null,
@@ -230,11 +246,14 @@ private fun ParameterDialog(param: QualityParameter, initial: Int, onDismiss: ()
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     param.choices.forEach { n ->
-                        FilterChip(selected = value == n, onClick = { field = selected(n) }, label = { Text(param.label(n)) })
+                        FilterChip(selected = value == n, onClick = {
+                            automatic = n == AUTO
+                            field = selected(n)
+                        }, label = { Text(param.label(n)) })
                     }
                 }
             }
-            LaunchedEffect(Unit) { focus.requestFocus() }
+            LaunchedEffect(Unit) { if (initial != AUTO) focus.requestFocus() }
         },
         confirmButton = { TextButton(enabled = value != null, onClick = { value?.let(onApply) }) { Text(stringResource(R.string.save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },

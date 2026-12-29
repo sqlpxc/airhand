@@ -357,8 +357,8 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         session?.setSurface(surface, width, height)
     }
 
-    override fun onZoom(zoomed: Boolean, shownW: Float, shownH: Float) {
-        session?.setZoom(zoomed, shownW, shownH)
+    override fun onViewport(width: Int, height: Int, zoom: Float, fit: Boolean) {
+        session?.setViewport(width, height, zoom, fit)
     }
 
     override fun onInput(events: List<Any>, now: Boolean) {

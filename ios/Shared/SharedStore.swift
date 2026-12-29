@@ -98,7 +98,10 @@ struct AppSettings: Codable, Equatable {
         (lanEnabled ? [LANEndpoint.server] : []) + relays.filter(\.share).map(\.server)
     }
     var deviceName: String = ""
-    var preset: String = Preset.default.rawValue
+    var preset: String = Preset.default.rawValue {
+        didSet { resolution = Preset.of(preset).resolution }
+    }
+    var resolution: StreamResolution = .auto
     /// 用户选的编码格式（空 = 自动）
     var codec: String = ""
     /// auto / trackpad / touch
@@ -145,6 +148,7 @@ struct AppSettings: Codable, Equatable {
         }
         deviceName = (try? c.decode(String.self, forKey: .deviceName)) ?? d.deviceName
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
+        resolution = (try? c.decode(StreamResolution.self, forKey: .resolution)) ?? Preset.of(preset).resolution
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
         followPhoneOrientation = (try? c.decode(Bool.self, forKey: .followPhoneOrientation)) ?? d.followPhoneOrientation

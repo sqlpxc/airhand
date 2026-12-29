@@ -5,6 +5,35 @@ import XCTest
 @testable import Airhand
 
 final class SessionTests: XCTestCase {
+    func testStreamResolutionIsIndependentOfThePresetAndViewport() throws {
+        var settings = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"preset":"native"}"#.utf8))
+        XCTAssertEqual(settings.resolution, .native)
+        settings.resolution = .auto
+        let saved = try JSONEncoder().encode(settings)
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: saved).resolution, .auto)
+        settings.preset = "native"
+        XCTAssertEqual(settings.resolution, .native)
+        settings.preset = "hd"
+        XCTAssertEqual(settings.resolution, .auto)
+        XCTAssertEqual(StreamResolution.auto.cap(1440), 1440)
+        XCTAssertEqual(StreamResolution.native.cap(1440), 0)
+        XCTAssertEqual(StreamResolution.p720.cap(1440), 720)
+    }
+
+    func testViewportUsesPhysicalPixelsWithoutChangingNativeOrFixedLimits() {
+        let phone = VideoFit.Viewport(size: CGSize(width: 2400, height: 1080), zoom: 1)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 0, auto: true), 1080)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 720, auto: true), 720)
+        XCTAssertEqual(phone.limit(2160, 3840, cap: 1440, auto: true), 607)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 0, auto: false), 0)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 1440, auto: false), 1440)
+        let zoom = VideoFit.Viewport(size: phone.size, zoom: 1.2)
+        XCTAssertEqual(zoom.limit(3840, 2160, cap: 0, auto: true), 1440)
+        XCTAssertEqual(zoom.limit(3840, 2160, cap: 0, auto: false), 0)
+        let tablet = VideoFit.Viewport(size: CGSize(width: 2266, height: 1488), zoom: 1)
+        XCTAssertEqual(tablet.limit(3840, 2160, cap: 0, auto: true), 1274)
+    }
+
     @MainActor
     func testTapsNearLineHitLocalViewNotRemoteCanvas() {
         let canvas = SessionCanvas(frame: CGRect(x: 0, y: 0, width: 874, height: 402))

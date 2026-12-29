@@ -92,6 +92,7 @@ final class RemoteSession {
     var mouseLock = false
     private(set) var audioError: String?
     private(set) var quality: Quality
+    private(set) var resolution: StreamResolution
     /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
     /// 被控端能不能接本机的麦克风（ready / busy / noDriver ...），nil：不支持
@@ -160,9 +161,9 @@ final class RemoteSession {
     @ObservationIgnored private var sentAudio = false
     /// 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。只在主线程上用
     @ObservationIgnored private var privacyWanted = false
-    @ObservationIgnored private var zoomShown: CGSize?
-    @ObservationIgnored private var zoomWanted: CGSize?
-    @ObservationIgnored private var zoomWork: DispatchWorkItem?
+    @ObservationIgnored private var viewport: VideoFit.Viewport?
+    @ObservationIgnored private var pendingViewport: VideoFit.Viewport?
+    @ObservationIgnored private var viewportWork: DispatchWorkItem?
     @ObservationIgnored private var frameLimit: (Codec, Int)?
     @ObservationIgnored private var rivMask = VideoDecoder.rivMask
     @ObservationIgnored private var rivFailed = false
@@ -188,6 +189,7 @@ final class RemoteSession {
         // 握手和 Hello 后使用同一套偏好，避免先按 H.264 启动再马上重建编解码器。
         let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
         quality = Preset.of(app.settings.preset).quality(codec)
+        resolution = app.settings.resolution
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) },
@@ -560,9 +562,9 @@ final class RemoteSession {
     }
 
     private func decodableMaxShort(_ q: Quality) -> Int {
-        var s = q.maxShort
-        if let d = displays.first(where: { $0.index == currentDisplay }), let z = zoomShown {
-            s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, z.width, z.height))
+        var s = resolution.cap(q.maxShort)
+        if let d = displays.first(where: { $0.index == currentDisplay }), let viewport {
+            s = viewport.limit(d.width, d.height, cap: s, auto: resolution == .auto && extensionSize == nil)
         }
         if let (c, limit) = frameLimit, c == q.codec { s = VideoFit.stricter(s, limit) }
         return s
@@ -626,17 +628,32 @@ final class RemoteSession {
         sendSettings()
     }
 
-    /// 画面放大了 / 缩回去了：放大时向对方要放大后看得清的分辨率，手指停下来一会儿才发
-    func setZoom(_ zoomed: Bool, shown: CGSize) {
-        let want = zoomed ? shown : nil
-        if want == zoomWanted { return }
-        zoomWanted = want
-        zoomWork?.cancel()
+    func setPreset(_ preset: Preset) {
+        resolution = preset.resolution
+        setQuality(preset.quality(quality.codec))
+    }
+
+    func setResolution(_ choice: StreamResolution) {
+        resolution = choice
+        refreshSettings()
+    }
+
+    /// Use the first layout immediately. Rotation, split view and pinch zoom
+    /// share one settling timer so an intermediate layout cannot reset zoom.
+    func setViewport(_ next: VideoFit.Viewport) {
+        guard next.size.width > 0, next.size.height > 0, next != pendingViewport else { return }
+        pendingViewport = next
+        viewportWork?.cancel()
+        if viewport == nil {
+            viewport = next
+            refreshSettings()
+            return
+        }
         let w = DispatchWorkItem { [weak self] in
-            self?.zoomShown = want
+            self?.viewport = next
             self?.refreshSettings()
         }
-        zoomWork = w
+        viewportWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
@@ -955,6 +972,23 @@ final class RemoteSession {
 
 /// 向对方要多大的画面（被控端只认“短边上限”），和 Android 的 VideoFit 一样
 enum VideoFit {
+    struct Viewport: Equatable {
+        let size: CGSize
+        let zoom: CGFloat
+
+        func limit(_ srcW: Int, _ srcH: Int, cap: Int, auto: Bool) -> Int {
+            let short = min(srcW, srcH)
+            guard short > 0, size.width > 0, size.height > 0 else { return cap }
+            if zoom > 1 {
+                let need = VideoFit.zoomMaxShort(srcW, srcH, size.width * zoom, size.height * zoom)
+                return auto && cap == 0 ? need : VideoFit.looser(cap, need)
+            }
+            let scale = min(size.width / CGFloat(srcW), size.height / CGFloat(srcH))
+            guard auto, scale < 1 else { return cap }
+            return VideoFit.stricter(cap, max(360, Int(CGFloat(short) * scale + 1e-6)))
+        }
+    }
+
     static let zoomSteps = [720, 1080, 1440, 2160]
 
     /// 双指放大之后要的短边上限（按档位往上取，够到对方屏幕的短边就是原始分辨率 0）

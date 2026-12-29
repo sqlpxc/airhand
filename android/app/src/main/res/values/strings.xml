@@ -103,7 +103,7 @@
     <string name="quality_auto">Auto</string>
     <string name="quality_native">Native</string>
     <string name="quality_short">Short side (px)</string>
-    <string name="quality_short_hint">0 for native, or 64–65535 px. Keeps the aspect ratio and never upscales.</string>
+    <string name="quality_short_hint">Auto fits the view up to the quality limit. Choose Native (0) for no limit, or enter a short-side cap of 64–65535 px.</string>
     <string name="quality_fps_hint">1–120 fps. The host may send fewer frames when idle.</string>
     <string name="quality_bitrate_hint">0.1–100 Mbps, up to three decimal places.</string>
     <string name="quality_adaptive">Adaptive bitrate</string>

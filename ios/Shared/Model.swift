@@ -52,6 +52,23 @@ struct Quality: Equatable {
     }
 }
 
+/// Independent of the physical resolution of a virtual display. Only the
+/// resolved short-side limit is sent to the host.
+enum StreamResolution: String, Codable, CaseIterable {
+    case auto, p720, p1080, p1440, p2160, native
+
+    func cap(_ preset: Int) -> Int {
+        switch self {
+        case .auto: preset
+        case .p720: 720
+        case .p1080: 1080
+        case .p1440: 1440
+        case .p2160: 2160
+        case .native: 0
+        }
+    }
+}
+
 /// 画质预设：与网页控制台（web/ui/src/lib/presets.ts）、Android 相同
 enum Preset: String, CaseIterable, Identifiable {
     case saver, balanced, smooth, hd, native
@@ -60,6 +77,7 @@ enum Preset: String, CaseIterable, Identifiable {
     var fps: Int { [24, 30, 60, 60, 60][index] }
     var kbps: Int { [1200, 4000, 8000, 16000, 30000][index] }
     var maxShort: Int { [720, 1080, 1080, 1440, 0][index] }
+    var resolution: StreamResolution { self == .native ? .native : .auto }
     private var index: Int { Preset.allCases.firstIndex(of: self)! }
 
     func quality(_ codec: Codec) -> Quality { Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: true, codec: codec) }

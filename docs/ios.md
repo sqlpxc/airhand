@@ -63,6 +63,8 @@ Two **input modes** (switch any time in the menu; the default is set in Settings
 
 To drag multiple files in trackpad mode, move the pointer over any selected file **without tapping first**. Hold for about 0.35 seconds, then slide. Lift your finger to drop the files. Devices with haptic feedback give a light tap when you can start dragging.
 
+Choose **Stream resolution** in Settings or the session quality menu. **Auto** fits the view in physical pixels up to the preset limit once rotation or split-screen resizing settles. It ignores the keyboard and doesn't resize an extended display. You can also select a fixed short-side cap or **Native** for no cap. The Native preset selects Native; other presets select Auto. Host and decoder limits still apply.
+
 After zooming in, Airhand asks the remote for a sharper picture once your fingers stop (720p / 1080p / 1440p / 4K steps, up to the remote's native resolution), and goes back to the quality setting when you zoom out.
 
 - **Keyboard**: the picture shrinks above it; an extra row has Esc, Tab, Ctrl, Alt, Shift, Win (⌘ for Macs), arrows, Home / End, PgUp / PgDn, Del, F1–F12. Modifiers are sticky: tap once for the next key, twice to lock. IME composition (pinyin…) shows above the row and is sent when committed

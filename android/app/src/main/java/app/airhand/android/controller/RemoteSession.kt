@@ -270,13 +270,11 @@ class RemoteSession(
     @Volatile
     private var frameLimit: Pair<Codec, Int>? = null
 
-    /** 双指放大着：整个画面显示多大（本机像素），按它向对方要更清楚的画面（见 [setZoom]）；没放大时为 null */
     @Volatile
-    private var zoomShown: Pair<Float, Float>? = null
+    private var viewport: VideoFit.Viewport? = null
 
-    /** 最近一次 [setZoom] 要的（等手指停下来才生效），只在主线程上用 */
-    private var zoomWanted: Pair<Float, Float>? = null
-    private var zoomJob: Job? = null
+    private var pendingViewport: VideoFit.Viewport? = null
+    private var viewportJob: Job? = null
 
     /** 最近发给对方的画质设置 */
     @Volatile
@@ -688,19 +686,19 @@ class RemoteSession(
                 }
             }
         }
-        val q = base.copy(maxShort = short, rivVideoMask = mask)
+        val q = base.copy(maxShort = short, rivVideoMask = mask, autoResolution = false)
         return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     /**
      * 本机解码器放得下的短边上限。电视的硬件解码器常常只到 1080p，或者不认竖着的尺寸，
      * 竖屏手机原样的 1080×2400 发过来就一直黑屏：按对方屏幕的尺寸（和收到过的放不下的画面）缩小一些。
-     * 双指放大着时先放宽到放大后需要的（见 [setZoom]，不会比画质设置里的低）。界面上的画质选择不变。
+     * 先按显示区域和双指放大计算请求尺寸，最后应用解码器限制，不改用户的画质选择。
      */
     private fun decodableMaxShort(q: Quality): Int {
         var s = q.maxShort
         displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
-            zoomShown?.let { (w, h) -> s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, w, h)) }
+            viewport?.let { s = it.limit(d.width, d.height, s, q.autoResolution && extension == null) }
             val mask = selection.rivMask
             s = if (q.codec == Codec.RIV && mask != 0) {
                 // Do not shrink a 4K desktop merely because one of several
@@ -773,19 +771,17 @@ class RemoteSession(
         refreshSettings()
     }
 
-    /**
-     * 画面放大了 / 缩回去了（[RemoteView] 每次移动、缩放都会告诉这里，在主线程上）。
-     * 放大时向对方要放大后看得清的分辨率（按档位，最多到原始分辨率，还要本机解码器放得下；码率上限不变，
-     * 画面静止时几帧之内就补清楚），缩回去之后恢复画质设置里的。手指停下来一会儿才发，免得对方一直重建编码器
-     */
-    fun setZoom(zoomed: Boolean, shownW: Float, shownH: Float) {
-        val want = if (zoomed) shownW to shownH else null
-        if (want == zoomWanted) return
-        zoomWanted = want
-        zoomJob?.cancel()
-        zoomJob = scope.launch {
-            delay(ZOOM_SETTLE_MS)
-            zoomShown = want
+    /** 首次布局立即生效。转屏、分屏和缩放共用一个防抖，避免连续重建编码器。 */
+    fun setViewport(width: Int, height: Int, zoom: Float, fit: Boolean) {
+        if (width <= 0 || height <= 0) return
+        val next = if (fit) VideoFit.Viewport(width, height, zoom) else null
+        if (next == pendingViewport) return
+        pendingViewport = next
+        viewportJob?.cancel()
+        val first = viewportJob == null
+        viewportJob = scope.launch {
+            if (!first) delay(ZOOM_SETTLE_MS)
+            viewport = next
             refreshSettings()
         }
     }

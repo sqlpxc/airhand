@@ -39,6 +39,8 @@ data class Quality(
     val adaptive: Boolean = true,
     val codec: Codec = Codec.RIV,
     val rivVideoMask: Int = 0,
+    /** 本地偏好；发给被控端的始终是计算后的 maxShort。 */
+    val autoResolution: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -75,7 +77,7 @@ enum class Preset(val fps: Int, val kbps: Int, val maxShort: Int) {
     NATIVE(60, 30000, 0);
 
     fun quality(codec: Codec) =
-        Quality(fps, kbps, maxShort, true, codec)
+        Quality(fps, kbps, maxShort, true, codec, autoResolution = this != NATIVE)
 
     companion object {
         val DEFAULT = BALANCED

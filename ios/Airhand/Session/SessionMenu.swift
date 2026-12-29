@@ -587,7 +587,7 @@ struct QualityPage: View {
             Section {
                 ForEach(Preset.allCases) { p in
                     Button {
-                        session.setQuality(p.quality(session.quality.codec))
+                        session.setPreset(p)
                         app.settings.preset = p.rawValue
                     } label: {
                         HStack {
@@ -596,10 +596,20 @@ struct QualityPage: View {
                                 Text(L.t("preset_\(p.rawValue)_desc")).font(.caption).foregroundStyle(Theme.sub)
                             }
                             Spacer()
-                            if Preset.match(session.quality) == p { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                            if Preset.match(session.quality) == p && session.resolution == p.resolution {
+                                Image(systemName: "checkmark").foregroundStyle(Theme.c3)
+                            }
                         }
                     }
                 }
+            }
+            Section {
+                StreamResolutionPicker(selection: Binding(get: { session.resolution }, set: { value in
+                    session.setResolution(value)
+                    app.settings.resolution = value
+                }))
+            } footer: {
+                Text(L.t("stream_auto_hint"))
             }
             Section(L.t("codec")) {
                 let usable = session.usableCodecs

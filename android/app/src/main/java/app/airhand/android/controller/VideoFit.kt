@@ -13,6 +13,22 @@ import kotlin.math.roundToInt
  * * 双指放大之后要更清楚的画面（[zoomMaxShort]），不然放大的只是原来那点像素。
  */
 object VideoFit {
+    /** 使用视图的物理像素，不使用收到的帧大小，否则改变传输尺寸又会触发下一次请求。 */
+    data class Viewport(val width: Int, val height: Int, val zoom: Float = 1f) {
+        fun limit(srcW: Int, srcH: Int, cap: Int, auto: Boolean): Int {
+            val short = min(srcW, srcH)
+            if (short <= 0 || width <= 0 || height <= 0) return cap
+            if (zoom > 1f) {
+                val need = zoomMaxShort(srcW, srcH, width * zoom, height * zoom)
+                return if (auto && cap == 0) need else looser(cap, need)
+            }
+            if (!auto) return cap
+            val scale = min(width.toDouble() / srcW, height.toDouble() / srcH)
+            if (scale >= 1) return cap
+            return stricter(cap, max(MIN_SHORT, (short * scale + 1e-6).toInt()))
+        }
+    }
+
     /** 缩到这么小还放不下，多半是解码器报的能力不对：不再缩，照原样 */
     private const val MIN_SHORT = 360
     private const val STEP = 8
