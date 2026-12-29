@@ -375,7 +375,7 @@ impl Remote {
         if self.key_editor.editing() {
             return self.mapping_panel(sid, cx);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.access.desktop_control(self.launch.mode, self.platform) {
             panel = panel
                 .child(self.shortcut_policy(sid, _w, cx))
@@ -444,7 +444,7 @@ impl Remote {
         panel
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn shortcut_policy(&self, sid: u32, w: &Window, cx: &mut Context<Self>) -> Div {
         use airhand_profile::ShortcutMode;
         let selected = self.launch.session.shortcuts;
@@ -469,9 +469,36 @@ impl Remote {
                         // Applying (or reselecting) a policy is a deliberate
                         // retry. Do not reacquire while the flyout is open.
                         this.keyboard.stop_lock();
+                        #[cfg(target_os = "macos")]
+                        if mode != ShortcutMode::Off && !input::macos::trusted() {
+                            cx.notify();
+                            return;
+                        }
                         this.dismiss_panel(w, cx);
                     }
                 })),
+            );
+        }
+        let controls = column()
+            .gap_2()
+            .child(tools::section_label(tr(
+                "系统快捷键 · 仅本次会话",
+                "System shortcuts · This session",
+            )))
+            .child(modes);
+        #[cfg(target_os = "macos")]
+        if !input::macos::trusted() {
+            return controls.child(tools::caption(tr(
+                "转发 ⌘空格等系统快捷键需要辅助功能权限。授权后重新选择模式。下方按钮无需此权限。",
+                "Forwarding ⌘ Space and similar shortcuts requires Accessibility. Reselect a mode after granting access. Buttons below work without it.",
+            ))).child(
+                tools::link(cx, "shortcut-accessibility", "external-link", tr("打开辅助功能设置", "Open Accessibility settings"), false)
+                    .on_click(cx.listener(move |this, _, w, _| {
+                        if w.is_window_active() && this.keys_live(sid) {
+                            use airhand_host::runtime::macos::{open_privacy_settings, PrivacyPane};
+                            open_privacy_settings(PrivacyPane::Accessibility);
+                        }
+                    })),
             );
         }
         let hint = if selected == ShortcutMode::Off {
@@ -494,20 +521,18 @@ impl Remote {
                 "按 F11 全屏后接管。独立窗口按各自的全屏状态判断。",
                 "Press F11 to start. Each display uses its own fullscreen state.",
             )
-        } else {
+        } else if cfg!(windows) {
             tr(
                 "关闭面板后转发 Alt+Tab、Win+方向键等。Esc 暂停，点击画面恢复。",
                 "Close this panel to forward Alt+Tab, Win+Arrow and more. Esc pauses; click the picture to resume.",
             )
+        } else {
+            tr(
+                "关闭面板后接管 ⌘空格等系统快捷键，辅助功能快捷键仍在本机。Esc 暂停，点击画面恢复。",
+                "Close to forward symbolic shortcuts such as ⌘ Space. Accessibility shortcuts stay local. Esc pauses; click to resume.",
+            )
         };
-        column()
-            .gap_2()
-            .child(tools::section_label(tr(
-                "系统快捷键 · 仅本次会话",
-                "System shortcuts · This session",
-            )))
-            .child(modes)
-            .child(tools::caption(hint))
+        controls.child(tools::caption(hint))
     }
 
     fn edit_rules(&self) -> &[Binding] {

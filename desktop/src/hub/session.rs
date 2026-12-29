@@ -92,13 +92,19 @@ impl Hub {
             ));
         }
         if device.is_none_or(|d| ConnectionMode::Terminal.offered(&d.os)) {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 panel = panel.child(self.session_row(Setting {
                     title: tr("系统快捷键", "System shortcuts"),
+                    #[cfg(windows)]
                     detail: tr(
                         "将 Alt+Tab、Win+方向键等发往远端。切出窗口即停止，Esc 暂停，点击画面恢复。",
                         "Forward Alt+Tab, Win+Arrow and more while focused. Esc pauses; click the picture to resume.",
+                    ),
+                    #[cfg(target_os = "macos")]
+                    detail: tr(
+                        "将 ⌘空格等系统快捷键发往远端，需辅助功能权限。切出窗口即停止，Esc 暂停，点击画面恢复。",
+                        "Forward shortcuts like ⌘ Space while focused. Requires Accessibility. Esc pauses; click the picture to resume.",
                     ),
                     choices: launch::shortcut_modes(),
                     default: defaults.shortcuts,

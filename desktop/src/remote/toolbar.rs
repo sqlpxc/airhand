@@ -769,7 +769,7 @@ impl Remote {
                 tr("快捷键与按键映射", "Shortcuts & key mapping"),
                 tr("键盘", "Keys"),
             );
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             let keys = if !self.shortcut_target().allows(window.is_fullscreen()) {
                 keys
             } else if self.keyboard.shortcuts_paused() {
@@ -827,7 +827,11 @@ impl Remote {
                     bar.caption(
                         open(panel, id, glyph, title),
                         label,
-                        if airhand_host::i18n::is_zh() {
+                        if panel == Panel::Keyboard {
+                            // Keep the island steady across Active / Waiting /
+                            // Paused, including three full-width CJK glyphs.
+                            102.
+                        } else if airhand_host::i18n::is_zh() {
                             72.
                         } else {
                             en_width

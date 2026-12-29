@@ -2,9 +2,13 @@
 use airhand_proto::session::{InputEvent, MouseButton};
 use gpui_kit::{Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, ScrollDelta};
 
+#[cfg(target_os = "macos")]
+pub(crate) mod macos;
 pub mod mapping;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod shortcuts;
+#[cfg(windows)]
+mod windows;
 
 #[derive(Clone, Copy, Default)]
 pub struct KeyOptions<'a> {
@@ -26,15 +30,15 @@ pub struct Keyboard {
     // A terminal has no protocol key-up. Only repeat a press that actually
     // wrote to the PTY, not a local action whose shortcut has since changed.
     terminal_press: Option<(String, Modifiers)>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     forwarding: shortcuts::Forwarding,
 }
 
 impl Keyboard {
     pub fn locked(&self) -> bool {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         return matches!(self.forwarding, shortcuts::Forwarding::Active(_));
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         false
     }
 
@@ -137,9 +141,7 @@ impl Keyboard {
         options: KeyOptions,
     ) -> Vec<InputEvent> {
         let mut events = self.raw_shortcuts(options);
-        if self.locked() {
-            mods.platform = false;
-        }
+        filter_platform(&mut mods, self.locked());
         events.extend(self.modifiers(mods, options.swap));
         if let (Some(old), Some(on)) = (self.caps_lock, options.caps_lock)
             && old != on
@@ -159,7 +161,7 @@ impl Keyboard {
             .translate(events, options, self.swap_for_chord)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn shortcuts(&mut self, options: KeyOptions) -> Vec<InputEvent> {
         let events = self.raw_shortcuts(options);
         self.translate(events, options)
@@ -196,9 +198,7 @@ impl Keyboard {
 
     fn key(&mut self, key: &Keystroke, down: bool, swap: bool) -> Vec<InputEvent> {
         let mut mods = key.modifiers;
-        if self.locked() {
-            mods.platform = false;
-        }
+        filter_platform(&mut mods, self.locked());
         let modifier = match key.key.as_str() {
             "control" | "ctrl" => Some(&mut mods.control),
             "alt" | "option" => Some(&mut mods.alt),
@@ -290,7 +290,7 @@ impl Keyboard {
         // A display change also releases held keys. It is not a click or a
         // focus change and must not undo the user's Esc pause.
         *self = Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             forwarding: match std::mem::take(&mut self.forwarding) {
                 s @ (shortcuts::Forwarding::Paused | shortcuts::Forwarding::Unavailable) => s,
                 _ => shortcuts::Forwarding::Ready,
@@ -301,9 +301,18 @@ impl Keyboard {
     }
 }
 
+// Only the Windows allowlist synthesizes taps out-of-band. Other backends
+// let GPUI deliver the complete chord, including Command or Super.
+fn filter_platform(mods: &mut Modifiers, locked: bool) {
+    if cfg!(windows) && locked {
+        mods.platform = false;
+    }
+}
+
 fn reserved(mods: Modifiers, code: Option<&str>, swap: bool) -> bool {
-    mods.platform
-        || mods.control && mods.alt && code == Some("Delete")
+    mods.platform && (cfg!(windows) || code == Some("KeyL"))
+        || (mods.control || swap && mods.platform) && mods.alt && code == Some("Delete")
+        || mods.control && mods.platform && code == Some("KeyQ")
         || swap && mods.control && code == Some("KeyL")
 }
 
@@ -748,6 +757,7 @@ mod tests {
         let win = Modifiers::command();
         let ctrl = Modifiers::control();
         assert!(reserved(ctrl | alt, Some("Delete"), false));
+        assert!(reserved(win | alt, Some("Delete"), true));
         assert!(reserved(win, Some("KeyL"), false));
         assert!(reserved(ctrl, Some("KeyL"), true));
         assert!(!reserved(ctrl, Some("KeyL"), false));
