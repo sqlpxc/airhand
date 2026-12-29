@@ -330,6 +330,7 @@ async fn standalone_lan_accepts_addresses_without_a_relay_and_rejects_mis_scoped
     let controller = Controller::lan(&profile);
     assert!(controller.ready());
     let mut request = SessionLaunch {
+        session: Default::default(),
         device: manual_target(
             &[],
             &profile.server,

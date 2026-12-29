@@ -27,6 +27,7 @@ use crate::workspace::Workspace;
 
 mod device;
 mod power;
+mod session;
 mod settings;
 mod storage;
 
@@ -604,6 +605,7 @@ impl Hub {
         };
         let launch = SessionLaunch {
             view: Vec::new(),
+            session: mode.session_defaults(&device, self.profile(cx).session_defaults),
             route: device.connection.route.unwrap_or(self.profile(cx).route),
             extension_override,
             device,

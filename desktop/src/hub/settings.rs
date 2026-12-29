@@ -14,6 +14,7 @@ mod selector;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Tab {
     General,
+    Sessions,
     Connections,
     #[cfg(windows)]
     Components,
@@ -248,6 +249,7 @@ impl Hub {
         let mut tabs = capsule().flex_wrap();
         for (tab, title) in [
             (Tab::General, tr("通用", "General")),
+            (Tab::Sessions, tr("会话", "Sessions")),
             (
                 Tab::Connections,
                 tr("连接与服务器", "Connections & servers"),
@@ -291,6 +293,7 @@ impl Hub {
                         .children(host),
                 )
             }
+            Tab::Sessions => (15, self.session_panel(None, cx)),
             Tab::Connections => {
                 if let Some(editor) = &self.settings.editor {
                     (11, self.relay_form(editor, cx))

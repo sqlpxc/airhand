@@ -81,9 +81,6 @@ pub struct Remote {
     key_editor: keymap::Editor,
     keymaps: Arc<input::mapping::Keymaps>,
     tools: tools::Tools,
-    // Window preference, not the live clipboard lease. Keep a manual opt-out
-    // when the transport reconnects or the host replaces its capabilities.
-    clipboard_wanted: bool,
     annotation: annotation::Drawing,
     display: display::Controls,
     workspace: Entity<Workspace>,
@@ -219,12 +216,12 @@ impl Remote {
             key_editor: Default::default(),
             keymaps: cx.global::<crate::preferences::Shortcuts>().0.clone(),
             tools: Default::default(),
-            clipboard_wanted: true,
             annotation: Default::default(),
             display: Default::default(),
             terminal: (launch.mode == ConnectionMode::Terminal).then(Terminal::new),
             access: Default::default(),
             view_only: launch.mode == ConnectionMode::Watch,
+            mouse: mouse::Mouse::new(launch.session.mouse),
             launch,
             controller,
             workspace,
@@ -239,7 +236,6 @@ impl Remote {
             pan: Default::default(),
             keyboard: Keyboard::default(),
             cursor: Default::default(),
-            mouse: Default::default(),
             screens: DisplayMap::default(),
             popouts: Default::default(),
             drag_client: drag::Client::new(window),
@@ -555,6 +551,15 @@ impl Remote {
             SessionUpdate::PictureReady(stream, slot) => {
                 if let Some(surface) = &mut self.surfaces[stream as usize] {
                     surface.receive(slot, window);
+                    if self.launch.session.auto_fullscreen
+                        && surface.picture.is_some()
+                        && self.launch.take_fullscreen(
+                            window.is_window_active() && window.is_visible(),
+                            window.is_fullscreen(),
+                        )
+                    {
+                        window.toggle_fullscreen();
+                    }
                 }
             }
             SessionUpdate::Backdrop(stream, slot, mask, colors) => {

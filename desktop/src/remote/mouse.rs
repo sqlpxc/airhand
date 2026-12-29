@@ -2,6 +2,7 @@
 //! enables Auto; the host cannot capture a pointer just by hiding its cursor.
 use super::*;
 use crate::gaming::MouseLock;
+use airhand_profile::MouseMode;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -9,13 +10,16 @@ enum Mode {
     #[default]
     Auto,
     Desktop,
+    // A saved Game preference is not a grant. Only a fresh press on an
+    // interactive tile can transition it to the live Game mode.
+    GameOnClick,
     Game,
 }
 
 impl Mode {
     fn draw_cursor(self, platform_default: bool, captured: bool) -> bool {
         match self {
-            Self::Auto => platform_default,
+            Self::Auto | Self::GameOnClick => platform_default,
             Self::Desktop => false,
             Self::Game => captured || platform_default,
         }
@@ -30,6 +34,10 @@ impl Mode {
             Self::Desktop => tr(
                 "始终使用本地指针，不锁定鼠标。",
                 "Always use the local pointer. Never lock.",
+            ),
+            Self::GameOnClick => tr(
+                "点击远程画面后锁定鼠标。按 Esc 释放。",
+                "Click the picture to lock the mouse. Esc releases.",
             ),
             Self::Game => tr(
                 "锁定鼠标，使用远端光标。按 Esc 释放。",
@@ -64,6 +72,17 @@ pub(super) struct Mouse {
 }
 
 impl Mouse {
+    pub(super) fn new(preference: MouseMode) -> Self {
+        Self {
+            mode: match preference {
+                MouseMode::Auto => Mode::Auto,
+                MouseMode::Desktop => Mode::Desktop,
+                MouseMode::Game => Mode::GameOnClick,
+            },
+            ..Default::default()
+        }
+    }
+
     pub(super) fn game(&self) -> bool {
         self.mode == Mode::Game
     }
@@ -97,8 +116,10 @@ impl Mouse {
     }
 
     fn activate(&mut self) {
-        if self.mode == Mode::Auto {
-            self.gesture = Gesture::Clicked;
+        match self.mode {
+            Mode::GameOnClick => self.mode = Mode::Game,
+            Mode::Auto => self.gesture = Gesture::Clicked,
+            Mode::Desktop | Mode::Game => {}
         }
     }
 
@@ -164,6 +185,7 @@ impl Remote {
         let title = match self.mouse.mode {
             Mode::Auto => tr("鼠标 · 自动", "Mouse · Auto"),
             Mode::Desktop => tr("鼠标 · 桌面", "Mouse · Desktop"),
+            Mode::GameOnClick => tr("游戏 · 点击画面锁定", "Game · Click the picture to lock"),
             Mode::Game => tr(
                 "移入画面锁定 · Esc 取消",
                 "Move onto video to lock · Esc cancels",
@@ -180,7 +202,8 @@ impl Remote {
             (Mode::Desktop, tr("桌面", "Desktop")),
             (Mode::Game, tr("游戏", "Game")),
         ] {
-            let choice = tools::toggle(cx, ("mouse-mode", mode as usize), label, current == mode)
+            let selected = current == mode || (current == Mode::GameOnClick && mode == Mode::Game);
+            let choice = tools::toggle(cx, ("mouse-mode", mode as usize), label, selected)
                 .w_full()
                 .min_w_0()
                 .accessibility_label(label)

@@ -43,12 +43,10 @@ impl LocalInput {
 
     pub(super) fn release(&mut self) -> Vec<InputEvent> {
         let held = self.keyboard.pressed() || !self.pressed.is_empty();
-        *self = Self::default();
-        if held {
-            vec![InputEvent::ReleaseAll]
-        } else {
-            vec![]
-        }
+        self.exclusion = None;
+        self.pressed = Default::default();
+        let events = self.keyboard.release();
+        if held { events } else { vec![] }
     }
 
     pub(super) fn events(

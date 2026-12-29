@@ -29,7 +29,7 @@ sudo apt install build-essential cmake pkg-config nasm perl libfontconfig-dev li
 - **我的设备**：左侧选设备，右侧直接打开远程控制、仅观看、终端、远程应用或扩展屏。设备偏好按「服务器 + 控制码」保存，画面、输入、防窥、对方扬声器、选路、本机声音、扩展屏尺寸与位置分别设置。分辨率上限不会改变扩展屏物理尺寸。设备操作不覆盖临时连接的草稿。
 - **画面设置**：新连接默认 **RIV**，手动偏好优先。在「画面 → 高级参数」也可选择 AV1、HEVC、H.264 或 AV1 真彩（4:4:4）。`airhand-link` 根据被控端的编码能力和本机解码能力协商，不支持所选格式时回退到 H.264。RIV 的视频层单独协商，必要时可退到纯无损桌面。连接后点工具栏的「画质」调整本次会话的画质和本地缩放。
 - **多屏**：在「显示器」选择单屏或拼接显示。拼接时可在「在单独窗口查看」下打开其中一路，与会话窗口共用同一连接。
-- **会话**：F11 切换全屏。点击屏幕编号轮换单屏；「拼接」按远端显示器的真实位置和大小组合，最多四路，受对方上限约束。重叠显示器横向排列。工具栏中的帧率来自会话统计，Windows 上「GPU 直显 / 内存帧」表示第 0 路最后成功呈现的实际路径。远程终端使用 `Ctrl+Shift+V` / `Cmd+V` 粘贴。
+- **会话**：在「设置 → 会话」选择连接后全屏、剪贴板同步、系统快捷键（Windows）和鼠标模式。「我的设备 → 控制与隐私」可以单独设置或恢复跟随全局。F11 切换全屏。点击屏幕编号轮换单屏；「拼接」按远端显示器的真实位置和大小组合，最多四路，受对方上限约束。重叠显示器横向排列。工具栏中的帧率来自会话统计，Windows 上「GPU 直显 / 内存帧」表示第 0 路最后成功呈现的实际路径。远程终端使用 `Ctrl+Shift+V` / `Cmd+V` 粘贴。
 - **剪贴板**：「更多 → 单次粘贴」只把本机剪贴板里的文字输入到远端，不改变同步开关。新远控窗口取得控制权限和画面后默认同步新复制的文字、图片和文件。在「更多 → 同步剪贴板」直接开关，同一窗口重连保留选择。切到资源管理器等其他应用时仍会同步，文件在粘贴时按需传输；Linux 需 FUSE，macOS 在工具栏选择「接收文件到…」。切到另一 Airhand 窗口、改为仅观看或断线时停止同步。
 - **鼠标**：默认「自动」，点击画面后才允许按需锁定。「桌面」始终使用本地指针，不锁定；「游戏」锁定鼠标，由对方显示光标。按 Esc 或切换窗口即释放，切回不会自行锁定。详见[鼠标](../docs/usage.zh-CN.md#鼠标)。
 - **键盘**：在工具栏的「键盘 → 自定义快捷键与映射」中添加全局或单设备规则。触发键留空即可创建纯按钮，最多固定两项到宽屏横向工具栏。映射保存在控制端 `preferences/keymaps.json`，不会随设备 JSON 导入。Windows 端在可操作桌面获得焦点时自动转发 Win+R、Alt+Tab 等系统快捷键。按 Esc 暂停系统快捷键转发，再点画面恢复。窗口失焦时自动松开按键、解除鼠标锁定并停止手柄转发。
@@ -143,7 +143,7 @@ Portable builds default to controller-only. Use `airhand --host` for foreground 
 
 Open **Settings → Storage & data** for [paths and backups](../docs/storage.md#desktop). Keep your controller profile when reinstalling. To keep this computer's host code and pairings, follow the [uninstall instructions](../docs/usage.md#uninstalling). Device JSON includes device preferences, private codes and relay addresses in plain text, **not** keys, pairing credentials, reconnect tokens or trust records. Imported devices may need pairing again.
 
-Open sessions can still save device details when the main window is closed. Use **Displays** to select a monitor or stitch up to four. While stitched, **View in separate window** opens one of those streams in a window sharing the same session.
+Open sessions can still save device details when the main window is closed. Set defaults for fullscreen, clipboard sync, system shortcut capture (Windows) and mouse mode in **Settings → Sessions**. Override individual choices under **My devices → Controls**. Use **Displays** to select a monitor or stitch up to four. While stitched, **View in separate window** opens one of those streams in a window sharing the same session.
 
 `airhand-link` handles desktop connection policy and codec negotiation. **RIV is the default** unless you chose a different format. Click **Quality** to request AV1 Main/High, HEVC or H.264 for the current session. Unsupported choices fall back to H.264. RIV negotiates its video layer separately and can run lossless-only.
 

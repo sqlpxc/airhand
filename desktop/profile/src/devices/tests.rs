@@ -4,6 +4,7 @@ use airhand_proto::session::Codec;
 fn device(code: &str, last_used: i64) -> Device {
     Device {
         connection: ConnectionPreferences::default(),
+        session: Default::default(),
         server: "a:4433".into(),
         code: code.into(),
         alias: None,

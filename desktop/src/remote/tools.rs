@@ -387,7 +387,7 @@ impl Remote {
     // any order. Start once they coincide, never while pairing or viewing.
     // An existing lease stays live when switching to another app to copy.
     pub(super) fn check_clipboard(&mut self, w: &Window) {
-        if self.clipboard_wanted
+        if self.launch.session.clipboard_sync
             && w.is_window_active()
             && w.is_visible()
             && self.clipboard_ready()
@@ -396,7 +396,7 @@ impl Remote {
             && !c.sync_clipboard(true)
         {
             // A failed lease must not silently turn on later or retry each frame.
-            self.clipboard_wanted = false;
+            self.launch.session.clipboard_sync = false;
             self.notice = Some(
                 tr(
                     "剪贴板被其他会话占用或连接已结束",
@@ -408,25 +408,42 @@ impl Remote {
     }
 
     fn clipboard_switch(&self, sid: u32, cx: &Context<Self>) -> Button {
-        let on = self.syncing();
+        let on = self.launch.session.clipboard_sync;
+        let waiting = on && !self.syncing();
+        let (title, hint) = if waiting {
+            (
+                tr("等待同步", "Sync pending"),
+                tr(
+                    "获得控制权限并显示画面后开始，点击可取消",
+                    "Starts with control and video. Click to cancel.",
+                ),
+            )
+        } else {
+            (
+                tr("同步剪贴板", "Sync clipboard"),
+                tr(
+                    "双向同步新复制的文字、图片和文件",
+                    "Sync new text, images and files both ways",
+                ),
+            )
+        };
         help(
-            setting(cx, "clip", tr("同步剪贴板", "Sync clipboard"), on)
-                .disabled(!on && !self.clipboard_ready()),
-            tr(
-                "双向同步新复制的文字、图片和文件",
-                "Sync new text, images and files both ways",
-            ),
+            setting(cx, "clip", title, on).disabled(!on && !self.clipboard_ready()),
+            hint,
             cx,
         )
         .on_click(cx.listener(move |this, _, w, cx| {
-            if this.sid() != Some(sid) || !w.is_window_active() || this.syncing() != on {
+            if this.sid() != Some(sid)
+                || !w.is_window_active()
+                || this.launch.session.clipboard_sync != on
+            {
                 return;
             }
             if on {
-                this.clipboard_wanted = false;
+                this.launch.session.clipboard_sync = false;
                 this.disable_clipboard();
             } else if this.clipboard_ready() {
-                this.clipboard_wanted = true;
+                this.launch.session.clipboard_sync = true;
                 this.check_clipboard(w);
             }
             w.focus(&this.focus, cx);

@@ -315,6 +315,8 @@ mod tests {
         assert!(keyboard.consumed(&escape, false));
         assert!(!keyboard.ready_for_shortcuts());
         assert!(!keyboard.locked());
+        keyboard.release();
+        assert!(!keyboard.ready_for_shortcuts());
 
         keyboard.resume_shortcuts();
         assert!(keyboard.ready_for_shortcuts());

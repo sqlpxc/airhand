@@ -29,7 +29,7 @@
 
 Linux 默认目录：数据 `~/.local/share`、配置 `~/.config`、缓存 `~/.cache`、状态 `~/.local/state`。
 
-- `controller/profile.dat` 保存控制端身份、中转列表和信任记录、设备和重连凭证。`host/config.toml` 为每个中转地址保存**独立的**被控端身份、控制码和配对记录，包括已停止但未移除的共享。请勿分享这两个文件。Windows 的防窥图片保存在 `host/privacy.png`，驱动设置仍在 `%ProgramData%\Airhand\VirtualDisplay`。
+- `controller/profile.dat` 保存控制端身份、中转列表和信任记录、设备和重连凭证。会话默认值和设备对全屏、剪贴板、系统快捷键、鼠标模式的覆盖也保存在这里，不随设备 JSON 导入导出。`host/config.toml` 为每个中转地址保存**独立的**被控端身份、控制码和配对记录，包括已停止但未移除的共享。请勿分享这两个文件。Windows 的防窥图片保存在 `host/privacy.png`，驱动设置仍在 `%ProgramData%\Airhand\VirtualDisplay`。
 - `preferences/` 保存 `settings.json`、`window.json` 和自定义快捷键文件 `keymaps.json`。快捷键按全局或已验证的被控端公钥区分，不含配对凭据，不随设备 JSON 导出。**重置外观**让语言、主题和动效跟随系统，重置工具栏和窗口大小（重启后生效），保留快捷键、设备和服务器。
 - **清理缓存**只清理本次安装中已满 24 小时且未锁定的未完成下载，不影响正在下载的更新和安装包。
 - **导出 JSON** 只备份设备信息和偏好。请选择本机上新的 `.json` 文件。文件**以明文保存私密的设备控制码和中转服务器地址**，不含密钥、配对凭据、重连凭证或信任记录。**导入 JSON** 只添加缺失的设备，不恢复身份，请核实中转服务器，必要时重新配对。

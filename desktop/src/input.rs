@@ -287,7 +287,16 @@ impl Keyboard {
     }
 
     pub fn release(&mut self) -> Vec<InputEvent> {
-        *self = Self::default();
+        // A display change also releases held keys. It is not a click or a
+        // focus change and must not undo the user's Esc pause.
+        *self = Self {
+            #[cfg(windows)]
+            forwarding: match self.forwarding {
+                shortcuts::Forwarding::Local => shortcuts::Forwarding::Local,
+                _ => shortcuts::Forwarding::Ready,
+            },
+            ..Self::default()
+        };
         vec![InputEvent::ReleaseAll]
     }
 }

@@ -367,7 +367,7 @@ impl Remote {
         column()
             .w_full()
             .gap_3()
-            .child(note(if self.clipboard_wanted {
+            .child(note(if self.launch.session.clipboard_sync {
                 tr(
                     "允许向对方发送键鼠输入，并双向同步新复制的文字、图片和文件？",
                     "Send keyboard and mouse input and sync newly copied text, images and files both ways?",
@@ -439,19 +439,23 @@ impl Remote {
     }
 
     #[cfg(windows)]
-    pub(super) fn shortcut_target(&self) -> bool {
-        self.access.desktop_control(self.launch.mode, self.platform)
+    pub(super) fn shortcut_target(&self) -> airhand_profile::ShortcutMode {
+        if self.access.desktop_control(self.launch.mode, self.platform)
             && self.keyboard_ready()
             && !self.settings.video_paused
+        {
+            self.launch.session.shortcuts
+        } else {
+            airhand_profile::ShortcutMode::Off
+        }
     }
 
     #[cfg(windows)]
     fn can_forward_shortcuts(&self, w: &Window) -> bool {
-        self.shortcut_target()
+        self.shortcut_target().allows(w.is_fullscreen())
             && self.tiles.iter().any(Option::is_some)
             && focused(&self.focus, w)
-            && self.dock.panel.is_none()
-            && !self.tools.capture_active()
+            && !self.blocking_panel()
     }
 
     pub(super) fn check_keyboard(&mut self, w: &Window, _cx: &Context<Self>) {
@@ -540,6 +544,7 @@ impl Remote {
             }
         } else if key.key.eq_ignore_ascii_case("f11") {
             if down && !repeat {
+                self.launch.session.auto_fullscreen = false;
                 w.toggle_fullscreen();
             }
         } else if self.view_only {
@@ -733,6 +738,16 @@ mod tests {
         let mut mode = Control;
         access.reset(&mut mode);
         assert!(!access.control_ready(mode));
+    }
+
+    #[test]
+    fn shortcut_policy_uses_the_focused_display_windows_own_fullscreen_state() {
+        use airhand_profile::ShortcutMode::*;
+        for fullscreen in [false, true] {
+            assert!(!Off.allows(fullscreen));
+            assert_eq!(Fullscreen.allows(fullscreen), fullscreen);
+            assert!(Focused.allows(fullscreen));
+        }
     }
 
     #[test]

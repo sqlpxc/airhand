@@ -111,6 +111,37 @@ fn portable_json_retains_preferences_but_never_credentials_or_trust() {
 }
 
 #[test]
+fn portable_lists_cannot_override_local_input_or_clipboard_defaults() {
+    let dir = TempDir::new().unwrap();
+    let mut source = open(&dir);
+    let mut d = saved();
+    d.session.clipboard_sync = Some(true);
+    d.session.mouse = Some(MouseMode::Game);
+    d.session.shortcuts = Some(ShortcutMode::Focused);
+    source.save_devices(vec![d]).unwrap();
+    let path = path(&dir);
+    source.export_devices(&path).unwrap();
+    let target = TempDir::new().unwrap();
+    let mut dest = open(&target);
+    let local = SessionDefaults {
+        clipboard_sync: false,
+        shortcuts: ShortcutMode::Off,
+        ..Default::default()
+    };
+    dest.set_session_defaults(local).unwrap();
+    dest.import_exported_devices(&path).unwrap();
+    assert!(dest.devices[0].session.is_empty());
+    assert_eq!(
+        dest.devices[0].session.resolve(dest.session_defaults),
+        local
+    );
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data["devices"][0]["session"] = json!({"clipboardSync": true});
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(dest.import_exported_devices(&path).is_err());
+}
+
+#[test]
 fn native_size_is_preserved_across_export_and_import() {
     let dir = TempDir::new().unwrap();
     let mut source = open(&dir);

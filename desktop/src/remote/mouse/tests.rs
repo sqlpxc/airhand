@@ -10,6 +10,23 @@ fn position() -> InputEvent {
 }
 
 #[test]
+fn a_saved_game_preference_waits_for_a_live_press_and_cannot_rearm_itself() {
+    let mut m = Mouse::new(super::MouseMode::Game);
+    m.disarm(); // The connection is initialized without input focus.
+    assert!(!m.capturing());
+    assert!(!m.wants_lock(true, false, Some(Instant::now())));
+    assert!(!m.wants_lock(false, false, None));
+    m.activate();
+    assert!(m.capturing());
+    assert!(m.wants_lock(false, false, None));
+    m.disarm();
+    m.activate();
+    assert!(!m.wants_lock(true, false, None));
+    assert!(m.local_only());
+    assert!(Mouse::new(super::MouseMode::Desktop).local_only());
+}
+
+#[test]
 fn auto_is_default_but_neither_hover_nor_remote_hiding_grants_capture() {
     let mut m = Mouse::default();
     assert_eq!(m.mode, Mode::Auto);

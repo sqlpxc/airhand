@@ -217,7 +217,16 @@ impl Hub {
             )
             .to_string()
         } else if let Some(device) = known {
-            format!("{}  ·  {}", tr("已保存", "Saved"), device.title())
+            let mut hint = format!("{}  ·  {}", tr("已保存", "Saved"), device.title());
+            if matches!(mode, ConnectionMode::Control | ConnectionMode::Watch)
+                && !device.session.is_empty()
+            {
+                hint.push_str(tr(
+                    "  ·  使用此设备的会话偏好",
+                    "  ·  Using device session overrides",
+                ));
+            }
+            hint
         } else if local {
             format!(
                 "{} {}",
@@ -360,7 +369,7 @@ impl Hub {
         let quality = device.map_or(self.manual_quality, |d| d.quality.unwrap_or_default());
         let mut tabs = capsule();
         let mut active = self.options;
-        let control = device.is_some_and(|d| ConnectionMode::Terminal.offered(&d.os));
+        let control = device.is_some();
         let display = device.is_none_or(|d| ConnectionMode::Extend.offered(&d.os));
         if active == Options::Control && !control || active == Options::Display && !display {
             active = Options::Video;
@@ -1041,6 +1050,14 @@ impl Hub {
     }
 
     fn control_options(&self, d: &Device, cx: &mut Context<Self>) -> Div {
+        let panel = column().gap_4().child(self.session_panel(Some(d), cx));
+        if !ConnectionMode::Terminal.offered(&d.os) {
+            return panel;
+        }
+        panel.child(self.host_options(d, cx))
+    }
+
+    fn host_options(&self, d: &Device, cx: &mut Context<Self>) -> Div {
         panel_surface()
             .p_5()
             .gap_3()

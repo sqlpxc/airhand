@@ -291,7 +291,7 @@ struct Popout {
     input: LocalInput,
     sync_caps: bool,
     #[cfg(windows)]
-    shortcut_target: bool,
+    shortcut_target: airhand_profile::ShortcutMode,
     cursor: cursor::Cursor,
     cursor_output: cursor::Output,
     _frames: Task<()>,
@@ -364,7 +364,7 @@ impl Popout {
         let mut sync_caps = false;
         let mut stats = None;
         #[cfg(windows)]
-        let mut shortcut_target = false;
+        let mut shortcut_target = airhand_profile::ShortcutMode::Off;
         if let Some(owner) = &owner {
             let remote = owner.read(cx);
             stats = remote.dock.stats;
@@ -394,7 +394,9 @@ impl Popout {
                     #[cfg(windows)]
                     if this.shortcut_target != remote.shortcut_target() {
                         this.shortcut_target = remote.shortcut_target();
-                        if !this.shortcut_target && this.input.keyboard.locked() {
+                        if !this.shortcut_target.allows(w.is_fullscreen())
+                            && this.input.keyboard.locked()
+                        {
                             this.release(cx);
                         }
                         cx.notify();
@@ -521,7 +523,7 @@ impl Popout {
         if self.input.keyboard.locked()
             && (!allowed
                 || self.rect.is_none()
-                || !remote.shortcut_target()
+                || !remote.shortcut_target().allows(w.is_fullscreen())
                 || !self.input.keyboard.lock_active())
         {
             self.release(cx);
@@ -708,18 +710,19 @@ impl Render for Popout {
                 image.size(0),
             )
         });
-        if self.mode == Mode::Control && self.rect.is_some() && controls::focused(&self.focus, w) {
+        let active =
+            self.mode == Mode::Control && self.rect.is_some() && controls::focused(&self.focus, w);
+        if active {
             self.input
                 .keyboard
                 .prime_caps(self.sync_caps.then(|| w.capslock().on));
-            #[cfg(windows)]
-            if self.shortcut_target {
-                self.input.keyboard.ensure_shortcuts(w, cx, |this, w, cx| {
-                    this.send(Event::Shortcuts, w, cx);
-                });
-            }
+        }
+        #[cfg(windows)]
+        if active && self.shortcut_target.allows(w.is_fullscreen()) {
+            self.input.keyboard.ensure_shortcuts(w, cx, |this, w, cx| {
+                this.send(Event::Shortcuts, w, cx);
+            });
         } else if self.input.keyboard.locked() {
-            #[cfg(windows)]
             self.input.keyboard.stop_lock();
             cx.defer_in(w, |this, _, cx| this.release(cx));
         }
@@ -824,7 +827,9 @@ impl Render for Popout {
                     this.send(Event::KeyUp(&e.keystroke), w, cx);
                 }
                 #[cfg(windows)]
-                if this.shortcut_target && this.input.keyboard.ready_for_shortcuts() {
+                if this.shortcut_target.allows(w.is_fullscreen())
+                    && this.input.keyboard.ready_for_shortcuts()
+                {
                     cx.notify();
                 }
                 cx.stop_propagation();
@@ -833,7 +838,7 @@ impl Render for Popout {
                 this.send(Event::Modifiers(e.modifiers), w, cx);
                 #[cfg(windows)]
                 if !e.modifiers.modified()
-                    && this.shortcut_target
+                    && this.shortcut_target.allows(w.is_fullscreen())
                     && this.input.keyboard.ready_for_shortcuts()
                 {
                     cx.notify();

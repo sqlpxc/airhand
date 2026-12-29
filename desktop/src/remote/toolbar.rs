@@ -938,6 +938,7 @@ impl Remote {
         };
         bar.caption(
             action(cx, "fullscreen", glyph, title).on_click(cx.listener(|this, _, w, cx| {
+                this.launch.session.auto_fullscreen = false;
                 w.toggle_fullscreen();
                 w.focus(&this.focus, cx);
                 cx.notify();

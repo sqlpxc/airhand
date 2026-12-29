@@ -435,10 +435,51 @@ impl Remote {
             panel = panel.child(custom);
         }
         #[cfg(windows)]
-        let panel = panel.child(tools::caption(tr(
-            "Esc 暂停快捷键转发，点击画面恢复。",
-            "Esc pauses forwarding. Click the picture to resume.",
-        )));
+        if self.access.desktop_control(self.launch.mode, self.platform) {
+            let mut modes = tools::grid(3);
+            for (mode, name) in launch::shortcut_modes() {
+                modes = modes.child(
+                    tools::toggle(
+                        cx,
+                        ("shortcut-policy", mode as usize),
+                        name,
+                        self.launch.session.shortcuts == mode,
+                    )
+                    .w_full()
+                    .min_w_0()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if this.dock.panel == Some(Panel::Keyboard)
+                            && this.keys_live(sid)
+                            && w.is_window_active()
+                        {
+                            this.launch.session.shortcuts = mode;
+                            this.keyboard.resume_shortcuts();
+                            w.focus(&this.focus, cx);
+                            cx.notify();
+                        }
+                    })),
+                );
+            }
+            let hint = if self.launch.session.shortcuts == airhand_profile::ShortcutMode::Off {
+                tr(
+                    "不接管本机系统快捷键，仍可点击上方按钮发送。",
+                    "Local shortcuts stay local. The buttons above still work.",
+                )
+            } else {
+                tr(
+                    "Esc 暂停接管，点击画面恢复。",
+                    "Esc pauses capture. Click the picture to resume.",
+                )
+            };
+            panel = panel
+                .child(tools::divider())
+                .child(tools::caption(tr(
+                    "系统快捷键 · 仅本次会话",
+                    "System shortcuts · This session",
+                )))
+                .child(modes)
+                .child(tools::caption(hint));
+        }
         panel
     }
 

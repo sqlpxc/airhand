@@ -13,9 +13,11 @@ pub mod devices;
 #[cfg(windows)]
 pub mod dpapi;
 mod relays;
+mod session;
 mod storage;
 pub mod timestamp;
 pub use relays::Relay;
+pub use session::{MouseMode, SessionDefaults, SessionOverrides, ShortcutMode};
 
 use std::env;
 use std::path::PathBuf;
@@ -55,6 +57,7 @@ pub struct Profile {
     pub fingerprint: String,
     /// Network policy for connections without a route override.
     pub route: RoutePolicy,
+    pub session_defaults: SessionDefaults,
     /// All stored relays in display order, excluding launch-only overrides.
     pub relays: Vec<Relay>,
     pub devices: Vec<Device>,
@@ -174,6 +177,7 @@ impl Profile {
             server: server.to_owned(),
             fingerprint: fingerprint.to_owned(),
             route: state.route,
+            session_defaults: state.session_defaults,
             relays: std::mem::take(&mut state.relays),
             devices: std::mem::take(&mut state.devices),
             identity: Identity::from_private(state.key),
@@ -217,9 +221,12 @@ impl Profile {
     pub fn refresh(&mut self) -> Result<bool> {
         let mut state = self.current()?;
         check_host_keys(&self.devices, &state.devices)?;
-        let mut changed = self.devices != state.devices || self.route != state.route;
+        let mut changed = self.devices != state.devices
+            || self.route != state.route
+            || self.session_defaults != state.session_defaults;
         changed |= self.refresh_relays(&mut state);
         self.route = state.route;
+        self.session_defaults = state.session_defaults;
         self.devices = std::mem::take(&mut state.devices);
         Ok(changed)
     }
@@ -289,6 +296,20 @@ impl Profile {
             Ok(())
         })?;
         self.route = route;
+        Ok(())
+    }
+
+    /// Apply a single change to the latest snapshot on the profile writer.
+    pub fn set_session_defaults(&mut self, defaults: SessionDefaults) -> Result<()> {
+        self.store.edit(|state| {
+            ensure!(
+                self.session_defaults == state.session_defaults,
+                "another controller changed the session defaults; reload the profile"
+            );
+            state.session_defaults = defaults;
+            Ok(())
+        })?;
+        self.session_defaults = defaults;
         Ok(())
     }
 

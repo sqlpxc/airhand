@@ -107,6 +107,9 @@ impl From<Record> for Device {
             virtual_display: d.virtual_display,
             virtual_layout: d.virtual_layout,
             connection: d.connection,
+            // A portable device list must not opt this controller into sharing
+            // its clipboard or taking over its system shortcuts.
+            session: Default::default(),
             host_key: None,
             resume: None,
         }

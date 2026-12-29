@@ -57,6 +57,9 @@ pub struct Device {
     pub virtual_display: Option<VirtualDisplaySettings>,
     pub virtual_layout: Vec<VirtualMonitor>,
     pub connection: ConnectionPreferences,
+    /// Kept separate from the quick-connect draft and legacy `mouse` string.
+    #[serde(default, skip_serializing_if = "crate::SessionOverrides::is_empty")]
+    pub session: crate::SessionOverrides,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

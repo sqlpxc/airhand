@@ -5,9 +5,19 @@ use crate::video_quality::negotiated;
 pub use airhand_link::controller::policy::oriented;
 use airhand_link::controller::{ConnectOptions, SessionInfo};
 use airhand_link::{Problem, lan};
-use airhand_profile::{Device, devices::ConnectionPreferences};
+use airhand_profile::{Device, SessionDefaults, devices::ConnectionPreferences};
 use airhand_proto::handshake::{ExtensionPosition, ExtensionResolution, RoutePolicy, SessionMode};
 use airhand_proto::session::{Platform, QualitySettings, StreamView};
+
+#[cfg(windows)]
+pub fn shortcut_modes() -> [(airhand_profile::ShortcutMode, &'static str); 3] {
+    use airhand_profile::ShortcutMode::*;
+    [
+        (Off, tr("不接管", "Off")),
+        (Fullscreen, tr("仅全屏", "Fullscreen")),
+        (Focused, tr("画面聚焦时", "Focused")),
+    ]
+}
 
 /// Saved devices have an OS label rather than the live session's platform.
 /// Linux hosts can send just a distribution's PRETTY_NAME.
@@ -73,6 +83,19 @@ impl ConnectionMode {
         matches!(self, Self::Control | Self::Watch | Self::Extend)
     }
 
+    /// Snapshot once, including when a known address was entered manually.
+    /// A viewer may request control later; the access gate still starts closed.
+    pub fn session_defaults(self, device: &Device, defaults: SessionDefaults) -> SessionDefaults {
+        if matches!(self, Self::Control | Self::Watch) {
+            device.session.resolve(defaults)
+        } else {
+            SessionDefaults {
+                clipboard_sync: false,
+                ..Default::default()
+            }
+        }
+    }
+
     /// Saved OS names are only a hint for the menu. Unknown hosts (and the
     /// manual form) keep every action; the authenticated host decides support.
     pub fn offered(self, os: &str) -> bool {
@@ -104,6 +127,9 @@ pub fn custom_size(width: &str, height: &str) -> Option<ExtensionResolution> {
 #[derive(Clone)]
 pub struct SessionLaunch {
     pub device: Device,
+    /// Resolved preferences for this window only. Never persist this over the
+    /// device's sparse overrides, including after reconnecting.
+    pub session: SessionDefaults,
     /// Last confirmed selection. Never persist transient stream generations.
     pub view: Vec<StreamView>,
     pub mode: ConnectionMode,
@@ -165,6 +191,12 @@ pub fn manual_target(
 }
 
 impl SessionLaunch {
+    /// Consume on the first decoded picture, even in the background. Never
+    /// steal focus later, toggle off an existing fullscreen or re-enter on retry.
+    pub fn take_fullscreen(&mut self, foreground: bool, fullscreen: bool) -> bool {
+        std::mem::take(&mut self.session.auto_fullscreen) && foreground && !fullscreen
+    }
+
     /// Control is the default action, not part of the device's name.
     pub fn title(&self) -> String {
         let device = self.device.title();
@@ -294,6 +326,7 @@ mod tests {
 
     fn launch() -> SessionLaunch {
         SessionLaunch {
+            session: SessionDefaults::default(),
             view: Vec::new(),
             device: Device {
                 code: "123456".into(),
@@ -306,6 +339,67 @@ mod tests {
             mode: ConnectionMode::Control,
             route: RoutePolicy::Auto,
             extension_override: None,
+        }
+    }
+
+    #[test]
+    fn fullscreen_is_a_single_foreground_opportunity() {
+        for (foreground, fullscreen, expect) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+        ] {
+            let mut l = launch();
+            assert!(!l.take_fullscreen(true, false));
+            l.session.auto_fullscreen = true;
+            assert_eq!(l.take_fullscreen(foreground, fullscreen), expect);
+            assert!(!l.take_fullscreen(true, false));
+        }
+    }
+
+    #[test]
+    fn quick_connect_uses_scoped_overrides_without_flattening_them_into_defaults() {
+        use airhand_profile::{MouseMode, ShortcutMode};
+        let defaults = SessionDefaults {
+            clipboard_sync: false,
+            auto_fullscreen: true,
+            mouse: MouseMode::Game,
+            shortcuts: ShortcutMode::Fullscreen,
+        };
+        let mut saved = launch().device;
+        saved.session.mouse = Some(MouseMode::Auto);
+        saved.session.auto_fullscreen = Some(false);
+        let quick = |server| {
+            manual_target(
+                std::slice::from_ref(&saved),
+                server,
+                "123456",
+                Default::default(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let known = quick("a:1");
+        assert_eq!(known.session, saved.session);
+        for mode in [ConnectionMode::Control, ConnectionMode::Watch] {
+            assert_eq!(
+                mode.session_defaults(&known, defaults),
+                SessionDefaults {
+                    auto_fullscreen: false,
+                    mouse: MouseMode::Auto,
+                    ..defaults
+                }
+            );
+            assert_eq!(mode.session_defaults(&quick("b:1"), defaults), defaults);
+        }
+        for mode in [
+            ConnectionMode::Application,
+            ConnectionMode::Extend,
+            ConnectionMode::Terminal,
+        ] {
+            let settings = mode.session_defaults(&quick("b:1"), defaults);
+            assert!(!settings.auto_fullscreen && !settings.clipboard_sync);
+            assert_eq!(settings.mouse, MouseMode::Auto);
         }
     }
 

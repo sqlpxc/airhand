@@ -164,6 +164,52 @@ fn refreshed_windows_preserve_device_preferences_and_cannot_change_host_keys() {
 }
 
 #[test]
+fn session_defaults_and_sparse_device_choices_survive_concurrent_windows() {
+    let dir = TempDir::new().unwrap();
+    let mut editor = open(&dir);
+    let mut stale = open(&dir);
+    let mut d = device("123456");
+    d.session.clipboard_sync = Some(true);
+    d.session.mouse = Some(MouseMode::Desktop);
+    editor.save_devices(vec![d.clone()]).unwrap();
+    let defaults = SessionDefaults {
+        clipboard_sync: false,
+        auto_fullscreen: true,
+        mouse: MouseMode::Game,
+        shortcuts: ShortcutMode::Fullscreen,
+    };
+    editor.set_session_defaults(defaults).unwrap();
+    assert!(
+        stale
+            .set_session_defaults(SessionDefaults::default())
+            .is_err()
+    );
+    assert!(stale.refresh().unwrap());
+    assert_eq!(stale.session_defaults, defaults);
+    let effective = stale.devices[0].session.resolve(stale.session_defaults);
+    assert_eq!(
+        effective,
+        SessionDefaults {
+            clipboard_sync: true,
+            mouse: MouseMode::Desktop,
+            ..defaults
+        }
+    );
+    d.session = SessionOverrides::default();
+    editor.save_devices(vec![d]).unwrap();
+    assert!(stale.refresh().unwrap());
+    assert_eq!(
+        stale.devices[0].session.resolve(stale.session_defaults),
+        defaults
+    );
+    editor
+        .set_session_defaults(SessionDefaults::default())
+        .unwrap();
+    assert!(stale.refresh().unwrap());
+    assert_eq!(stale.session_defaults, SessionDefaults::default());
+}
+
+#[test]
 fn default_route_refreshes_independently_and_rejects_stale_writes() {
     let dir = TempDir::new().unwrap();
     let mut a = open(&dir);
