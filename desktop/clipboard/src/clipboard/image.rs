@@ -12,6 +12,9 @@ use tokio::sync::watch;
 
 use super::{POLL, hash, retry_write, sequence, with_clipboard};
 
+#[cfg(any(windows, test))]
+mod dibv5;
+
 const MAX_SIDE: usize = 16_384;
 const MAX_RGBA: usize = 64 << 20;
 
@@ -21,6 +24,14 @@ fn rgba_len(width: usize, height: usize) -> Option<usize> {
     }
     let n = width.checked_mul(height)?.checked_mul(4)?;
     (n <= MAX_RGBA).then_some(n)
+}
+
+pub(super) fn read() -> Result<ImageData<'static>, arboard::Error> {
+    match with_clipboard(|c| c.get_image()) {
+        #[cfg(windows)]
+        Err(arboard::Error::ConversionFailure) => dibv5::read(),
+        result => result,
+    }
 }
 
 // 比较尺寸和像素而不是 PNG 字节：系统剪贴板不保留编码方式。

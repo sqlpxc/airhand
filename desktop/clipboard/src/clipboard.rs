@@ -135,7 +135,7 @@ fn read_content() -> Result<Option<Clip>, arboard::Error> {
     if let Some(files) = get_files()? {
         return Ok(local_file_clip(files));
     }
-    match with_clipboard(|c| c.get_image()) {
+    match image::read() {
         Ok(img) => {
             if let Some(clip) = image::encode(&img) {
                 return Ok(Some(clip));

@@ -246,6 +246,7 @@ dependencies = [
  "airhand-proto",
  "anyhow",
  "arboard",
+ "clipboard-win",
  "dispatch2",
  "fuser",
  "libc",
