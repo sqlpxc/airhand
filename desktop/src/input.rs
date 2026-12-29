@@ -141,6 +141,14 @@ impl Keyboard {
     ) -> Vec<InputEvent> {
         let mut events = self.raw_shortcuts(options);
         filter_platform(&mut mods, self.locked());
+        // On Linux the compositor can consume Super+Left but still send
+        // GPUI both edges of Super. Forwarding that orphan tap opens the
+        // remote Start menu. Outside a confirmed grab, wait for an actual
+        // key event (which carries its own modifiers) before pressing it.
+        #[cfg(target_os = "linux")]
+        if !self.mods.platform && (!self.locked() || self.shortcut_pending()) {
+            mods.platform = false;
+        }
         events.extend(self.modifiers(mods, options.swap));
         if let (Some(old), Some(on)) = (self.caps_lock, options.caps_lock)
             && old != on
@@ -780,6 +788,34 @@ mod tests {
         );
         assert!(!keyboard.pressed());
         assert!(!keyboard.locked());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn compositor_owned_shortcut_does_not_tap_remote_super() {
+        let mut keyboard = Keyboard::default();
+        let options = KeyOptions::default();
+        let win = Modifiers::command();
+        let none = Modifiers::none();
+        assert!(keyboard.modifiers_changed(win, options).is_empty());
+        assert!(keyboard.modifiers_changed(none, options).is_empty());
+        // A complete chord actually delivered by the desktop still works.
+        let mut key = Keystroke::parse("left").unwrap();
+        key.modifiers = win;
+        assert!(keyboard.modifiers_changed(win, options).is_empty());
+        assert_eq!(
+            keyboard.key_event(&key, true, false, options),
+            [edge("MetaLeft", true), edge("ArrowLeft", true)]
+        );
+        assert_eq!(
+            keyboard.key_event(&key, false, false, options),
+            [edge("ArrowLeft", false)]
+        );
+        assert_eq!(
+            keyboard.modifiers_changed(none, options),
+            [edge("MetaLeft", false)]
+        );
+        assert!(!keyboard.pressed());
     }
 
     #[test]
