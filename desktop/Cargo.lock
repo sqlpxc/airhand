@@ -339,6 +339,7 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "gstreamer-video",
+ "if-addrs",
  "libaom-sys",
  "libc",
  "libpulse-binding",

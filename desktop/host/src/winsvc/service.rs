@@ -160,6 +160,8 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 
     let g = GLOBALS.get().expect("set above");
     supervise(&g.stop, &g.session);
+    // Also covers forced agent termination, where Rust destructors don't run.
+    super::firewall::cleanup();
     info!("service stopped");
     report(SERVICE_STOPPED, Duration::ZERO);
 }
@@ -202,6 +204,7 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         if let Some(a) = &agent {
             if a.exited() {
+                super::firewall::cleanup();
                 let mut code = 0;
                 if unsafe { GetExitCodeProcess(a.process.0, &mut code) }.is_ok()
                     && code == super::agent::NO_TRAY as u32
@@ -228,6 +231,7 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
                 );
                 if let Some(a) = agent.take() {
                     a.stop();
+                    super::firewall::cleanup();
                 }
                 next_try = Instant::now();
             }

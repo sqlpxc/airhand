@@ -258,6 +258,21 @@ impl Shell {
         }
     }
 
+    #[cfg(windows)]
+    pub async fn set_lan_firewall(&self, change: winsvc::firewall::Change) -> Result<()> {
+        let host = self.active()?;
+        let Hosting::Service(link) = &*host else {
+            anyhow::bail!("no installed host service");
+        };
+        anyhow::ensure!(
+            self.hub.borrow().service.is_some_and(|s| s.connected),
+            "service unavailable"
+        );
+        tokio::time::timeout(Duration::from_secs(10), link.set_lan_firewall(change))
+            .await
+            .context("service did not confirm the firewall change")?
+    }
+
     pub async fn change_relay(&self, change: config::RelayChange) -> Result<()> {
         match &*self.active()? {
             Hosting::InProcess(host) => host.change_relay(change).await,

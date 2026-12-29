@@ -33,7 +33,7 @@ impl EventEmitter<Destination> for Local {}
 pub(crate) fn lan_status(server: Option<&ServerState>) -> (u32, &'static str) {
     match server {
         None => (MUTED, tr("已关闭", "Off")),
-        Some(ServerState::Connected) => (GREEN, tr("可连接", "Ready to connect")),
+        Some(ServerState::Connected) => (GREEN, tr("监听中", "Listening")),
         Some(ServerState::Connecting) => (ORANGE, tr("正在启动…", "Starting…")),
         Some(ServerState::Disconnected { .. }) => (ORANGE, tr("暂不可用", "Unavailable")),
     }
@@ -179,7 +179,7 @@ impl Local {
             HostRuntime::Running if h.relays.is_empty() => {
                 match h.lan_access.as_ref().map(|v| &v.server) {
                     Some(ServerState::Connected) => {
-                        (GREEN, tr("局域网可连接", "LAN ready").to_owned())
+                        (GREEN, tr("局域网监听中", "Listening on LAN").to_owned())
                     }
                     Some(ServerState::Disconnected { .. }) => {
                         (ORANGE, tr("局域网不可用", "LAN unavailable").to_owned())
@@ -201,7 +201,7 @@ impl Local {
                 let mut ready = connected == total;
                 if let Some(lan) = &h.lan_access {
                     if lan.ready() {
-                        status.push_str(tr(" · 局域网可连接", " · LAN ready"));
+                        status.push_str(tr(" · 局域网监听中", " · Listening on LAN"));
                     } else {
                         ready = false;
                         status.push_str(tr(" · 局域网未就绪", " · LAN not ready"));

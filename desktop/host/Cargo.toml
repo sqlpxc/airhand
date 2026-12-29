@@ -45,6 +45,8 @@ sha2 = "0.10"
 riv-gpu.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# Match bound LAN addresses to Windows network profiles by adapter GUID.
+if-addrs = "0.15"
 # 注册表：虚拟显示器驱动的设置（src/runtime/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
 winreg = "0.56"
 # 服务的剪贴板代理和隐私屏保与 airhand-clipboard 共用 arboard 的类型。
@@ -55,6 +57,7 @@ windows = { version = "0.62", features = [
   # Windows Graphics Capture：只采集选定的程序窗口，不截取桌面矩形
   "Graphics_Capture",
   "Graphics_DirectX_Direct3D11",
+  "Networking_Connectivity",
   "Win32_Graphics_Dwm",
   "Win32_System_WinRT_Direct3D11",
   "Win32_System_WinRT_Graphics_Capture",
@@ -69,6 +72,8 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Globalization",
+  "Win32_Networking_NetworkListManager",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_System_Threading",
   # 远程终端：ConPTY（CreatePseudoConsole）、服务里的被控端以登录的用户的环境开助手进程（见 src/runtime/terminal/）
   "Win32_System_Console",

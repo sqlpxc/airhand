@@ -94,6 +94,9 @@ pub enum ToAgent {
     ChangeLan {
         change: LanChange,
     },
+    SetLanFirewall {
+        change: super::firewall::Change,
+    },
     SetAutostart {
         on: bool,
     },
@@ -360,6 +363,9 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
         ToAgent::ChangeLan { change } => {
             return Some(apply_change(cmds, |tx| Command::ChangeLan(change, tx)).await);
         }
+        ToAgent::SetLanFirewall { change } => {
+            return Some(apply_change(cmds, |tx| Command::LanFirewall(Some(change), tx)).await);
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || crate::runtime::set_lock_on_end(&hub, on))
@@ -489,6 +495,10 @@ impl AgentLink {
 
     pub async fn change_lan(&self, change: LanChange) -> Result<()> {
         self.apply(ToAgent::ChangeLan { change }).await
+    }
+
+    pub async fn set_lan_firewall(&self, change: super::firewall::Change) -> Result<()> {
+        self.apply(ToAgent::SetLanFirewall { change }).await
     }
 
     async fn apply(&self, message: ToAgent) -> Result<()> {
@@ -691,6 +701,7 @@ async fn talk(
 mod tests {
     use super::*;
     use crate::status;
+    use crate::winsvc::firewall;
     use serde_json::json;
 
     fn relay(server: &str) -> status::RelayStatus {
@@ -711,6 +722,9 @@ mod tests {
             json!({"type": "changeLan", "change": {
                 "expected": {"enabled": false, "port": 4434},
                 "replacement": {"enabled": true, "port": 4434, "key": "not a public setting"}
+            }}),
+            json!({"type": "setLanFirewall", "change": {
+                "allow": true, "port": 4434, "program": "other.exe", "remote": "*"
             }}),
             json!({"type": "rememberRelay", "server": "extra:4433", "fingerprint": vec![0xcd; 32]}),
             json!({"type": "setLanguage", "lang": "zh"}),
@@ -1088,6 +1102,50 @@ mod tests {
             assert_eq!(
                 next().await.host.lan.addresses,
                 tray.borrow().host.lan.addresses
+            );
+            let network = serde_json::from_value::<firewall::Network>(json!({
+                "identity": "adapter/network/connection", "name": "Home", "interface": "WLAN",
+                "ip": "fd00::1", "subnet": "fd00::/64", "profile": "Public", "policy": "Enabled"
+            }))
+            .unwrap();
+            let (reply, answer) = oneshot::channel();
+            requests
+                .send(Request {
+                    message: ToAgent::SetLanFirewall {
+                        change: firewall::Change {
+                            expected: network.clone(),
+                            port: 5533,
+                            allow: true,
+                        },
+                    },
+                    reply,
+                })
+                .await
+                .unwrap();
+            let Some(Command::LanFirewall(Some(request), done)) = cmd_rx.recv().await else {
+                panic!("expected explicit LAN firewall request")
+            };
+            assert_eq!(request.expected, network);
+            assert!(request.allow);
+            hub.send_modify(|s| {
+                s.host.lan_firewall = Some(firewall::Status {
+                    networks: vec![network],
+                    allowed: Some("[fd00::1]:5533".parse().unwrap()),
+                    failed: false,
+                });
+            });
+            done.send(Ok(())).unwrap();
+            assert!(matches!(
+                answer.await.unwrap(),
+                FromAgent::Applied { applied: true }
+            ));
+            assert_eq!(
+                tray.borrow().host.lan_firewall,
+                hub.borrow().host.lan_firewall
+            );
+            assert_eq!(
+                next().await.host.lan_firewall,
+                tray.borrow().host.lan_firewall
             );
         };
         tokio::select! {

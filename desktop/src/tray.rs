@@ -312,7 +312,7 @@ fn headline(st: &AppStatus) -> String {
     }
     let total = st.shared_relays().count();
     let lan = st.shared_lan().map(|lan| match lan.server {
-        ServerState::Connected => tr!("局域网可连接", "LAN ready"),
+        ServerState::Connected => tr!("局域网监听中", "Listening on LAN"),
         ServerState::Connecting => tr!("局域网启动中…", "Starting LAN…"),
         ServerState::Disconnected { .. } => tr!("局域网不可用", "LAN unavailable"),
     });

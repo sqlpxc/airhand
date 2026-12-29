@@ -11,7 +11,11 @@ The two devices only need private IP connectivity. You don't need `airhand-serve
 3. **Scan on mobile**: show the QR code for that address on the host. In LAN mode on Android or iOS, tap Scan, grant camera access and check the destination. A QR code such as `airhand://lan/192.168.1.20:4434` has no pairing code or keys. Manual entry works without camera access, including on Android TV (view only).
 4. **First pairing**: enter the six-digit pairing code from the **LAN** section, not the relay's control or pairing code. Saved devices verify the host key on reconnect. If it changes, verify the device before pairing again. Use the new address if the IP or port changes. To revoke access, forget paired controllers on the host and disconnect existing sessions.
 
-**Troubleshooting**: check that sharing is running, the address is current, the host firewall permits inbound UDP on the selected port from trusted networks and the access point does not isolate clients. Allow Local Network access on iOS/macOS. Do not forward the port to the Internet.
+**Windows (installed for all users)**: *Listening* means the port is bound, not that the phone can reach it. If the connection times out, choose **Allow this network** next to the host's Wi-Fi or Ethernet address, not the WSL virtual adapter. Verify the network name, source subnet and port, then select **Trust and allow** only on a trusted network. There is no need to switch your home Wi-Fi from Public to Private. Do not approve public Wi-Fi.
+
+The service adds one inbound UDP rule for this Airhand executable, the selected interface and local address, its current profile and its subnet. It follows port changes. **Remove rule**, stopping sharing or the service, or a detected network change removes the rule. Approve again to restore it. Manually created rules are unaffected. For per-user or portable builds, or if the network can't be identified, check the firewall manually.
+
+**Still can't connect?** Check that sharing is running, the address is current, the host firewall permits inbound UDP on the selected port from trusted networks and the access point does not isolate clients. Allow Local Network access on iOS/macOS. Do not forward the port to the Internet.
 
 **Web console**: the destination must be reachable from the machine running `airhand-web`. Disabled by default. Set `AIRHAND_WEB_LAN_ALLOW=192.168.1.20:4434,[fd00::20]:4434` with an explicit port for each allowed endpoint. Set `AIRHAND_SERVER=lan` for LAN-only use. Restrict access and set a web password; see [deployment](../web/README.md).
 

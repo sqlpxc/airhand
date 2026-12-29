@@ -205,6 +205,9 @@ impl LanStatus {
 pub struct HostStatus {
     pub relays: Vec<RelayStatus>,
     pub lan: LanStatus,
+    #[cfg(windows)]
+    #[serde(default)]
+    pub lan_firewall: Option<crate::winsvc::firewall::Status>,
     /// 正在控制本机的控制端
     pub controllers: Vec<Controller>,
     /// 远程控制结束后锁屏（见 `runtime::ending`）。`None`：还没收到被控端的设置。
@@ -354,6 +357,8 @@ pub struct HostView {
     pub lan: LanSettings,
     pub lan_access: Option<RelayView>,
     pub lan_addresses: Vec<SocketAddr>,
+    #[cfg(windows)]
+    pub lan_firewall: Option<crate::winsvc::firewall::Status>,
     pub controllers: Vec<ControllerView>,
     /// 开机 / 登录时自动启动。`None`：这里没有这一项（Linux、调试构建）
     pub autostart: Option<AutostartView>,
@@ -445,6 +450,11 @@ impl HostView {
             } else {
                 Vec::new()
             },
+            #[cfg(windows)]
+            lan_firewall: h
+                .lan_firewall
+                .clone()
+                .filter(|_| runtime == HostRuntime::Running),
             controllers: h
                 .controllers
                 .iter()

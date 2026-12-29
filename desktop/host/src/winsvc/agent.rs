@@ -44,6 +44,10 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    // Firewall rules survive hard resets. Clear any previous grant before
+    // starting a listener, even if the tray isn't configured to auto-start.
+    super::firewall::cleanup();
+
     // Only setup creates the machine configuration. A missing or corrupt
     // profile is never consent to register a replacement host.
     if let Err(e) = config::check_host_profile() {
@@ -81,6 +85,9 @@ pub fn run(args: &[String]) -> i32 {
     std::thread::sleep(Duration::from_millis(300));
     // A service-stop thread can still be waiting on the parent process.
     runtime.shutdown_timeout(Duration::from_secs(1));
+    // The service normally performs the final sweep, but the parent itself
+    // can have exited unexpectedly.
+    super::firewall::cleanup();
     code
 }
 
@@ -96,6 +103,10 @@ async fn hosting() -> i32 {
     info!(version = config::VERSION, "host started");
     let hub = status::new_hub();
     let host = HostService::start(hub.clone());
+    let _monitor = airhand_link::tasks::OwnedTask(tokio::spawn(super::firewall::monitor(
+        hub.clone(),
+        host.commands(),
+    )));
     let agent = super::ipc::Agent {
         cmds: host.commands(),
         autostart: Arc::new(watch::Sender::new(autostart)),

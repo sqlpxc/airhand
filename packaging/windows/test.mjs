@@ -63,6 +63,7 @@ function checkLayout() {
     assert.ok(!setup.includes("${NSD_Check} $" + choice + "Button"), "data choice must be explicit");
   }
   assert.doesNotMatch(setup, /RMDir\s+\/r\b|sc\.exe|taskkill/i);
+  assert.doesNotMatch(setup, /firewall\s+delete\s+rule\s+name=all/i);
 }
 
 function checkTransaction(work) {

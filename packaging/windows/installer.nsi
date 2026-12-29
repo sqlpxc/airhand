@@ -485,8 +485,7 @@ Section Uninstall
     ${EndIf}
   ${EndIf}
   DeleteRegKey /ifempty SHCTX "${AIRHAND_USERKEY}"
-  nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all program="$INSTDIR\airhand.exe"'
-  Pop $0
+  ; --uninstall removes the service's own LAN rule, not the user's rules.
   DeleteRegKey SHCTX "${AIRHAND_UNINSTKEY}"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

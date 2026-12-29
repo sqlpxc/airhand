@@ -1,5 +1,8 @@
 //! One LAN gate and pairing code serve every currently bound address.
 //! QR images are generated locally from SocketAddr alone, never credentials.
+#[cfg(windows)]
+mod firewall;
+
 use std::{net::SocketAddr, sync::Arc};
 
 use airhand_host::config::{LanChange, LanSettings};
@@ -159,6 +162,28 @@ impl Local {
                 tr("更改端口", "Change port"),
             ),
         };
+        #[cfg(windows)]
+        let detail = if self
+            .state
+            .lan_firewall
+            .as_ref()
+            .is_some_and(|s| s.allowed.is_some())
+        {
+            let note = if change.replacement.enabled {
+                tr(
+                    "Airhand 的防火墙规则会同步改用新端口。",
+                    "The Airhand firewall rule will move to the new port.",
+                )
+            } else {
+                tr(
+                    "将移除 Airhand 为本次共享添加的防火墙规则。",
+                    "The firewall rule added for this sharing session will be removed.",
+                )
+            };
+            format!("{detail}\n\n{note}")
+        } else {
+            detail
+        };
         let answer = w.prompt(
             PromptLevel::Warning,
             title,
@@ -263,19 +288,20 @@ impl Local {
             let size = image.size(0).width.0 as f32 / 2.;
             item = item.child(img(image.clone()).size(px(size)).flex_none());
         }
-        item.child(
-            column()
-                .gap_2()
-                .flex_1()
-                .min_w(px(190.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .whitespace_normal()
-                        .child(address.to_string()),
-                )
-                .child(row().child(copy)),
-        )
+        let details = column()
+            .gap_2()
+            .flex_1()
+            .min_w(px(190.))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_normal()
+                    .child(address.to_string()),
+            )
+            .child(row().child(copy));
+        #[cfg(windows)]
+        let details = details.children(self.lan_firewall_control(address, cx));
+        item.child(details)
     }
 
     pub(super) fn lan_card(&self, cx: &mut Context<Self>) -> Div {
@@ -318,13 +344,17 @@ impl Local {
         if let Some(problem) = &self.lan.problem {
             card = card.child(warning(problem.clone()));
         }
+        #[cfg(windows)]
+        if self.state.lan_firewall.as_ref().is_some_and(|f| f.failed) {
+            card = card.child(warning(tr(
+                "无法确认 Airhand 的防火墙规则。请在 Windows 防火墙中检查「Airhand - LAN (managed)」。",
+                "Could not verify the Airhand rule. Check “Airhand - LAN (managed)” in Windows Firewall.",
+            )));
+        }
         let Some(relay) = access else { return card };
         #[cfg(windows)]
         {
-            card = card.child(note(airhand_host::tr!(
-                "如 Windows 防火墙阻止连接，请仅在专用网络上为 Airhand 放行来自本地子网的入站 UDP {port}，不要开放公用网络。",
-                "If Windows Firewall blocks connections, allow inbound UDP {port} for Airhand from the local subnet on Private networks only. Keep Public networks blocked."
-            )));
+            card = card.child(note(self.lan_firewall_hint(port)));
         }
         #[cfg(target_os = "macos")]
         {
@@ -361,7 +391,10 @@ impl Local {
         if self.state.lan_addresses.is_empty() {
             card = card.child(note(tr("正在获取本机地址…", "Getting local addresses…")));
         }
-        for &address in &self.state.lan_addresses {
+        let addresses = self.state.lan_addresses.iter().copied();
+        #[cfg(windows)]
+        let addresses = self.prioritize_lan_addresses(addresses);
+        for address in addresses {
             card = card.child(self.lan_address(address, cx));
         }
         card

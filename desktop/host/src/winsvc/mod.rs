@@ -38,6 +38,7 @@
 mod agent;
 mod agent_stop;
 pub mod clip;
+pub mod firewall;
 pub mod ipc;
 mod service;
 pub mod user;
@@ -757,6 +758,7 @@ fn uninstall() -> Result<()> {
             info!("the Airhand service is removed");
         }
         set_run_key(false)?;
+        firewall::cleanup();
         // 被控端停下来了：它没来得及恢复的（虚拟显示器启用着、防窥撤下了本机的显示器）这里恢复，之后没人再管了
         crate::runtime::virtual_display::recover();
     }

@@ -36,6 +36,11 @@ pub(crate) enum Command {
     },
     Change(RelayChange, oneshot::Sender<Result<()>>),
     ChangeLan(LanChange, oneshot::Sender<Result<()>>),
+    #[cfg(windows)]
+    LanFirewall(
+        Option<crate::winsvc::firewall::Change>,
+        oneshot::Sender<Result<()>>,
+    ),
     #[cfg(test)]
     Snapshot(String, oneshot::Sender<SavedRelay>),
 }
@@ -363,6 +368,8 @@ async fn run(
         slots.insert(slot.endpoint.namespace().to_owned(), slot);
     }
     let mut hosting = None;
+    #[cfg(windows)]
+    let mut firewall = crate::winsvc::firewall::Manager::default();
     let mut retry = tokio::time::interval(std::time::Duration::from_secs(5));
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -411,7 +418,20 @@ async fn run(
                 }
                 Some(Command::ChangeLan(change, reply)) => {
                     if !reply.is_closed() {
-                        let _ = reply.send(change_lan(&hub, &mut lan, change, startup).await);
+                        let result = change_lan(&hub, &mut lan, change, startup).await;
+                        // Serialize rule removal with stopping or moving the
+                        // listener. A firewall error must not undo a stop.
+                        #[cfg(windows)]
+                        if result.is_ok() {
+                            let _ = firewall.refresh(&hub, None).await;
+                        }
+                        let _ = reply.send(result);
+                    }
+                }
+                #[cfg(windows)]
+                Some(Command::LanFirewall(change, reply)) => {
+                    if !reply.is_closed() {
+                        let _ = reply.send(firewall.refresh(&hub, change).await);
                     }
                 }
                 Some(Command::Change(change, reply)) => {
