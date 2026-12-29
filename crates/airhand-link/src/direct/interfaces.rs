@@ -19,13 +19,6 @@ pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Priority {
-    Network,
-    Tunnel,
-    Container,
-}
-
 fn container_bridge(iface: &Interface) -> bool {
     let name = iface.name.as_str();
     // OrbStack 的 IPv4 地址本身无法识别；由同名网桥的 IPv6 前缀识别两者。
@@ -54,29 +47,26 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
         }
-        let priority = if containers.contains(&iface.name) {
-            Priority::Container
-        } else if iface.is_p2p() {
-            Priority::Tunnel
-        } else {
-            Priority::Network
-        };
         by_interface
-            .entry((priority, &iface.name))
+            .entry((
+                containers.contains(&iface.name),
+                iface.is_p2p(),
+                &iface.name,
+            ))
             .or_default()
             .insert(SocketAddr::new(ip, local.port()));
     }
 
-    // 同一优先级下每块网卡先取一个地址，再取第二个。去重时保留最高优先级。
+    // 容器网桥排最后。其它接口仍然先各取一个地址，再取第二个，避免别名挤掉 VPN。
     let mut extra = Vec::new();
-    for ((priority, _), addrs) in by_interface {
+    for ((container, tunnel, _), addrs) in by_interface {
         for (ordinal, addr) in addrs.into_iter().enumerate() {
-            extra.push((priority, ordinal, addr));
+            extra.push((container, ordinal, tunnel, addr));
         }
     }
     extra.sort_unstable();
     let mut seen: BTreeSet<_> = out.iter().copied().collect();
-    extra.retain(|(_, _, addr)| seen.insert(*addr));
+    extra.retain(|&(.., addr)| seen.insert(addr));
 
     let room = MAX_DIRECT_ADDRS - out.len();
     if extra.len() > room {
@@ -84,9 +74,9 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
         extra.rotate_left(skip as usize);
         extra.truncate(room);
-        extra.sort_by_key(|&(priority, _, _)| priority);
     }
-    out.extend(extra.into_iter().map(|(_, _, addr)| addr));
+    extra.sort_by_key(|&(container, _, tunnel, _)| (container, tunnel));
+    out.extend(extra.into_iter().map(|(.., addr)| addr));
 }
 
 #[cfg(test)]
@@ -173,6 +163,21 @@ mod tests {
         assert_eq!(next[..4], first[..4]);
         let offered: BTreeSet<_> = first.iter().chain(&next).map(SocketAddr::ip).collect();
         assert!(interfaces.iter().all(|i| offered.contains(&i.ip())));
+    }
+
+    #[test]
+    fn ordinary_aliases_cannot_crowd_out_the_first_tunnel_address() {
+        let mut vpn = iface("utun4", "fd00::2");
+        vpn.is_p2p = true;
+        let mut interfaces: Vec<_> = (1..=10)
+            .map(|i| iface("eth0", &format!("192.168.50.{i}")))
+            .collect();
+        interfaces.push(vpn);
+        interfaces.push(iface("docker0", "172.17.0.1"));
+        let mut out = Vec::new();
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        assert_eq!(out.last(), Some(&"[fd00::2]:5000".parse().unwrap()));
+        assert!(!out.contains(&"172.17.0.1:5000".parse().unwrap()));
     }
 
     #[test]
