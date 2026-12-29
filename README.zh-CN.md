@@ -12,8 +12,15 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 
 同一个程序既是**被控端**（被远程控制的设备），也是**控制端**（你用来操作的设备）。在局域网内，可以直接输入对方的 **IP:端口**，手机也可以扫码，无需互联网和中转服务器。跨网络时可部署自己的**中转服务器**，通过 6 位**控制码**连接。
 
+欢迎加入 [Airhand Discord 交流频道](https://discord.gg/HJrPpkHB92)，分享使用经验、提问或反馈问题。
+
+> [!IMPORTANT]
+> **安装 [Airhand 0.6](https://github.com/sqlpxc/airhand/releases) 前，建议先[备份数据](docs/storage.zh-CN.md)，再[卸载旧版](docs/usage.zh-CN.md#卸载)。** 在 Android 和 iOS 上，删除应用会同时清除本机设置、已保存的设备和控制码。
+>
+> 0.6 候选版（RC）不支持迁移旧配置，请在独立环境中测试。
+
 > [!NOTE]
-> **开发中。** 中转服务器、客户端和网页服务须从同一版 v10 源码构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
+> [协议 v10](docs/development.zh-CN.md#协议版本) 仍在开发中。中转服务器、客户端和网页服务须从同一版源码构建。
 
 ## 性能
 

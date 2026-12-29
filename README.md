@@ -12,8 +12,15 @@ Airhand is a **high-performance, low-latency** remote desktop: the screen is enc
 
 The same program is both the **host** (the device being controlled) and the **controller** (the device you control it from). On a LAN, enter the host's **IP:port** or scan its QR code on a phone. No Internet or relay required. Across networks, use a 6-digit **control code** with your own **relay server**.
 
+Join the [Airhand Discord community](https://discord.gg/HJrPpkHB92) to share tips, ask questions or report issues.
+
+> [!IMPORTANT]
+> **Before installing [Airhand 0.6](https://github.com/sqlpxc/airhand/releases), we recommend [backing up your data](docs/storage.md) and [uninstalling the previous version](docs/usage.md#uninstalling).** On Android and iOS, deleting the app also removes your settings, saved devices and control codes.
+>
+> Test 0.6 release candidates in a separate environment. They don't support migrating older settings.
+
 > [!NOTE]
-> **Work in progress.** Build the relay, clients and web service from the same v10 revision. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
+> [Protocol v10](docs/development.md#protocol-versions) is still in development. Build the relay, clients and web service from the same revision.
 
 ## Performance
 
