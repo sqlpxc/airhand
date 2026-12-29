@@ -213,6 +213,18 @@ impl Remote {
         }
         // One hitbox for all tiles: leaving one screen while dragging must
         // not release the button before the pointer reaches the next screen.
+        if self.screens.shown.len() > 1 {
+            el = el.child(drag::outside_moves(cx.listener(
+                |this, e: &MouseMoveEvent, w, cx| {
+                    if !this.mouse.buttons.is_empty()
+                        && controls::focused(&this.focus, w)
+                        && let Some(at) = this.drag_position(this.drag_client, e.position, w, cx)
+                    {
+                        this.input(vec![at]);
+                    }
+                },
+            )));
+        }
         el = el
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, w, cx| {
                 if this.dock.blocks(event.position) && !this.locked() {

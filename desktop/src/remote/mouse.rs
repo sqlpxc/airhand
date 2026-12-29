@@ -299,6 +299,11 @@ impl Remote {
         let Some(edge) = self.mouse.buttons.edge(key, down) else {
             return;
         };
+        let at = if !down && at.is_none() && controls::focused(&self.focus, w) {
+            self.drag_position(self.drag_client, position, w, cx)
+        } else {
+            at
+        };
         if down && at.is_some() && !self.blocking_panel() && self.can_lock(w) {
             self.mouse.activate();
             self.sync_mouse(false, w, cx);

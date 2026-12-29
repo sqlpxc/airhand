@@ -22,6 +22,25 @@ pub(super) struct LocalInput {
 }
 
 impl LocalInput {
+    pub(super) fn dragging(&self) -> bool {
+        !self.pressed.is_empty()
+    }
+
+    pub(super) fn position(
+        &self,
+        rect: VideoRect,
+        stream: u8,
+        point: Point<Pixels>,
+    ) -> Option<InputEvent> {
+        if stream >= MAX_STREAMS
+            || !rect.contains(point)
+            || self.exclusion.is_some_and(|r| r.contains(point))
+        {
+            return None;
+        }
+        Some(rect.position(stream, point.x.as_f32(), point.y.as_f32()))
+    }
+
     pub(super) fn release(&mut self) -> Vec<InputEvent> {
         let held = self.keyboard.pressed() || !self.pressed.is_empty();
         *self = Self::default();
@@ -39,6 +58,7 @@ impl LocalInput {
         rect: Option<VideoRect>,
         stream: u8,
         options: input::KeyOptions,
+        drag: impl FnOnce(Point<Pixels>) -> Option<InputEvent>,
     ) -> Vec<InputEvent> {
         if !allowed {
             // The session handles revocations. Do not send even a release
@@ -49,22 +69,18 @@ impl LocalInput {
         let Some(rect) = rect else {
             return self.release();
         };
-        let position = |point| {
-            if self.exclusion.is_some_and(|r| r.contains(point)) {
-                return None;
-            }
-            let mut tiles = [None; MAX_STREAMS as usize];
-            *tiles.get_mut(stream as usize)? = Some(rect);
-            hit_test(&tiles, point)
-        };
         match event {
-            Event::Move(point) => position(point).into_iter().collect(),
-            Event::Scroll(point, delta) => match position(point) {
+            Event::Move(point) => self
+                .position(rect, stream, point)
+                .or_else(|| if self.dragging() { drag(point) } else { None })
+                .into_iter()
+                .collect(),
+            Event::Scroll(point, delta) => match self.position(rect, stream, point) {
                 Some(at) => vec![at, input::wheel(delta)],
                 None => Vec::new(),
             },
             Event::Down(point, button) => {
-                if let Some(at) = position(point)
+                if let Some(at) = self.position(rect, stream, point)
                     && let Some(down) = self.pressed.edge(button, true)
                 {
                     return vec![at, down];
@@ -72,7 +88,12 @@ impl LocalInput {
                 Vec::new()
             }
             Event::Up(point, button) => match self.pressed.edge(button, false) {
-                Some(up) => position(point).into_iter().chain([up]).collect(),
+                Some(up) => self
+                    .position(rect, stream, point)
+                    .or_else(|| drag(point))
+                    .into_iter()
+                    .chain([up])
+                    .collect(),
                 None => Vec::new(),
             },
             Event::KeyDown(key, held) => self.keyboard.key_event(key, true, held, options),

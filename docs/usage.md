@@ -476,7 +476,9 @@ This session shows only the new display. Controllers using the same resolution c
 
 ### Multiple displays
 
-On a multi-monitor host, click **Displays** on the native toolbar to select a single display or **Stitch displays** to see up to four at once. In stitched view, choose a monitor under **View in separate window**. Its separate window shares the existing session; you don't need a second connection or pairing.
+On a multi-monitor host, click **Displays** on the native toolbar to select a single display or **Stitch displays** to see up to four at once. Under **View in separate window**, open each display, move the windows to different local monitors and press **F11** in each. The session window keeps the stitched view. No additional connection or pairing is needed.
+
+**Dragging between displays**: Hold a remote window's title bar or a desktop icon, drag it into the picture in another window of the same session, then release. Keep the pointer unlocked; select **Mouse → Desktop** if it locks automatically. In the browser, use the toolbar to make the destination window fullscreen. Native Wayland windows cannot determine each other's positions, so drag within a single stitched view instead.
 
 In the browser, choose a monitor or **Show all displays at once** in the display menu. The controller arranges the pictures according to their positions on the host and maps the pointer to the display under it.
 

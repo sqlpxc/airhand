@@ -108,6 +108,8 @@ export class RemoteInput {
   private readonly doc: Document | null;
   private readonly ime?: LocalIme;
   private locate: Locate | null;
+  /** 捕获窗口外的拖动：undefined 按本窗口定位，null 保持上一个位置，只发按键变化。 */
+  locateDrag?: (e: PointerEvent) => { x: number; y: number; stream?: number } | null | undefined;
   private send: (events: InputEvent[]) => void;
   private connected: () => boolean;
   private _interactive = false;
@@ -535,6 +537,8 @@ export class RemoteInput {
       }
       this.waitForPress = false;
     }
+    // 松开最后一个键的这次定位仍属于原来的拖动。
+    const dragging = this.buttons !== 0 && e.pointerType === "mouse" && edge !== "down";
     const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
@@ -546,13 +550,19 @@ export class RemoteInput {
       }
       if (buttons.length) this.enqueue(buttons, true);
     } else {
-      // 绝对坐标：先移到按下 / 松开的位置
-      this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
-      const pos = this.pos(e);
-      this.enqueue([{ type: "mouseMove", ...pos }, ...buttons], urgent || buttons.length > 0);
-      if (edge === "down" && e.button === 0) this.ime?.position(pos.x, pos.y);
+      // 保留原窗口的指针捕获和发送队列。跨窗后不能让原窗口的边缘滚动把光标移回去。
+      const other = dragging ? this.locateDrag?.(e) : undefined;
+      this.lastPointer = other === undefined ? { clientX: e.clientX, clientY: e.clientY } : null;
+      const pos = other === undefined ? this.pos(e) : other;
+      if (pos) {
+        this.enqueue([{ type: "mouseMove", ...pos }, ...buttons], urgent || buttons.length > 0);
+        if (edge === "down" && e.button === 0) this.ime?.position(pos.x, pos.y);
+      } else if (buttons.length) this.enqueue(buttons, true);
       // 先量画面（pos），再改光标的 transform，避免一次移动里写完样式又读取布局。
-      if (e.pointerType === "mouse") this.cursor.move(this.lastPointer, this.buttons !== 0 || edge === "up");
+      if (e.pointerType === "mouse") {
+        if (this.lastPointer) this.cursor.move(this.lastPointer, this.buttons !== 0 || edge === "up");
+        else this.cursor.leave();
+      }
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
     if (buttons.length) this.settleRemoteCursor();

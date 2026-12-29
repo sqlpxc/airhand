@@ -30,6 +30,7 @@ mod application;
 mod controls;
 mod cursor;
 mod display;
+mod drag;
 mod keymap;
 mod layout;
 mod mouse;
@@ -101,6 +102,8 @@ pub struct Remote {
     cursor: cursor::Cursor,
     mouse: mouse::Mouse,
     screens: DisplayMap,
+    popouts: popout::Popouts,
+    drag_client: Option<drag::Client>,
     preferred_display: Option<String>,
     stitch: bool,
     apps: application::Applications,
@@ -162,10 +165,12 @@ impl Remote {
         })
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
+            this.drag_client = drag::Client::new(window);
             this.schedule_stream_fit(window, cx);
         })
         .detach();
-        cx.observe_window_visibility(window, |this, visibility, _, _| {
+        cx.observe_window_visibility(window, |this, visibility, w, _| {
+            this.drag_client = drag::Client::new(w);
             this.visible = visibility.is_visible();
             if !this.visible {
                 this.release();
@@ -235,6 +240,8 @@ impl Remote {
             cursor: Default::default(),
             mouse: Default::default(),
             screens: DisplayMap::default(),
+            popouts: Default::default(),
+            drag_client: drag::Client::new(window),
             preferred_display: None,
             stitch: false,
             apps: Default::default(),

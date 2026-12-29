@@ -50,6 +50,10 @@ fn keys(swap: bool) -> input::KeyOptions<'static> {
     }
 }
 
+fn no_drag(_: gpui_kit::Point<gpui_kit::Pixels>) -> Option<InputEvent> {
+    panic!("unexpected sibling lookup")
+}
+
 #[test]
 fn reopened_session_removed_display_and_reassigned_slots_reject_old_targets() {
     let target = Target {
@@ -85,7 +89,7 @@ fn clicks_and_wheel_use_the_drawn_stream_and_not_the_toolbar_or_letterbox() {
         width: 600.,
         height: 52.,
     });
-    let mut send = |event| input.events(event, true, rect, 1, keys(false));
+    let mut send = |event| input.events(event, true, rect, 1, keys(false), |_| None);
     let at = point(px(300.), px(300.));
     let position = InputEvent::MouseMove {
         stream: 1,
@@ -123,6 +127,71 @@ fn clicks_and_wheel_use_the_drawn_stream_and_not_the_toolbar_or_letterbox() {
 }
 
 #[test]
+fn drag_keeps_the_original_press_and_resolves_the_actual_drop_even_without_a_move() {
+    let mut input = LocalInput::default();
+    let start = point(px(500.), px(300.));
+    let outside = point(px(-500.), px(300.));
+    let left = MouseButton::Left;
+    let here = InputEvent::MouseMove {
+        stream: 1,
+        x: 0.5,
+        y: 0.5,
+    };
+    let there = InputEvent::MouseMove {
+        stream: 0,
+        x: 0.5,
+        y: 0.5,
+    };
+    for moved in [true, false] {
+        let mut send = |event| {
+            input.events(event, true, area(), 1, keys(false), |point| {
+                assert_eq!(point, outside);
+                Some(there.clone())
+            })
+        };
+        assert_eq!(
+            send(Event::Down(start, left)),
+            [here.clone(), input::button(left, true)]
+        );
+        if moved {
+            assert_eq!(send(Event::Move(outside)), std::slice::from_ref(&there));
+            assert_eq!(send(Event::Move(start)), std::slice::from_ref(&here));
+        }
+        assert_eq!(
+            send(Event::Up(outside, left)),
+            [there.clone(), input::button(left, false)]
+        );
+        assert!(input.release().is_empty());
+    }
+}
+
+#[test]
+fn only_a_forwarded_drag_consults_siblings_and_focus_loss_forgets_it() {
+    let mut input = LocalInput::default();
+    let start = point(px(500.), px(300.));
+    let outside = point(px(1600.), px(300.));
+    let left = MouseButton::Left;
+    for event in [
+        Event::Move(outside),
+        Event::Down(outside, left),
+        Event::Up(outside, left),
+        Event::Scroll(outside, ScrollDelta::Lines(point(0., -1.))),
+        Event::Down(start, left),
+        Event::Move(start),
+    ] {
+        input.events(event, true, area(), 1, keys(false), no_drag);
+    }
+    assert_eq!(input.release(), [InputEvent::ReleaseAll]);
+    for event in [Event::Move(outside), Event::Up(outside, left)] {
+        assert!(
+            input
+                .events(event, true, area(), 1, keys(false), no_drag)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
 fn neither_view_only_nor_an_undrawn_frame_can_start_an_interaction() {
     let mut input = LocalInput::default();
     let key = Keystroke::parse("ctrl-a").unwrap();
@@ -137,7 +206,7 @@ fn neither_view_only_nor_an_undrawn_frame_can_start_an_interaction() {
         ] {
             assert!(
                 input
-                    .events(event, allowed, rect, 0, keys(false))
+                    .events(event, allowed, rect, 0, keys(false), no_drag)
                     .is_empty()
             );
         }
@@ -148,7 +217,11 @@ fn neither_view_only_nor_an_undrawn_frame_can_start_an_interaction() {
         Event::KeyUp(&key),
         Event::Up(at, MouseButton::Right),
     ] {
-        assert!(input.events(stale, true, area(), 0, keys(false)).is_empty());
+        assert!(
+            input
+                .events(stale, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
     }
 }
 
@@ -164,12 +237,16 @@ fn focus_loss_releases_once_but_revocation_only_forgets_local_state() {
             Event::KeyDown(&key, true),
             Event::Down(at, button),
         ] {
-            assert!(!local.events(event, true, area(), 1, keys(true)).is_empty());
+            assert!(
+                !local
+                    .events(event, true, area(), 1, keys(true), no_drag)
+                    .is_empty()
+            );
         }
         if revoked {
             assert!(
                 local
-                    .events(Event::Move(at), false, area(), 1, keys(true))
+                    .events(Event::Move(at), false, area(), 1, keys(true), no_drag)
                     .is_empty()
             );
         } else {
@@ -181,7 +258,11 @@ fn focus_loss_releases_once_but_revocation_only_forgets_local_state() {
             Event::KeyUp(&key),
             Event::KeyDown(&key, true),
         ] {
-            assert!(local.events(stale, true, area(), 1, keys(true)).is_empty());
+            assert!(
+                local
+                    .events(stale, true, area(), 1, keys(true), no_drag)
+                    .is_empty()
+            );
         }
     }
 }
@@ -195,7 +276,11 @@ fn only_outstanding_local_presses_need_a_session_wide_release() {
         Event::KeyDown(&key, false),
         Event::Down(point(px(300.), px(200.)), MouseButton::Middle),
     ] {
-        assert!(!local.events(event, true, area(), 0, keys(false)).is_empty());
+        assert!(
+            !local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
         assert_eq!(local.release(), [InputEvent::ReleaseAll]);
         assert!(local.release().is_empty());
     }
@@ -206,7 +291,11 @@ fn only_outstanding_local_presses_need_a_session_wide_release() {
         Event::Modifiers(Modifiers::control()),
         Event::Modifiers(Modifiers::none()),
     ] {
-        assert!(!local.events(event, true, area(), 0, keys(false)).is_empty());
+        assert!(
+            !local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
     }
     assert!(local.release().is_empty());
 }
@@ -228,22 +317,36 @@ fn popout_caps_is_per_window_and_cannot_send_without_a_live_target() {
     local.keyboard.prime_caps(Some(false));
     let toggle = Event::Modifiers(Modifiers::none());
     assert_eq!(
-        local.events(toggle, true, area(), 0, options),
+        local.events(toggle, true, area(), 0, options, no_drag),
         [marked("CapsLock", true), marked("CapsLock", false)]
     );
     assert!(local.release().is_empty());
     assert_eq!(
-        local.events(Event::KeyDown(&key, false), true, area(), 0, options),
+        local.events(
+            Event::KeyDown(&key, false),
+            true,
+            area(),
+            0,
+            options,
+            no_drag
+        ),
         [marked("KeyA", true)]
     );
     assert!(
         local
-            .events(Event::KeyUp(&key), false, area(), 0, options)
+            .events(Event::KeyUp(&key), false, area(), 0, options, no_drag)
             .is_empty()
     );
     assert!(
         local
-            .events(Event::KeyDown(&key, true), true, area(), 0, options)
+            .events(
+                Event::KeyDown(&key, true),
+                true,
+                area(),
+                0,
+                options,
+                no_drag
+            )
             .is_empty()
     );
     assert!(local.release().is_empty());

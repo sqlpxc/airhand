@@ -3,7 +3,7 @@
 use super::*;
 use crate::playback::Mirror;
 use airhand_proto::session::DisplayInfo;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use toolbar::glass;
 
@@ -42,14 +42,21 @@ struct Source {
     media: std::sync::Weak<Media>,
     target: Target,
     mirror: Mirror,
-    window: Cell<Option<AnyWindowHandle>>,
+    window: OnceCell<(AnyWindowHandle, WeakEntity<Popout>)>,
+    client: Cell<Option<drag::Client>>,
+    siblings: Popouts,
 }
 
-// Reserve the slot before the async open. Neither a failed open nor a closed
-// window leaves a subscription (or a session) alive in this index.
-#[derive(Default)]
-struct Popouts(Vec<Weak<Source>>);
-impl Global for Popouts {}
+// Reserve one slot per decoder before the async open. Lookups are local to
+// this session, even while another connection has the very same stream IDs.
+#[derive(Clone, Default)]
+pub(super) struct Popouts(Rc<[RefCell<Weak<Source>>; MAX_STREAMS as usize]>);
+
+impl Popouts {
+    fn live(&self) -> impl Iterator<Item = Rc<Source>> {
+        self.0.iter().filter_map(|slot| slot.borrow().upgrade())
+    }
+}
 
 fn activate(handle: AnyWindowHandle, cx: &mut App) {
     cx.defer(move |cx| {
@@ -58,6 +65,53 @@ fn activate(handle: AnyWindowHandle, cx: &mut App) {
 }
 
 impl Remote {
+    /// Only the capture owner sends input. A sibling supplies its current
+    /// geometry, never focus, another button edge or a second input queue.
+    pub(super) fn drag_position(
+        &self,
+        from: Option<drag::Client>,
+        position: Point<Pixels>,
+        w: &Window,
+        cx: &App,
+    ) -> Option<InputEvent> {
+        if !drag::outside(position, w)
+            || self.screens.shown.len() < 2
+            || !self.in_control_mode()
+            || self.mouse.capturing()
+            || !self.interactive()
+        {
+            return None;
+        }
+        let screen = from?.screen(position);
+        if let Some(p) = self.drag_client.and_then(|c| c.local(screen)) {
+            return if self.dock.blocks(p) {
+                None
+            } else {
+                hit_test(&self.tiles, p)
+            };
+        }
+        for source in self.popouts.live() {
+            let Some((handle, view)) = source.window.get() else {
+                continue;
+            };
+            // The source entity is already leased by the event handler.
+            if *handle == w.window_handle() {
+                continue;
+            }
+            let Some(p) = source.client.get().and_then(|c| c.local(screen)) else {
+                continue;
+            };
+            // Only read the one hit view, never during another window's render.
+            let view = view.upgrade()?;
+            let target = view.read(cx);
+            if target.mode != Mode::Control || source.mode(self) != Some(Mode::Control) {
+                return None;
+            }
+            return target.input.position(target.rect?, source.target.stream, p);
+        }
+        None
+    }
+
     pub(super) fn screens_panel(&self, sid: u32, cx: &mut Context<Self>) -> Div {
         let mut line = column().w_full().flex_none().gap_1();
         let stitched = self.screens.shown.len() > 1;
@@ -142,15 +196,12 @@ impl Remote {
         if !matches!(self.phase, Phase::Live) || self.terminal.is_some() {
             return;
         }
-        let windows = &mut cx.default_global::<Popouts>().0;
-        windows.retain(|entry| entry.strong_count() != 0);
-        if let Some(existing) = windows.iter().filter_map(Weak::upgrade).find(|source| {
-            source.session == session
-                && source.target.stream == target.stream
-                && source.mode(self).is_some()
-        }) {
-            if let Some(handle) = existing.window.get() {
-                activate(handle, cx);
+        let slot = target.stream as usize;
+        if let Some(existing) = self.popouts.0[slot].borrow().upgrade()
+            && existing.mode(self).is_some()
+        {
+            if let Some((handle, _)) = existing.window.get() {
+                activate(*handle, cx);
             }
             return;
         }
@@ -174,9 +225,11 @@ impl Remote {
             media: self.media.clone(),
             target,
             mirror,
-            window: Cell::new(None),
+            window: OnceCell::new(),
+            client: Cell::new(None),
+            siblings: self.popouts.clone(),
         });
-        cx.global_mut::<Popouts>().0.push(Rc::downgrade(&source));
+        self.popouts.0[slot].replace(Rc::downgrade(&source));
         let mut options = window(&title, 960., 600., cx);
         options.window_min_size = Some(size(px(440.), px(260.)));
         let task = gpui_kit::open_window(options, cx, move |w, cx| {
@@ -247,7 +300,8 @@ struct Popout {
 
 impl Popout {
     fn new(source: Rc<Source>, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        source.window.set(Some(w.window_handle()));
+        let _ = source.window.set((w.window_handle(), cx.weak_entity()));
+        source.client.set(drag::Client::new(w));
         let focus = cx.focus_handle();
         w.focus(&focus, cx);
         cx.observe_global_in::<Toolbar>(w, |this, _, cx| {
@@ -282,7 +336,12 @@ impl Popout {
             }
         })
         .detach();
-        cx.observe_window_visibility(w, |this, visibility, _, cx| {
+        cx.observe_window_bounds(w, |this, w, _| {
+            this.source.client.set(drag::Client::new(w));
+        })
+        .detach();
+        cx.observe_window_visibility(w, |this, visibility, w, cx| {
+            this.source.client.set(drag::Client::new(w));
             if !visibility.is_visible() {
                 this.release(cx);
                 cx.notify();
@@ -475,6 +534,7 @@ impl Popout {
             self.rect,
             self.source.target.stream,
             remote.key_options(w, &remote.keymaps),
+            |point| remote.drag_position(self.source.client.get(), point, w, cx),
         ));
     }
 
@@ -542,13 +602,12 @@ impl Popout {
             }
             bar.status(resolution, mode, self.stats, Some(detail.into()), None);
         }
-        for other in cx.global::<Popouts>().0.iter().filter_map(Weak::upgrade) {
-            if other.session == self.source.session
-                && other.target.sid == self.source.target.sid
+        for other in self.source.siblings.live() {
+            if other.target.sid == self.source.target.sid
                 && other.media.ptr_eq(&self.source.media)
                 && other.target.stream != self.source.target.stream
                 && !other.mirror.rx.is_closed()
-                && let Some(handle) = other.window.get()
+                && let Some(&(handle, _)) = other.window.get()
             {
                 bar.push(
                     glass::style(
@@ -674,6 +733,13 @@ impl Render for Popout {
             .flex()
             .items_center()
             .justify_center()
+            .child(drag::outside_moves(cx.listener(
+                |this, e: &MouseMoveEvent, w, cx| {
+                    if this.input.dragging() {
+                        this.send(Event::Move(e.position), w, cx);
+                    }
+                },
+            )))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 #[cfg(not(windows))]
                 this.refresh_cursor(w, cx);

@@ -39,6 +39,23 @@ static bool focused(NSWindow *window) {
 }
 @end
 
+// Cache only the window number and top-left origin, never a borrowed NSView.
+// Invert global y so all screens share the same downward-positive coordinates.
+NSInteger ah_drag_origin(void *rawView, float *origin) {
+    NSView *view = (__bridge NSView *)rawView;
+    NSWindow *window = view.window;
+    NSRect bounds = view.bounds;
+    NSPoint top = NSMakePoint(NSMinX(bounds), view.isFlipped ? NSMinY(bounds) : NSMaxY(bounds));
+    NSPoint p = [window convertPointToScreen:[view convertPoint:top toView:nil]];
+    origin[0] = p.x;
+    origin[1] = -p.y;
+    return window.windowNumber;
+}
+
+NSInteger ah_drag_window(float x, float y) {
+    return [NSWindow windowNumberAtPoint:NSMakePoint(x, -y) belowWindowWithWindowNumber:0];
+}
+
 // GPUI tiles use physical pixels from the top left. AppKit view coordinates
 // are in points and can be flipped; Quartz global coordinates start at the
 // upper left of the primary display, even on multi-display desktops.
