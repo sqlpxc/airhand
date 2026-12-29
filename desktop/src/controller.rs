@@ -340,7 +340,6 @@ async fn standalone_lan_accepts_addresses_without_a_relay_and_rejects_mis_scoped
         .unwrap(),
         mode: ConnectionMode::Control,
         route: profile.route,
-        sound: false,
         view: Vec::new(),
         extension_override: None,
     };

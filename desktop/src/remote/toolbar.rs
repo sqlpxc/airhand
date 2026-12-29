@@ -857,29 +857,20 @@ impl Remote {
             ));
         }
         if self.launch.mode.has_audio() {
-            bar.push(
-                action(
-                    cx,
-                    "sound",
-                    if self.launch.sound {
-                        "volume-2"
-                    } else {
-                        "volume-x"
-                    },
-                    if self.launch.sound {
-                        tr("静音本机", "Mute here")
-                    } else {
-                        tr("开启本机声音", "Unmute here")
-                    },
-                )
-                .on_click(cx.listener(move |this, _, w, cx| {
+            let (icon, label) = if self.launch.audio_enabled() {
+                ("volume-2", tr("静音本机", "Mute here"))
+            } else {
+                ("volume-x", tr("开启本机声音", "Unmute here"))
+            };
+            bar.push(action(cx, "sound", icon, label).on_click(cx.listener(
+                move |this, _, w, cx| {
                     if this.sid() == Some(sid) {
-                        this.sound(sid, !this.launch.sound);
+                        this.sound(sid, !this.launch.audio_enabled());
                     }
                     w.focus(&this.focus, cx);
                     cx.notify();
-                })),
-            );
+                },
+            )));
         }
         if self.in_control_mode()
             && let Some(state @ (PrivacyState::On | PrivacyState::Off | PrivacyState::ScreenOnly)) =

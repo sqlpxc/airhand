@@ -25,7 +25,8 @@ impl Remote {
     }
 
     pub(super) fn sound(&mut self, sid: u32, enabled: bool) {
-        self.launch.sound = enabled;
+        // The session owns this snapshot; reconnects reuse it without editing the saved device.
+        self.launch.device.connection.sound = enabled;
         if let Some(media) = self.media.upgrade() {
             media.set_audio(enabled);
         }

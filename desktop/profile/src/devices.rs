@@ -63,7 +63,8 @@ pub struct Device {
 #[serde(deny_unknown_fields)]
 pub struct ConnectionPreferences {
     pub route: Option<RoutePolicy>,
-    pub sound: Option<bool>,
+    #[serde(deserialize_with = "read_sound")]
+    pub sound: bool,
     pub extension: ExtensionSize,
     pub position: ExtensionPosition,
     /// Only new connections opt into window sizing. A saved cap without this
@@ -80,12 +81,17 @@ impl Default for ConnectionPreferences {
     fn default() -> Self {
         Self {
             route: None,
-            sound: None,
+            sound: true,
             extension: Default::default(),
             position: Default::default(),
             auto_resolution: true,
         }
     }
+}
+
+// A null preference is an unset choice, not a reference to another setting.
+fn read_sound<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or(ConnectionPreferences::default().sound))
 }
 
 /// Physical display resolution is independent of the video bitrate and scale.

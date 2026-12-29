@@ -378,7 +378,7 @@ impl Remote {
                         waiting.send_replace(offline);
                     })
                     .await;
-                if result.is_ok() && launch.mode.has_audio() && launch.sound {
+                if result.is_ok() && launch.audio_enabled() {
                     media.set_audio(true);
                 }
                 result

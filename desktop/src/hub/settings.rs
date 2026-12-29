@@ -32,7 +32,7 @@ pub(super) struct Settings {
 
 impl Settings {
     pub fn show_relays(&self) {
-        // The relay card follows the defaults. Use its laid-out position, not
+        // The relay card follows the route. Use its laid-out position, not
         // a fixed offset: wrapping varies with language and window width.
         self.connections.scroll_to_top_of_item(1);
     }
@@ -329,7 +329,7 @@ impl Hub {
             .overflow_y_scroll()
             .lock_scroll_axis()
             .track_scroll(scroll)
-            .child(page_width(self.session_defaults(cx)))
+            .child(page_width(self.default_route(cx)))
             .child(page_width(relays))
             .children(lan.map(page_width));
         scroll_frame(gutter).child(page_arrival(
@@ -338,42 +338,35 @@ impl Hub {
         ))
     }
 
-    fn session_defaults(&self, cx: &mut Context<Self>) -> Div {
-        let mut routes = row()
-            .flex_wrap()
-            .child(label(tr("网络路径", "Network route")));
+    fn default_route(&self, cx: &mut Context<Self>) -> Div {
+        let mut routes = row().flex_wrap();
         for (route, name) in network_routes() {
             routes = routes.child(choice(name, self.profile(cx).route == route).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.save_change(
                         tr("未保存：", "Changes not saved:"),
-                        move |p| p.set_defaults(p.sound, route),
+                        move |p| p.set_default_route(route),
                         cx,
                     )
                 }),
             ));
         }
-        section("network", tr("新会话默认值", "New session defaults"))
-            .child(routes)
+        panel_surface()
+            .p_5()
+            .gap_3()
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(section_title(
+                        "network",
+                        tr("默认网络路径", "Default network route"),
+                    ))
+                    .child(routes),
+            )
             .child(note(tr(
-                "网络路径只适用于控制码连接。局域网 IP 地址始终直连。",
-                "Route settings apply only to control codes. LAN addresses always connect directly.",
+                "仅适用于控制码连接。局域网 IP 地址始终直连。",
+                "Applies only to control codes. LAN addresses always connect directly.",
             )))
-            .child(switch_row(
-                tr("本机播放声音", "Play audio locally"),
-                tr(
-                    "仅用于未单独设置的设备，不更改已连接的会话。",
-                    "Applies to devices without overrides, not to open sessions.",
-                ),
-                self.profile(cx).sound,
-                cx.listener(|this, on: &bool, _, cx| {
-                    let on = *on;
-                    this.save_change(
-                        tr("未保存：", "Changes not saved:"),
-                        move |p| p.set_defaults(on, p.route),
-                        cx,
-                    )
-                }),
-            ))
     }
 }

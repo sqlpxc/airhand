@@ -53,8 +53,7 @@ pub struct Profile {
     /// Effective selection for this launch. Both fields are empty without a relay.
     pub server: String,
     pub fingerprint: String,
-    /// Default playback and network policy for devices without overrides.
-    pub sound: bool,
+    /// Network policy for connections without a route override.
     pub route: RoutePolicy,
     /// All stored relays in display order, excluding launch-only overrides.
     pub relays: Vec<Relay>,
@@ -174,7 +173,6 @@ impl Profile {
         Ok(Self {
             server: server.to_owned(),
             fingerprint: fingerprint.to_owned(),
-            sound: state.sound,
             route: state.route,
             relays: std::mem::take(&mut state.relays),
             devices: std::mem::take(&mut state.devices),
@@ -219,10 +217,8 @@ impl Profile {
     pub fn refresh(&mut self) -> Result<bool> {
         let mut state = self.current()?;
         check_host_keys(&self.devices, &state.devices)?;
-        let mut changed =
-            self.devices != state.devices || self.sound != state.sound || self.route != state.route;
+        let mut changed = self.devices != state.devices || self.route != state.route;
         changed |= self.refresh_relays(&mut state);
-        self.sound = state.sound;
         self.route = state.route;
         self.devices = std::mem::take(&mut state.devices);
         Ok(changed)
@@ -282,19 +278,16 @@ impl Profile {
         Ok(Arc::new(link.with_store(self.store.clone())))
     }
 
-    /// Change session defaults without overwriting another console's edits or
-    /// altering any per-device overrides.
-    pub fn set_defaults(&mut self, sound: bool, route: RoutePolicy) -> Result<()> {
+    /// Only compare and update the route, never unrelated preferences.
+    pub fn set_default_route(&mut self, route: RoutePolicy) -> Result<()> {
         self.store.edit(|state| {
             ensure!(
-                state.sound == self.sound && state.route == self.route,
-                "another controller changed the session defaults; reload the profile"
+                state.route == self.route,
+                "another controller changed the default route; reload the profile"
             );
-            state.sound = sound;
             state.route = route;
             Ok(())
         })?;
-        self.sound = sound;
         self.route = route;
         Ok(())
     }

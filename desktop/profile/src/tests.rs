@@ -76,7 +76,7 @@ fn lan_pins_persist_without_relays_and_never_change_the_relay_store() {
         host_key: Some("ba".repeat(32)),
         ..Default::default()
     };
-    profile.set_defaults(false, RoutePolicy::RelayOnly).unwrap();
+    profile.set_default_route(RoutePolicy::RelayOnly).unwrap();
     profile.save_devices(vec![target.clone()]).unwrap();
     target.code.push_str(":4434");
     let mut reopened = open(&dir);
@@ -306,8 +306,30 @@ fn an_open_profile_never_recreates_a_missing_identity() {
         app.reconnect_route(&device("123456"), RoutePolicy::PreferDirect),
         RoutePolicy::PreferDirect
     );
-    assert!(app.set_defaults(false, RoutePolicy::RelayOnly).is_err());
+    assert!(app.set_default_route(RoutePolicy::RelayOnly).is_err());
     assert!(!path.exists());
+}
+
+#[test]
+fn playback_is_stored_only_on_devices() {
+    let dir = TempDir::new().unwrap();
+    let mut profile = open(&dir);
+    let mut muted = device("123456");
+    muted.connection.sound = false;
+    profile.save_devices(vec![muted, device("654321")]).unwrap();
+    profile.set_default_route(RoutePolicy::RelayOnly).unwrap();
+    let mut data = serde_json::to_value(profile.store.snapshot().unwrap()).unwrap();
+    assert!(data.get("sound").is_none());
+    assert_eq!(data["devices"][0]["connection"]["sound"], false);
+    assert_eq!(data["devices"][1]["connection"]["sound"], true);
+
+    data["sound"] = false.into();
+    data["devices"][1]["connection"]["sound"] = serde_json::Value::Null;
+    let restored = storage::State::decode(&serde_json::to_vec(&data).unwrap()).unwrap();
+    assert_eq!(restored.devices, profile.devices);
+    assert!(&restored.key == profile.identity.private());
+    let saved = serde_json::to_value(restored).unwrap();
+    assert!(saved.get("sound").is_none());
 }
 
 #[test]

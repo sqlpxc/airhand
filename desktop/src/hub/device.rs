@@ -880,11 +880,7 @@ impl Hub {
             .id("device-sound")
             .flex_wrap()
             .child(label(tr("本机声音", "Local audio")));
-        for (value, text) in [
-            (None, tr("跟随默认", "Default")),
-            (Some(true), tr("播放", "Play")),
-            (Some(false), tr("静音", "Mute")),
-        ] {
+        for (value, text) in [(true, tr("播放", "Play")), (false, tr("静音", "Mute"))] {
             sound = sound.child(choice(text, prefs.sound == value).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.edit_preferences(move |p| p.sound = value, cx);

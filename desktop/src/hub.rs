@@ -271,7 +271,7 @@ impl Hub {
         #[cfg(feature = "loopback-bench")]
         if std::env::var_os("AIRHAND_TEST_PROFILE").is_some() {
             // Keep the loopback GPU and readback runs on the same relay route.
-            hub.manual_preferences.sound = Some(false);
+            hub.manual_preferences.sound = false;
             hub.manual_preferences.route = Some(RoutePolicy::RelayOnly);
             hub.manual_preferences.auto_resolution = false;
             hub.manual_quality = QualitySettings {
@@ -605,7 +605,6 @@ impl Hub {
         let launch = SessionLaunch {
             view: Vec::new(),
             route: device.connection.route.unwrap_or(self.profile(cx).route),
-            sound: device.connection.sound.unwrap_or(self.profile(cx).sound),
             extension_override,
             device,
             mode,

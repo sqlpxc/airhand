@@ -35,7 +35,7 @@ fn saved() -> Device {
         settings: display,
         position: ExtensionPosition::Above,
     }];
-    d.connection.sound = Some(false);
+    d.connection.sound = false;
     d.connection.route = Some(RoutePolicy::PreferDirect);
     d
 }

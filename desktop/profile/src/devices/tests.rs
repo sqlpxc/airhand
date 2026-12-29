@@ -86,7 +86,7 @@ fn lan_targets_are_canonical_and_cannot_carry_relay_credentials() {
         ..device("FD42:0::A", 20)
     };
     local.connection.route = Some(RoutePolicy::RelayOnly);
-    local.connection.sound = Some(false);
+    local.connection.sound = false;
     assert!(!local.valid_target());
     let mut other_port = local.clone();
     other_port.code = "[fd42::a]:5555".into();
@@ -103,7 +103,7 @@ fn lan_targets_are_canonical_and_cannot_carry_relay_credentials() {
     assert!(stored.matches_session_code(&duplicate.code));
     assert!(!stored.matches_session_code(&list[1].code));
     assert_eq!(stored.connection.route, None);
-    assert_eq!(stored.connection.sound, Some(false));
+    assert!(!stored.connection.sound);
     assert!(!format!("{stored:?}").contains("fd42"));
     duplicate.host_key = list[1].host_key.clone();
     assert!(checked(vec![local.clone(), duplicate]).is_err());
@@ -125,7 +125,7 @@ fn profile_roundtrip_and_unknown_mouse_modes() {
     let mut d = device("482913", 1_762_597_230_000);
     d.alias = Some("设计部".into());
     d.quality.as_mut().unwrap().codec = Codec::AV1High;
-    d.connection.sound = Some(false);
+    d.connection.sound = false;
     let json = serde_json::to_value(&d).unwrap();
     assert_eq!(json["autoPrivacy"], true);
     assert_eq!(json["autoHostMute"], true);

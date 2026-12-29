@@ -412,9 +412,13 @@ mod tests {
             resume: Some([42; 16]),
             ..info.clone()
         };
+        // Toggling playback in the session must not change the next launch.
+        device.connection.sound = false;
         remember(&mut profile, &device, &renewed).unwrap();
         remember(&mut profile, &device, &info).unwrap();
-        assert_eq!(open().devices[0].resume, renewed.resume);
+        let saved = open().devices.remove(0);
+        assert_eq!(saved.resume, renewed.resume);
+        assert!(saved.connection.sound);
         device.resume = renewed.resume;
         let mut other = open();
         let mut list = other.devices.clone();

@@ -108,7 +108,6 @@ pub struct SessionLaunch {
     pub view: Vec<StreamView>,
     pub mode: ConnectionMode,
     pub route: RoutePolicy,
-    pub sound: bool,
     /// This window's requested size. Never use the ordinary desktop's virtual
     /// display settings as an extension size or persist the local monitor size.
     pub extension_override: Option<ExtensionResolution>,
@@ -179,6 +178,10 @@ impl SessionLaunch {
         format!("{} — Airhand", self.title())
     }
 
+    pub fn audio_enabled(&self) -> bool {
+        self.mode.has_audio() && self.device.connection.sound
+    }
+
     fn extension_size(&self) -> ExtensionResolution {
         self.extension_override
             .unwrap_or_else(|| self.device.connection.extension.resolution())
@@ -229,7 +232,7 @@ impl SessionLaunch {
             host_key: device.host_key.clone(),
             pairing,
             settings,
-            audio: self.sound && self.mode.has_audio(),
+            audio: self.audio_enabled(),
             privacy: self.mode == ConnectionMode::Control && device.auto_privacy,
             mode: match self.mode {
                 ConnectionMode::Control => SessionMode::Desktop,
@@ -302,7 +305,6 @@ mod tests {
             },
             mode: ConnectionMode::Control,
             route: RoutePolicy::Auto,
-            sound: true,
             extension_override: None,
         }
     }
@@ -430,6 +432,9 @@ mod tests {
                 o.audio,
                 !matches!(o.mode, SessionMode::Terminal | SessionMode::Application)
             );
+            let mut muted = launch.clone();
+            muted.device.connection.sound = false;
+            assert!(!muted.options(None).audio);
             assert_eq!(o.resume, Some([7; 16]));
         }
     }
@@ -485,7 +490,7 @@ mod tests {
             codec: Codec::H265,
             ..QualitySettings::default()
         });
-        saved.device.connection.sound = Some(false);
+        saved.device.connection.sound = false;
         let list = vec![saved.device.clone()];
         let submit = |server, code| {
             manual_target(
@@ -498,8 +503,9 @@ mod tests {
         };
         let manual = submit("a:1", "123 456").unwrap();
         assert_eq!(manual.host_key, saved.device.host_key);
-        assert_eq!(manual.connection.sound, None);
-        assert_eq!(list[0].connection.sound, Some(false));
+        assert!(manual.connection.sound);
+        assert!(!list[0].connection.sound);
+        assert!(!saved.options(None).audio);
         assert_eq!(manual.quality.unwrap().fps, QualitySettings::default().fps);
         assert_eq!(saved.options(None).settings.fps, 120);
         assert_eq!(
@@ -530,7 +536,7 @@ mod tests {
                 raw,
                 QualitySettings::default(),
                 ConnectionPreferences {
-                    sound: Some(false),
+                    sound: false,
                     route: Some(RoutePolicy::RelayOnly),
                     ..Default::default()
                 },
@@ -542,7 +548,7 @@ mod tests {
             assert_eq!(saved.title(), "Studio");
             assert_eq!(saved.host_key, local.host_key);
             assert_eq!(saved.connection.route, None);
-            assert_eq!(saved.connection.sound, Some(false));
+            assert!(!saved.connection.sound);
             assert_eq!(saved.resume, None);
             assert!(submit(selected, "FD12::9").unwrap().same_target(&local));
             let first = submit(selected, "[fd12::9]:5555").unwrap();

@@ -172,7 +172,7 @@ In the installed app, builds configured with an update repository check GitHub R
 
 ## Configuration file
 
-The native desktop controller and host do not share an identity. The host keeps a separate control code, private key, pairing state and certificate record for each relay address in `config.toml`, alongside machine-wide settings. The controller keeps its private key, saved devices, host keys, resume tokens, relay trust and connection defaults in `profile.dat`, one per signed-in user. Editing the host file does not edit that profile.
+The native desktop controller and host do not share an identity. The host keeps a separate control code, private key, pairing state and certificate record for each relay address in `config.toml`, alongside machine-wide settings. The controller keeps its private key, saved devices, host keys, resume tokens, relay trust and default network route in `profile.dat`, one per signed-in user. Editing the host file does not edit that profile.
 
 | System | Host: `config.toml` | Controller: `profile.dat` |
 |---|---|---|
@@ -354,7 +354,7 @@ Opening the same desktop and mode again focuses the existing session. A view-onl
 - **More** holds clipboard, device forwarding, OBS output, annotation and other available tools. Close ordinary panels with ×, Esc or a click outside; the dismissing click stays local. Closing **More** or switching windows releases held keys, unlocks the mouse and stops gamepad forwarding. When annotating or forwarding a device, use the stop controls instead.
 - **Windows controllers**: the focused interactive desktop or separate display window automatically forwards Win+D/E/R/Tab, Alt+Tab, Alt+Shift+Tab, Alt+F4 and Alt+Space. To switch local windows, press Esc to pause forwarding before using Alt+Tab. Click the remote picture or refocus it to resume. Forwarding stops on focus loss, in view-only mode or on disconnect. Win alone, Win+L and Ctrl+Alt+Delete stay local.
 - For a Windows lock screen requiring Ctrl+Alt+Delete, use the keyboard panel's shortcut rather than pressing the local system keys. This requires an [all-users host](#windows-installation) and an active USB HID keyboard (usbip-win2). Software input and privacy mode blocking local input cannot send it.
-- **Network route** in **Settings → Connections & servers → New session defaults** is saved on the controller for new connections and reconnects, without interrupting current sessions. **Automatic** (default) compares latency and favors direct when close. **Prefer direct** uses a stable direct path for video and audio even when the relay is faster, falling back if it drops. **Relay only** skips candidate exchange and hole punching entirely. Even on direct, the relay carries a copy of control messages.
+- **Network route** in **Settings → Connections & servers → Default network route** is saved on the controller for new connections and reconnects, without interrupting current sessions. **Automatic** (default) compares latency and favors direct when close. **Prefer direct** uses a stable direct path for video and audio even when the relay is faster, falling back if it drops. **Relay only** skips candidate exchange and hole punching entirely. Even on direct, the relay carries a copy of control messages.
 - **Direct / Relay** refers to the actual video and audio path. A successful hole punch does not guarantee that media will use it. The [web console](deploy.md#web-console-docker) measures the path from its server, not your browser.
 
 ### Browser sessions
@@ -516,7 +516,7 @@ See [Known limitations](limitations.md) for the details.
 
 ### Play remote sound when connecting
 
-On desktop use **Settings → Connections & servers → Play audio locally** for the default. You can override it for one saved device under **Connection and audio**. These settings are in `profile.dat`, not the host configuration. In the browser use **Settings → General → Play remote sound when connecting**.
+On desktop, go to **Quick connect → Connection preferences → Network & audio** and set **Local audio** to **Play** (default) or **Mute**. For a saved device, select it under **My devices** and open **Device preferences → Network & audio**. The controller saves your choice in `profile.dat`. In the browser, use **Settings → General → Play remote sound when connecting**.
 
 Click the speaker on the desktop toolbar to toggle local playback for the current session, including reconnects. Remote apps still start with sound off. This setting doesn't change the host's speakers or turn on microphone forwarding.
 

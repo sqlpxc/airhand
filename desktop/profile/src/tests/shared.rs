@@ -17,7 +17,7 @@ fn reconnect_reads_the_latest_route_only_for_the_same_authenticated_target() {
 
     let mut editor = open(&dir);
     editor.set_server("other:1", &"22".repeat(32)).unwrap();
-    editor.set_defaults(false, RelayOnly).unwrap();
+    editor.set_default_route(RelayOnly).unwrap();
     let mut saved = target.clone();
     saved.resume = Some([9; 16]);
     saved.connection.route = Some(PreferDirect);
@@ -139,7 +139,7 @@ fn refreshed_windows_preserve_device_preferences_and_cannot_change_host_keys() {
     let mut first = open(&dir);
     let mut second = open(&dir);
     let mut old = device("123456");
-    old.connection.sound = Some(false);
+    old.connection.sound = false;
     old.connection.route = Some(airhand_proto::handshake::RoutePolicy::RelayOnly);
     first.save_devices(vec![old.clone()]).unwrap();
     assert!(second.save_devices(Vec::new()).is_err());
@@ -164,23 +164,20 @@ fn refreshed_windows_preserve_device_preferences_and_cannot_change_host_keys() {
 }
 
 #[test]
-fn defaults_refresh_independently_and_reject_stale_writes() {
+fn default_route_refreshes_independently_and_rejects_stale_writes() {
     let dir = TempDir::new().unwrap();
     let mut a = open(&dir);
     let mut b = open(&dir);
-    assert!(a.sound);
     assert_eq!(a.route, RoutePolicy::Auto);
-    a.set_defaults(false, RoutePolicy::RelayOnly).unwrap();
-    assert!(b.set_defaults(true, RoutePolicy::PreferDirect).is_err());
-    assert!(b.sound);
+    a.set_default_route(RoutePolicy::RelayOnly).unwrap();
+    assert!(b.set_default_route(RoutePolicy::PreferDirect).is_err());
+    assert_eq!(b.route, RoutePolicy::Auto);
     b.set_server("relay:1", "").unwrap();
     assert!(b.refresh().unwrap());
-    assert!(!b.sound);
     assert_eq!(b.route, RoutePolicy::RelayOnly);
     assert!(!b.refresh().unwrap());
-    b.set_defaults(true, RoutePolicy::PreferDirect).unwrap();
+    b.set_default_route(RoutePolicy::PreferDirect).unwrap();
     let again = open(&dir);
-    assert!(again.sound);
     assert_eq!(again.route, RoutePolicy::PreferDirect);
     assert_eq!(again.server, "relay:1");
     assert!(a.refresh().unwrap());

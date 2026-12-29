@@ -207,23 +207,23 @@ mod tests {
             .submit(move |p| {
                 entered.send(std::thread::current().id()).unwrap();
                 wait.blocking_recv()?;
-                p.set_defaults(false, p.route)
+                p.set_default_route(RoutePolicy::PreferDirect)
             })
             .unwrap();
         drop(first);
         assert_ne!(started.await.unwrap(), std::thread::current().id());
         let mut second = queue
             .submit(|p| {
-                p.set_defaults(p.sound, RoutePolicy::RelayOnly)?;
-                Ok(p.sound)
+                let previous = p.route;
+                p.set_default_route(RoutePolicy::RelayOnly)?;
+                Ok(previous)
             })
             .unwrap();
         assert!(updates.try_recv().is_err());
         release.send(()).unwrap();
 
         let first = updates.recv().await.unwrap();
-        assert!(!first.profile.sound);
-        assert_eq!(first.profile.route, RoutePolicy::Auto);
+        assert_eq!(first.profile.route, RoutePolicy::PreferDirect);
         (first.acknowledge)();
         let next = updates.recv().await.unwrap();
         assert_eq!(next.profile.route, RoutePolicy::RelayOnly);
@@ -232,11 +232,9 @@ mod tests {
             Err(oneshot::error::TryRecvError::Empty)
         ));
         (next.acknowledge)();
-        assert!(!second.await.unwrap().unwrap());
+        assert_eq!(second.await.unwrap().unwrap(), RoutePolicy::PreferDirect);
         queue.shutdown().await;
-        let saved = open();
-        assert!(!saved.sound);
-        assert_eq!(saved.route, RoutePolicy::RelayOnly);
+        assert_eq!(open().route, RoutePolicy::RelayOnly);
     }
 
     #[tokio::test]
@@ -246,25 +244,23 @@ mod tests {
         let (mut queue, updates) = Queue::start(open(), no_network);
         let receipt = queue
             .submit(|p| {
-                p.set_defaults(false, p.route)?;
+                p.set_default_route(RoutePolicy::RelayOnly)?;
                 p.set_server("invalid", "")
             })
             .unwrap();
         let update = updates.recv().await.unwrap();
-        assert!(!update.profile.sound);
+        assert_eq!(update.profile.route, RoutePolicy::RelayOnly);
         (update.acknowledge)();
         assert!(receipt.await.unwrap().is_err());
 
         drop(updates);
         drop(
             queue
-                .submit(|p| p.set_defaults(p.sound, RoutePolicy::PreferDirect))
+                .submit(|p| p.set_default_route(RoutePolicy::PreferDirect))
                 .unwrap(),
         );
         queue.shutdown().await;
         assert!(queue.submit(Profile::refresh).is_err());
-        let saved = open();
-        assert!(!saved.sound);
-        assert_eq!(saved.route, RoutePolicy::PreferDirect);
+        assert_eq!(open().route, RoutePolicy::PreferDirect);
     }
 }

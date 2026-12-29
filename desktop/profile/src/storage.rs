@@ -36,7 +36,9 @@ pub(super) struct State {
     pub relays: Vec<Relay>,
     /// Canonical address of a listed relay, empty only when the list is empty.
     pub selected: String,
-    pub sound: bool,
+    // Accept the retired v3 key without writing it or using it as a preference.
+    #[serde(default, rename = "sound", skip_serializing)]
+    _discarded_sound: bool,
     pub route: RoutePolicy,
     #[serde(deserialize_with = "read_trust")]
     pub remembered: BTreeMap<String, [u8; 32]>,
@@ -90,7 +92,7 @@ impl State {
             relay_revision: 0,
             selected: seed.server.clone(),
             relays: vec![seed],
-            sound: true,
+            _discarded_sound: false,
             route: RoutePolicy::Auto,
             remembered,
             key: *Identity::generate().private(),
