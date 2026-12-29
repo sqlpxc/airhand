@@ -23,7 +23,7 @@ from artifacts import ROOT, artifact_dir
 
 HOST = ROOT / "target/release/examples/synthetic_host.exe"
 CAPTION_DIP = 34  # desktop/src/ui.rs: CAPTION
-PATHS = {"G": "GPU", "R": "readback"}
+PATHS = {"G": "GPU", "R": "readback", "M": "GPU+mirror"}
 USER = C.WinDLL("user32", use_last_error=True)
 VISIT = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
 USER.SetProcessDpiAwarenessContext(C.c_void_p(-4))
@@ -93,7 +93,7 @@ def wait_for(condition, name, timeout=10):
     raise RuntimeError(f"timeout: {name}")
 
 
-def run_session(seconds, readback, encoder_cpu):
+def run_session(seconds, readback, encoder_cpu, mirror=False):
     children, threads = [], []
     meta, encoded, frames = {}, {}, []
     with tempfile.TemporaryDirectory(prefix="airhand-bench-") as tmp:
@@ -127,6 +127,9 @@ def run_session(seconds, readback, encoder_cpu):
                 encoded[int(m[1])] = int(m[2])
 
         def trace(line):
+            if "loopback mirror frame" in line:
+                meta["mirrored"] = meta.get("mirrored", 0) + 1
+                return
             if "airhand_frames" not in line or "presented_us=" not in line:
                 return
             row = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
@@ -151,6 +154,7 @@ def run_session(seconds, readback, encoder_cpu):
             app = start(exe, ["--controller"], {
                 "AIRHAND_TEST_PROFILE": str(Path(tmp) / "desktop"), "AIRHAND_SERVER": addr,
                 "AIRHAND_FRAME_TRACE": "1", "AIRHAND_VIDEO_READBACK": str(int(readback)), "AIRHAND_QPC_BENCH_V1": "1",
+                "AIRHAND_BENCH_MIRROR": str(int(mirror)),
                 "RUST_LOG": "airhand_frames=info",
             }, trace)
             hub = wait_for(lambda: find_window(app), "GPUI hub")
@@ -180,6 +184,11 @@ def run_session(seconds, readback, encoder_cpu):
                 child.wait(timeout=5)
             for thread in threads:
                 thread.join(timeout=1)
+    if mirror:
+        n = meta.get("mirrored", 0)
+        print("Secondary images:", n, "main presents:", len(frames), flush=True)
+        if n < len(frames) * 0.8:
+            raise RuntimeError("mirror missing or too slow (rebuild with --features loopback-bench)")
     for row in frames:
         row["encoded_us"] = encoded[row["capture_us"]]
         if row["gpu"] == readback or row["stream"] != 0:
@@ -195,7 +204,7 @@ def analyze(frames, seconds):
     frames = [r for r in frames if start <= r["capture_us"] < end]
     if len(frames) < 2 or frames[-1]["capture_us"] < end - 250_000:
         raise RuntimeError("incomplete run")
-    spans = {"encode": [], "post_encode": [], "end_to_end": []}
+    spans = {"encode": [], "post_encode": [], "end_to_end": [], "render_queue": []}
     for row in frames:
         a, b, c = row["capture_us"], row["encoded_us"], row["presented_us"]
         if not (a <= b <= c):
@@ -203,6 +212,7 @@ def analyze(frames, seconds):
         spans["encode"].append((b-a)/1000)
         spans["post_encode"].append((c-b)/1000)
         spans["end_to_end"].append((c-a)/1000)
+        spans["render_queue"].append(row["render_queue_us"]/1000)
     missing = frames[-1]["seq"] - frames[0]["seq"] + 1 - len(frames)
     fps = (len(frames)-1) * 1e6 / (frames[-1]["presented_us"] - frames[0]["presented_us"])
     return spans, missing, fps
@@ -217,20 +227,20 @@ def summarize(spans):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--secs", type=int, default=10, choices=range(4, 31))
-    parser.add_argument("--order", default="RGGR", help="G=GPU surfaces, R=CPU readback (default: RGGR)")
+    parser.add_argument("--order", default="RGGR", help="G=GPU, R=CPU readback, M=GPU with a mirror (default: RGGR)")
     parser.add_argument("--encoder-cpu", type=int, choices=range(64), metavar="0..63",
                         help="optional diagnostic: pin only the synthetic host's encoding thread")
     parser.add_argument("--gate", action="store_true", help="fail on higher GPU mean/P95, more gaps, or >1%% lower FPS")
     args = parser.parse_args()
-    if not re.fullmatch("[GR]{1,16}", args.order):
-        parser.error("--order expects 1–16 letters G or R")
-    if args.gate and args.order.count("G") != args.order.count("R"):
-        parser.error("--gate needs equal numbers of GPU and readback runs")
+    if not re.fullmatch("[GRM]{1,16}", args.order):
+        parser.error("--order expects 1–16 letters G, R or M")
+    if args.gate and ("M" in args.order or args.order.count("G") != args.order.count("R")):
+        parser.error("--gate only compares equal numbers of GPU and readback runs")
     if args.encoder_cpu is not None:
         print("Synthetic encoder logical CPU:", args.encoder_cpu, flush=True)
     pooled, gaps, rates = {}, {}, {}
     for label in args.order:
-        run = run_session(args.secs, readback=label == "R", encoder_cpu=args.encoder_cpu)
+        run = run_session(args.secs, readback=label == "R", encoder_cpu=args.encoder_cpu, mirror=label == "M")
         spans, missing, fps = analyze(run, args.secs)
         for key, data in spans.items():
             pooled.setdefault(label, {}).setdefault(key, []).extend(data)
@@ -248,7 +258,7 @@ def main():
         json.dump({"options": vars(args), "results": summary}, output, indent=2)
         output.write("\n")
     print("Summary:", Path(output.name).relative_to(ROOT))
-    if results.keys() == PATHS.keys():
+    if {"G", "R"} <= results.keys():
         changes = {}
         for stage in ("end_to_end", "post_encode"):
             for metric in ("mean", "p95"):

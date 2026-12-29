@@ -412,13 +412,27 @@ impl FrameSlot {
         timeout: Duration,
         drawn: bool,
     ) -> (u64, u64) {
+        self.wait_change_or(frame_after, cursor_after, Some(timeout), drawn, |_| false)
+    }
+
+    pub(super) fn wait_change_or(
+        &self,
+        frame_after: u64,
+        cursor_after: u64,
+        timeout: Option<Duration>,
+        drawn: bool,
+        interrupt: impl Fn(Option<&str>) -> bool,
+    ) -> (u64, u64) {
         let st = self.state.lock().unwrap();
-        let (st, _) = self
-            .cv
-            .wait_timeout_while(st, timeout, |s| {
-                s.seq_of(drawn) <= frame_after && s.cursor.seq <= cursor_after
-            })
-            .unwrap();
+        let idle = |s: &mut SlotState| {
+            s.seq_of(drawn) <= frame_after
+                && s.cursor.seq <= cursor_after
+                && !interrupt(s.error.as_deref())
+        };
+        let st = match timeout {
+            Some(wait) => self.cv.wait_timeout_while(st, wait, idle).unwrap().0,
+            None => self.cv.wait_while(st, idle).unwrap(),
+        };
         (st.seq_of(drawn), st.cursor.seq)
     }
 
@@ -428,7 +442,11 @@ impl FrameSlot {
     }
 
     fn set_error(&self, e: Option<String>) {
-        self.state.lock().unwrap().error = e;
+        let mut state = self.state.lock().unwrap();
+        if state.error != e {
+            state.error = e;
+            self.cv.notify_all();
+        }
     }
 
     /// 最近一次打开采集失败的原因（见 `wire_detail`），成功打开后清空。
@@ -530,6 +548,32 @@ pub struct Subscription {
     id: u64,
 }
 
+/// Follow a pipeline's current shared slot without extending its subscription.
+#[derive(Default)]
+pub(super) struct SlotWake(Mutex<Weak<CaptureShared>>);
+
+impl std::task::Wake for SlotWake {
+    fn wake(self: Arc<Self>) {
+        self.signal();
+    }
+}
+
+impl SlotWake {
+    pub(super) fn follow(&self, sub: &Subscription) {
+        *self.0.lock().unwrap() = Arc::downgrade(&sub.shared);
+    }
+
+    pub(super) fn signal(&self) {
+        let shared = self.0.lock().unwrap().upgrade();
+        if let Some(shared) = shared {
+            // Serialize with the last predicate check before the waiter
+            // releases the lock. Other subscribers recheck their own flags.
+            let _guard = shared.slot.state.lock().unwrap();
+            shared.slot.cv.notify_all();
+        }
+    }
+}
+
 impl Subscription {
     pub(super) fn index(&self) -> u8 {
         self.shared.key.0
@@ -588,7 +632,7 @@ impl Source {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw),
             #[cfg(windows)]
-            Self::Window(target) => window::open(target.clone()),
+            Self::Window(target) => window::open(target.clone(), fps),
             #[cfg(target_os = "linux")]
             Self::Wayland(super::wayland::Share::Portal(session), i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
@@ -652,10 +696,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     while !shared.stop.load(Ordering::Acquire) {
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match source.open(shared.max_fps(), max_short, system_cursor) {
+            None => match source.open(fps, max_short, system_cursor) {
                 Ok(c) => {
                     failures = 0;
-                    fps = shared.max_fps();
                     pacer.set_fps(fps);
                     cap.insert(c)
                 }
@@ -679,6 +722,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                             .set_error((!permission).then(|| wire_detail(&e)));
                     }
                     std::thread::sleep(Duration::from_millis(250));
+                    fps = shared.max_fps();
                     continue;
                 }
             },
@@ -833,6 +877,40 @@ pub(crate) fn raise_priority() {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+
+    #[test]
+    fn control_wakeup_cannot_race_the_last_idle_predicate_check() {
+        use super::*;
+        let shared = Arc::new(CaptureShared {
+            key: (0, 0, false, 0),
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::default(),
+        });
+        let wake = SlotWake(Mutex::new(Arc::downgrade(&shared)));
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                shared
+                    .slot
+                    .wait_change_or(0, 0, Some(Duration::from_secs(5)), false, |_| {
+                        if shared.stop.load(Ordering::Acquire) {
+                            return true;
+                        }
+                        let _ = tx.try_send(());
+                        false
+                    })
+            });
+            rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            shared.stop.store(true, Ordering::Release);
+            let start = Instant::now();
+            wake.signal();
+            assert_eq!(waiter.join().unwrap(), (0, 0));
+            assert!(start.elapsed() < Duration::from_secs(2));
+        });
+        drop(shared);
+        assert!(wake.0.lock().unwrap().upgrade().is_none());
+    }
 
     /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
     /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。

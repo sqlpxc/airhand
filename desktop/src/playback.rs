@@ -428,6 +428,7 @@ impl Media {
         stream: u8,
         surface: &Surface,
         first_seq: Option<u32>,
+        fps: u8,
     ) -> anyhow::Result<()> {
         let output = self
             .video
@@ -439,6 +440,22 @@ impl Media {
         let unsupported = self.tx.clone();
         let slot = surface.pending.clone();
         let feed = Feed::new(stream, self.tx.clone());
+        #[cfg(feature = "loopback-bench")]
+        if stream == 0
+            && std::env::var_os("AIRHAND_QPC_BENCH_V1").is_some()
+            && std::env::var_os("AIRHAND_BENCH_MIRROR").as_deref() == Some("1".as_ref())
+        {
+            // Exercise real readback + conversion, without a second window
+            // or USB device. The subscription ends with this stream.
+            let mut mirror = feed.mirror().expect("first mirror");
+            tokio::spawn(async move {
+                while mirror.rx.changed().await.is_ok() {
+                    if mirror.rx.borrow_and_update().is_some() {
+                        tracing::info!(target: "airhand_frames", "loopback mirror frame");
+                    }
+                }
+            });
+        }
         let present = feed.presenter(surface.output(stream, self.tx.clone()));
         let video = Video::start(
             stream,
@@ -458,6 +475,7 @@ impl Media {
                 ));
             },
         )?;
+        video.set_frame_rate(fps);
         *output.lock().unwrap() = Some(Stream {
             first_seq,
             codec: None,
@@ -465,6 +483,14 @@ impl Media {
             feed,
         });
         Ok(())
+    }
+
+    pub fn set_frame_rate(&self, fps: u8) {
+        for stream in &self.video {
+            if let Some(stream) = stream.lock().unwrap().as_ref() {
+                stream.video.set_frame_rate(fps);
+            }
+        }
     }
 
     pub fn stop_decoder(&self, stream: u8) {
@@ -657,9 +683,9 @@ mod tests {
         assert!(a.place(Some([0, 0, 640, 480]), 0));
         assert!(a.picture.is_none());
         assert!(!a.place(Some([0, 0, 640, 480]), 0));
-        assert!(media.start_decoder(MAX_STREAMS, &a, None).is_err());
-        media.start_decoder(0, &a, Some(5)).unwrap();
-        media.start_decoder(1, &b, None).unwrap();
+        assert!(media.start_decoder(MAX_STREAMS, &a, None, 60).is_err());
+        media.start_decoder(0, &a, Some(5), 60).unwrap();
+        media.start_decoder(1, &b, None, 60).unwrap();
         // A delta before the first keyframe requests recovery synchronously;
         // no display, platform decoder or valid compressed image is required.
         let delta = |stream, seq| {

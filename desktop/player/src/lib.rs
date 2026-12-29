@@ -54,7 +54,7 @@ pub struct Frame {
 enum Pixels {
     Cpu(Arc<Vec<u8>>),
     #[cfg(windows)]
-    Window(Box<riv::Window>),
+    Desktop(Box<riv::Desktop>),
     Gpu(platform::GpuFrame),
 }
 
@@ -89,7 +89,14 @@ impl Frame {
     }
 
     pub fn is_gpu(&self) -> bool {
-        !matches!(self.pixels, Pixels::Cpu(_))
+        match &self.pixels {
+            Pixels::Cpu(_) => false,
+            Pixels::Gpu(_) => true,
+            #[cfg(windows)]
+            Pixels::Desktop(desktop) => {
+                matches!(desktop.video, Some((_, riv::Overlay::Surface(_))))
+            }
+        }
     }
 
     fn active(&self) -> bool {
@@ -150,7 +157,7 @@ impl Frame {
         match self.pixels {
             Pixels::Cpu(rgba) => Ok(Arc::unwrap_or_clone(rgba)),
             #[cfg(windows)]
-            Pixels::Window(window) => window.into_rgba(self.width),
+            Pixels::Desktop(desktop) => desktop.into_rgba(self.width),
             Pixels::Gpu(frame) => frame.into_rgba(),
         }
     }
@@ -231,10 +238,35 @@ struct Queue {
     requested: Option<Instant>,
     retry: bool,
     force_readback: bool,
+    fps: Option<u8>,
+    last_output: Option<Instant>,
     stats: stats::Window,
 }
 
 impl Queue {
+    // Local arrival time only: neither clock estimation error nor a long
+    // static desktop should count against the decoder's two-frame budget.
+    fn budget(&self) -> Duration {
+        Duration::from_secs(2) / u32::from(self.fps.unwrap_or(60))
+    }
+
+    fn skip_output(&mut self, arrived: Instant, decoded: Instant) -> bool {
+        if !self.packets.is_empty()
+            && decoded.saturating_duration_since(arrived) > self.budget()
+            && self.last_output.is_some_and(|last| {
+                decoded.saturating_duration_since(last) < Duration::from_millis(100)
+            })
+        {
+            self.stats.totals.dropped += 1;
+            self.stats.totals.late += 1;
+            return true;
+        }
+        // Preserve the last static picture and make progress even if the
+        // decoder can never keep up with a continuously changing source.
+        self.last_output = Some(decoded);
+        false
+    }
+
     fn reset(&mut self) {
         self.stats.totals.dropped += self.packets.len() as u64;
         self.packets.clear();
@@ -291,8 +323,19 @@ impl Queue {
         }
         self.waiting = false;
         self.bytes += data.capacity();
+        let arrived = packet.arrived;
         self.packets.push_back(packet);
-        false
+        // A sustained backlog can be cut short by a fresh independent
+        // picture. Until it arrives, keep decoding the whole reference chain.
+        // A throttled *optional* refresh must not leave a delayed retry.
+        self.packets.len() >= 3
+            && self.packets.front().is_some_and(|p| {
+                !p.header.key && arrived.saturating_duration_since(p.arrived) > self.budget()
+            })
+            && self
+                .requested
+                .is_none_or(|t| t.elapsed() >= REQUEST_INTERVAL)
+            && self.request(Instant::now())
     }
 }
 
@@ -368,6 +411,10 @@ impl Inbox {
             match result {
                 Ok(mut frame) => {
                     q.stats.totals.decoded += 1;
+                    if q.skip_output(arrived, decoded) {
+                        drop(q);
+                        continue;
+                    }
                     drop(q);
                     frame.ticket = Some(Box::new(Ticket::new(
                         &self,
@@ -459,6 +506,10 @@ impl Video {
 
     pub fn submit(&self, header: VideoHeader, packet: Vec<u8>) {
         self.submit_at(header, packet, Instant::now(), None);
+    }
+
+    pub fn set_frame_rate(&self, fps: u8) {
+        self.inbox.queue.lock().unwrap().fps = Some(fps.clamp(1, 120));
     }
 
     pub fn submit_at(
@@ -688,6 +739,52 @@ mod tests {
         assert_eq!(q.stats.totals.submitted, 11);
         assert_eq!(q.stats.totals.dropped, 10);
         assert_eq!(q.stats.totals.errors, 0);
+        assert_eq!(q.stats.totals.recovery, 1);
+    }
+
+    #[test]
+    fn budget_requests_refresh_but_preserves_predictions_and_the_last_picture() {
+        let mut q = Queue {
+            fps: Some(60),
+            ..Default::default()
+        };
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let at = |n| Packet {
+            arrived: ms(n),
+            ..packet(false)
+        };
+        assert!(!q.push(at(0)));
+        assert!(!q.push(at(17)));
+        assert!(q.push(at(34)));
+        assert!(!q.push(at(51)));
+        assert_eq!(q.packets.len(), 4);
+        assert!(!q.waiting && !q.retry);
+        assert_eq!(q.stats.totals.recovery, 1);
+        assert!(!q.skip_output(t, ms(60))); // first image
+        assert!(q.skip_output(ms(17), ms(65)));
+        assert!(!q.skip_output(ms(34), ms(160))); // periodic progress
+        q.fps = Some(30);
+        assert!(!q.skip_output(ms(120), ms(165))); // new frame rate
+        q.packets.clear();
+        assert!(!q.skip_output(ms(100), ms(180))); // last static image
+        assert_eq!((q.stats.totals.late, q.stats.totals.dropped), (1, 1));
+    }
+
+    #[test]
+    fn backlog_age_cannot_backdate_the_recovery_throttle() {
+        let mut q = Queue::default();
+        for ms in [2000, 1960, 1920] {
+            let request = q.push(Packet {
+                arrived: Instant::now() - Duration::from_millis(ms),
+                ..packet(false)
+            });
+            assert_eq!(request, ms == 1920);
+        }
+        let mut bad = packet(false);
+        bad.data.clear();
+        assert!(!q.push(bad));
+        assert!(q.retry);
         assert_eq!(q.stats.totals.recovery, 1);
     }
 

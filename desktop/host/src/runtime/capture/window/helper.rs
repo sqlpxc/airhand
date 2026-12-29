@@ -1,7 +1,7 @@
 //! 为所有用户安装时，SYSTEM 被控端只负责选窗、输入和编码，WGC 在登录用户的进程中运行。
 //! 每次打开只交给助手一个窗口的身份。管道传控制字，画面留在显卡上：
 //!
-//! * 被控端按采集帧率请求 NEXT，助手回 IDLE、FRAME 或 CLOSED。一次只取一帧，不排队。
+//! * 被控端按采集帧率请求 NEXT(fps)，助手回 IDLE、FRAME 或 CLOSED。一次只取一帧，不排队。
 //! * 首帧和大小改变时助手先回宽高，被控端检查尺寸、创建共享纹理、把 NT 句柄复制到助手。
 //!   不用全局名称，也不在 SYSTEM 进程中打开用户提供的句柄。
 //! * 助手取得 key 0，写完交出 key 1；被控端取得 key 1，复制到自己的帧池后归还 key 0。
@@ -36,7 +36,6 @@ use super::{D3dSource, GpuFrame, Target, Window, WindowCapture, check_size, copy
 use crate::runtime::capture::{CaptureUpdate, Capturer, FramePool};
 use crate::runtime::user_process::{self, Child, Owned};
 
-const NEXT: u64 = 0;
 const IDLE: u64 = 0;
 const FRAME: u64 = 1;
 const CLOSED: u64 = 2;
@@ -186,6 +185,7 @@ fn exchange(
 
 pub(super) struct Capture {
     target: Arc<Target>,
+    fps: u8,
     source: Arc<D3dSource>,
     shared: Option<Shared>,
     waiting: Option<Instant>,
@@ -196,11 +196,11 @@ pub(super) struct Capture {
 }
 
 impl Capture {
-    pub(super) fn open(target: Arc<Target>) -> Result<Self> {
-        Self::start(target, launch("--capture-window")?)
+    pub(super) fn open(target: Arc<Target>, fps: u8) -> Result<Self> {
+        Self::start(target, launch("--capture-window")?, fps)
     }
 
-    pub(super) fn start(target: Arc<Target>, child: Child) -> Result<Self> {
+    pub(super) fn start(target: Arc<Target>, child: Child, fps: u8) -> Result<Self> {
         let Child {
             process,
             input,
@@ -221,6 +221,7 @@ impl Capture {
             })?;
         Ok(Self {
             target,
+            fps,
             source,
             shared: None,
             waiting: None,
@@ -240,11 +241,15 @@ impl Capture {
 }
 
 impl Capturer for Capture {
+    fn set_fps(&mut self, fps: u8) {
+        self.fps = fps;
+    }
+
     fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
         if let Some(since) = self.waiting {
             ensure!(since.elapsed() < TIMEOUT, "window capture helper timed out");
         } else {
-            self.request(NEXT)?;
+            self.request(u64::from(self.fps.max(1)))?;
         }
         let reply = match self.replies.recv_timeout(timeout) {
             Ok(word) => word,
@@ -321,9 +326,11 @@ fn capture() -> Result<()> {
         tid: (ids >> 32) as u32,
     };
     let target = Target::new(window, 1);
-    let mut capture = WindowCapture::open(target.clone(), Some(luid))?;
+    let mut capture: Option<WindowCapture> = None;
     let mut shared: Option<Shared> = None;
-    while let Ok(NEXT) = read_word(&mut input) {
+    while let Ok(word) = read_word(&mut input) {
+        let fps = u8::try_from(word)?;
+        ensure!(fps != 0, "invalid window capture frame rate");
         match target.state() {
             ApplicationState::Closed => {
                 send(CLOSED)?;
@@ -332,6 +339,13 @@ fn capture() -> Result<()> {
             ApplicationState::Locked => bail!("the user desktop is locked"),
             _ => {}
         }
+        let capture = match &mut capture {
+            Some(c) => {
+                c.set_fps(fps);
+                c
+            }
+            None => capture.insert(WindowCapture::open(target.clone(), Some(luid), fps)?),
+        };
         let frame = capture.copy_next(Duration::from_millis(100), |src, tex, w, h| {
             if shared.as_ref().is_none_or(|s| s.size != (w, h)) {
                 send((u64::from(w) << 32) | u64::from(h))?;

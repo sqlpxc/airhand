@@ -464,6 +464,7 @@ impl Receiver {
                 }
             })
             .await
+            .map(|taken| taken.bytes)
     }
 }
 

@@ -17,8 +17,9 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::session::{HostMsg, MAX_GAMEPADS};
 use bytes::Bytes;
+use tokio::sync::Notify;
 
-use crate::queue::{Item, Limit, Mailbox};
+use crate::queue::{Item, Limit, Mailbox, Taken};
 use crate::transport::Frames;
 
 /// 控制通道最多排这么多条。控制消息都很小，排满了说明对方早就不收了
@@ -145,6 +146,7 @@ pub enum SendError {
 
 struct Shared {
     lanes: [Mailbox<()>; 2],
+    room: [Notify; 2],
 }
 
 /// 最后一个 [`Outbox`] 丢掉时告诉写任务：排着的发完就结束
@@ -175,6 +177,7 @@ pub struct LaneReceiver {
 pub fn channel() -> (Outbox, LaneReceiver, LaneReceiver) {
     let shared = Arc::new(Shared {
         lanes: [Mailbox::new(SLOTS), Mailbox::new(0)],
+        room: Default::default(),
     });
     let receiver = |lane| LaneReceiver {
         shared: shared.clone(),
@@ -233,17 +236,41 @@ impl Outbox {
         lane.wake();
         Ok(())
     }
+
+    /// Wait for lane capacity without holding the mailbox lock. Dropping
+    /// this future while it waits cancels the send.
+    pub async fn send_when_ready(&self, msg: Encoded) -> Result<(), SendError> {
+        let room = &self.shared.room[msg.place.lane()];
+        loop {
+            // Create the waiter before checking capacity: a dequeue between
+            // the check and the first poll must also wake us.
+            let notified = room.notified();
+            match self.send_encoded(msg.clone()) {
+                Err(SendError::Full) => notified.await,
+                result => return result,
+            }
+        }
+    }
 }
 
 impl LaneReceiver {
+    fn release(&self, taken: Taken) -> Bytes {
+        if taken.freed_room {
+            self.shared.room[self.lane].notify_waiters();
+        }
+        taken.bytes
+    }
+
     /// 下一帧要发的；发送端都不在了、排着的也发完了时为 `None`。可以放在 `select!` 里（取消不丢消息）
     pub async fn recv(&mut self) -> Option<Bytes> {
-        self.shared.lanes[self.lane].recv(|_| {}).await
+        let taken = self.shared.lanes[self.lane].recv(|_| {}).await?;
+        Some(self.release(taken))
     }
 
     /// 现在就能发的下一帧（没有就是 `None`）
     pub fn try_recv(&mut self) -> Option<Bytes> {
-        self.shared.lanes[self.lane].try_recv()
+        let taken = self.shared.lanes[self.lane].try_recv()?;
+        Some(self.release(taken))
     }
 }
 
@@ -256,6 +283,7 @@ impl Frames for LaneReceiver {
 impl Drop for LaneReceiver {
     fn drop(&mut self) {
         self.shared.lanes[self.lane].close();
+        self.shared.room[self.lane].notify_waiters();
     }
 }
 
@@ -277,6 +305,32 @@ mod tests {
         std::iter::from_fn(|| rx.try_recv())
             .map(|b| decode(&b))
             .collect()
+    }
+
+    #[tokio::test]
+    async fn blocked_senders_retry_on_capacity_and_stop_on_close() {
+        let (out, mut rx, _bulk) = channel();
+        let msg = Outbox::encode(&HostMsg::Notice(Some(Notice::NoDisplays)));
+        for _ in 0..CONTROL_MESSAGES {
+            out.send_encoded(msg.clone()).unwrap();
+        }
+        let mut first = std::pin::pin!(out.send_when_ready(msg.clone()));
+        let mut second = std::pin::pin!(out.send_when_ready(msg));
+        tokio::select! {
+            biased;
+            _ = &mut first => panic!("full"),
+            _ = &mut second => panic!("full"),
+            _ = std::future::ready(()) => {}
+        }
+        rx.recv().await.unwrap();
+        first.await.unwrap();
+        tokio::select! {
+            biased;
+            _ = &mut second => panic!("only one slot was freed"),
+            _ = std::future::ready(()) => {}
+        }
+        drop(rx);
+        assert_eq!(second.await, Err(SendError::Closed));
     }
 
     fn display(name: &str) -> DisplayInfo {

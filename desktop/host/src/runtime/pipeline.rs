@@ -49,7 +49,8 @@ struct Ctrl {
     force_key: AtomicBool,
     /// 最近发出去的关键帧的序号（0：还没有）：控制端要的关键帧已经在路上了就不再编（见 [`Pipeline::request_keyframe`]）
     last_key: AtomicU32,
-    stop: AtomicBool,
+    stop: Stop,
+    wake: Arc<capture::SlotWake>,
     flow: Arc<Flow>,
     /// 会话的光标（整个会话一份，几路画面谁报的算数见 [`SharedCursor`]）
     cursor: Arc<Mutex<SharedCursor>>,
@@ -91,10 +92,12 @@ impl Pipeline {
             settings_ver: AtomicU64::new(0),
             force_key: AtomicBool::new(true),
             last_key: AtomicU32::new(0),
-            stop: AtomicBool::new(false),
+            stop: Stop::new(),
+            wake: Arc::default(),
             flow,
             cursor,
         });
+        ctrl.flow.set_recovery_waker(ctrl.wake.clone().into());
         let c = ctrl.clone();
         let thread = std::thread::Builder::new()
             .name(format!("airhand-encoder-{stream}"))
@@ -110,6 +113,7 @@ impl Pipeline {
         debug_assert!(!s.video_paused);
         *self.ctrl.settings.lock().unwrap() = s;
         self.ctrl.settings_ver.fetch_add(1, Ordering::Release);
+        self.ctrl.wake.signal();
     }
 
     /// 要一个关键帧。`after`：控制端收到的最后一帧：在那之后已经发过关键帧（还在路上）就不再编。
@@ -123,13 +127,19 @@ impl Pipeline {
             return;
         }
         self.ctrl.force_key.store(true, Ordering::Release);
+        self.ctrl.wake.signal();
+    }
+
+    fn request_stop(&self) {
+        self.ctrl.stop.cancel();
+        self.ctrl.wake.signal();
+        self.ctrl.flow.wake();
     }
 
     /// Join off the async worker before replacing a pipeline: old encoded frames
     /// must not interleave with the new encoder's keyframe.
     pub async fn stop(mut self) {
-        self.ctrl.stop.store(true, Ordering::Release);
-        self.ctrl.flow.wake();
+        self.request_stop();
         if let Some(thread) = self.thread.take() {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
         }
@@ -148,41 +158,71 @@ impl Pipeline {
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.ctrl.stop.store(true, Ordering::Release);
-        self.ctrl.flow.wake();
+        self.request_stop();
     }
 }
 
 // ───────────────────────────── 编码线程 ─────────────────────────────
 
-fn send_cancellable(out: &mpsc::Sender<Bytes>, stop: &AtomicBool, mut bytes: Bytes) -> bool {
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return false;
+struct Stop {
+    flag: AtomicBool,
+    signal: tokio::sync::Notify,
+    runtime: tokio::runtime::Handle,
+}
+
+impl Stop {
+    fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            signal: tokio::sync::Notify::new(),
+            runtime: tokio::runtime::Handle::current(),
         }
-        match out.try_send(bytes) {
-            Ok(()) => return true,
-            Err(mpsc::error::TrySendError::Closed(_)) => return false,
-            Err(mpsc::error::TrySendError::Full(b)) => {
-                bytes = b;
-                std::thread::sleep(Duration::from_millis(5));
+    }
+
+    fn cancel(&self) {
+        self.flag.store(true, Ordering::Release);
+        // One encoder, at most one pending send. Retain the permit if stop
+        // arrived just before the sender registered its wait.
+        self.signal.notify_one();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    // Only the dedicated encoding thread waits, never an async worker.
+    fn wait_send<E>(&self, send: impl Future<Output = Result<(), E>>) -> bool {
+        self.runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = self.signal.notified() => false,
+                result = send => result.is_ok(),
             }
-        }
+        })
+    }
+}
+
+fn send_cancellable(out: &mpsc::Sender<Bytes>, stop: &Stop, bytes: Bytes) -> bool {
+    if stop.cancelled() {
+        return false;
+    }
+    match out.try_send(bytes) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+        Err(mpsc::error::TrySendError::Full(b)) => stop.wait_send(out.send(b)),
     }
 }
 
 /// 发一条控制消息；控制通道排满了（网络跟不上）就等着，直到管线被停下
-fn send_msg_cancellable(out: &Outbox, stop: &AtomicBool, msg: &HostMsg) -> bool {
+fn send_msg_cancellable(out: &Outbox, stop: &Stop, msg: &HostMsg) -> bool {
+    if stop.cancelled() {
+        return false;
+    }
     let msg = Outbox::encode(msg);
-    loop {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        match out.send_encoded(msg.clone()) {
-            Ok(()) => return true,
-            Err(SendError::Closed | SendError::TooLarge) => return false,
-            Err(SendError::Full) => std::thread::sleep(Duration::from_millis(5)),
-        }
+    match out.send_encoded(msg.clone()) {
+        Ok(()) => true,
+        Err(SendError::Closed | SendError::TooLarge) => false,
+        Err(SendError::Full) => stop.wait_send(out.send_when_ready(msg)),
     }
 }
 
@@ -252,6 +292,7 @@ fn run(
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
     let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
+    ctrl.wake.follow(&sub);
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
     let mut failures = EncoderFailures::default();
@@ -278,7 +319,7 @@ fn run(
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
-    while !ctrl.stop.load(Ordering::Acquire) {
+    while !ctrl.stop.cancelled() {
         let v = ctrl.settings_ver.load(Ordering::Acquire);
         if v != ver {
             ver = v;
@@ -302,6 +343,7 @@ fn run(
                 }
                 draw = settings.draw_cursor;
                 sub = screen.subscribe(settings.fps, settings.max_short, draw);
+                ctrl.wake.follow(&sub);
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
                 refine_left = 0;
@@ -323,15 +365,28 @@ fn run(
             info!(?settings, "quality settings updated");
         }
 
-        let wait = if refine_left > 0 {
+        // No idle polling. Only refinement and retrying a cursor image on
+        // a previously full bulk lane have a timer of their own.
+        let mut wait = (refine_left > 0).then(|| {
             refine_due
                 .saturating_duration_since(Instant::now())
-                .clamp(Duration::from_millis(1), Duration::from_millis(40))
-        } else {
-            Duration::from_millis(40)
-        };
+                .max(Duration::from_millis(1))
+        });
+        if cursor_pending {
+            let retry = Duration::from_millis(40);
+            wait = Some(wait.unwrap_or(retry).min(retry));
+        }
         let slot = sub.slot();
-        let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
+        let (fs, cs) = slot.wait_change_or(frame_seq, cursor_seq, wait, draw, |error| {
+            ctrl.stop.cancelled()
+                || ctrl.settings_ver.load(Ordering::Acquire) != ver
+                || (error.is_some() && error != reported_error.as_deref())
+                || (last_frame.is_some()
+                    && (ctrl.force_key.load(Ordering::Acquire) || ctrl.flow.recovering()))
+        });
+        if ctrl.stop.cancelled() || ctrl.settings_ver.load(Ordering::Acquire) != ver {
+            continue;
+        }
 
         // 光标变化：可见性和形状引用走控制通道（只留最新值）；控制端还没有的形状（动画光标第一次转到的帧）
         // 先把图像排进大块通道，和剪贴板共用：队列满了不等，下一轮再发最新形状（见 CursorCache）。
@@ -403,9 +458,9 @@ fn run(
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
         while !ctrl
             .flow
-            .wait_window(settings.fps, &ctrl.stop, Duration::from_millis(50))
+            .wait_window(settings.fps, &ctrl.stop.flag, Duration::from_millis(50))
         {
-            if ctrl.stop.load(Ordering::Acquire) {
+            if ctrl.stop.cancelled() {
                 return;
             }
         }
@@ -492,7 +547,7 @@ fn run(
         }
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
-                if ctrl.stop.load(Ordering::Acquire) {
+                if ctrl.stop.cancelled() {
                     break;
                 }
                 let size = media::HEADER_LEN + ef.data.len();
@@ -504,9 +559,9 @@ fn run(
                 }
                 while !ctrl
                     .flow
-                    .wait_room(size, &ctrl.stop, Duration::from_millis(50))
+                    .wait_room(size, &ctrl.stop.flag, Duration::from_millis(50))
                 {
-                    if ctrl.stop.load(Ordering::Acquire) {
+                    if ctrl.stop.cancelled() {
                         return;
                     }
                 }
@@ -589,27 +644,27 @@ mod tests {
         assert_eq!((failures.hardware, failures.gpu), (0, 0));
     }
 
-    #[test]
-    fn stopping_encoder_interrupts_a_full_output_queue() {
+    #[tokio::test]
+    async fn stopping_encoder_interrupts_a_full_output_queue() {
         let (tx, _rx) = mpsc::channel(1);
         tx.try_send(Bytes::from_static(b"old")).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Stop::new());
         let flag = stop.clone();
         let thread =
             std::thread::spawn(move || send_cancellable(&tx, &flag, Bytes::from_static(b"new")));
-        stop.store(true, Ordering::Release);
+        stop.cancel();
         assert!(!thread.join().unwrap());
     }
 
     /// 控制通道排满了：编码线程等着，直到有空位或者管线被停下；写任务不在了就不等了
-    #[test]
-    fn control_messages_wait_for_room_or_stop() {
+    #[tokio::test]
+    async fn control_messages_wait_for_room_or_stop() {
         use airhand_link::host::queue;
         use airhand_proto::session::Notice;
         let (out, mut control, _bulk) = queue::channel();
         let n = HostMsg::Notice(Some(Notice::NoDisplays));
         while out.send(&n).is_ok() {}
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Stop::new());
         let (o, s) = (out.clone(), stop.clone());
         let waiting = std::thread::spawn(move || send_msg_cancellable(&o, &s, &n));
         std::thread::sleep(Duration::from_millis(30));
@@ -622,11 +677,11 @@ mod tests {
         let (o, s) = (out.clone(), stop.clone());
         let waiting = std::thread::spawn(move || send_msg_cancellable(&o, &s, &n));
         std::thread::sleep(Duration::from_millis(30));
-        stop.store(true, Ordering::Release);
+        stop.cancel();
         assert!(!waiting.join().unwrap());
 
         drop(control);
-        stop.store(false, Ordering::Release);
+        let stop = Stop::new();
         assert!(!send_msg_cancellable(&out, &stop, &HostMsg::Notice(None)));
     }
 }

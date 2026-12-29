@@ -18,6 +18,8 @@ pub struct PlaybackStats {
     pub presented: u64,
     /// Rejected packets, discarded prediction chains and skipped render slots.
     pub dropped: u64,
+    /// Subset of dropped: a decoded picture over budget with a newer one queued.
+    pub late: u64,
     pub errors: u64,
     /// Throttled keyframe requests, not the number of packets waiting for one.
     pub recovery: u64,
@@ -32,6 +34,7 @@ pub struct PlaybackStats {
     pub capture_p95_ms: Option<f64>,
     /// Arrival to start of decode.
     pub queue_ms: Option<f64>,
+    pub queue_p95_ms: Option<f64>,
     pub decode_ms: Option<f64>,
     /// Render start through native present return, excluding mailbox dwell.
     pub present_ms: Option<f64>,
@@ -54,7 +57,6 @@ impl Mean {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
 const MAX_TIMES: usize = 4096;
 
 #[derive(Default)]
@@ -64,7 +66,6 @@ struct Latency {
 }
 
 impl Latency {
-    #[cfg(any(windows, target_os = "macos", test))]
     fn add(&mut self, elapsed: Duration) {
         if self.recent.len() == MAX_TIMES {
             self.recent[self.all.count as usize % MAX_TIMES] = elapsed;
@@ -85,7 +86,7 @@ pub(super) struct Window {
     pub totals: PlaybackStats,
     arrival: Latency,
     capture: Latency,
-    queue: Mean,
+    queue: Latency,
     decode: Mean,
     present: Mean,
 }
@@ -141,7 +142,8 @@ impl Window {
         s.arrival_p95_ms = self.arrival.p95();
         s.capture_mean_ms = self.capture.all.mean();
         s.capture_p95_ms = self.capture.p95();
-        s.queue_ms = self.queue.mean();
+        s.queue_ms = self.queue.all.mean();
+        s.queue_p95_ms = self.queue.p95();
         s.decode_ms = self.decode.mean();
         s.present_ms = self.present.mean();
         self.totals
@@ -337,6 +339,7 @@ mod tests {
         assert_eq!(s.arrival_p95_ms, Some(24.));
         assert_eq!(s.capture_mean_ms, Some(15.5));
         assert_eq!(s.capture_p95_ms, Some(20.));
+        assert_eq!(s.queue_p95_ms, Some(1.));
         assert_eq!(
             (s.queue_ms, s.decode_ms, s.present_ms),
             (Some(1.), Some(3.), Some(1.))

@@ -287,6 +287,69 @@ fn measure_video(codec: Codec) -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires D3D11.4"]
+fn riv_texture_survives_sparse_edits_missed_frames_and_refresh() -> Result<()> {
+    use riv_hybrid::{Budget, NoVideo, Sender, Session, Size};
+
+    let (w, h) = (640, 480);
+    let device = device()?;
+    let mut renderer = Renderer::new(&device)?;
+    let mut target = Target::new(&device, w, h)?;
+    let mut decoder = crate::Pipeline::new(true);
+    let size = Size::new(w.into(), h.into())?;
+    let session = Session::new(1, size, 60, None)?;
+    let mut sender = Sender::new(session);
+    let mut rgb = vec![27; size.bytes()];
+    let mut first = None;
+    for i in 0..7 {
+        // The refresh deliberately reuses both the session and tick numbers.
+        if i == 5 {
+            sender = Sender::new(session);
+            rgb.fill(120);
+        }
+        let start = (size.width() * (11 + i * 64) + 32 + i) * 3;
+        for row in 0..13 {
+            let offset = start + row * size.width() * 3;
+            rgb[offset..offset + 21].fill(200 + i as u8);
+        }
+        let packet = sender
+            .submit_framed(
+                &rgb,
+                Budget {
+                    refresh: 2_000_000,
+                    delta: 1_000_000,
+                },
+                false,
+                &mut NoVideo,
+            )?
+            .context("missing screen update")?;
+        let header = VideoHeader {
+            width: w,
+            height: h,
+            codec: Codec::Riv,
+            key: packet.key,
+            ..Default::default()
+        };
+        let frame = decoder.decode(header, &packet.data)?.unwrap();
+        if i == 2 {
+            // Simulate a mailbox replacement. The next patch cannot be
+            // applied to the last *shown* revision, only to this one.
+            continue;
+        }
+        assert!(!renderer.draw(frame, &target.texture)?);
+        let cached = renderer.cached_texture().context("missing RIV texture")?;
+        assert_eq!(cached, first.get_or_insert_with(|| cached.clone()));
+        target.wait()?;
+        let rgba = target.pixels()?;
+        for (pixel, expected) in rgba.chunks_exact(4).zip(rgb.chunks_exact(3)) {
+            assert_eq!(&pixel[..3], expected, "RIV frame {i}");
+            assert_eq!(pixel[3], 255);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires Windows D3D11.4 + FFmpeg NVENC"]
 fn riv_window_gpu_vs_readback() -> Result<()> {
     use riv_hybrid::{

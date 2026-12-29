@@ -4,12 +4,14 @@
 use airhand_proto::session::CameraState;
 use anyhow::Result;
 
+pub const SCREEN_FPS: u32 = 60;
+
 #[cfg(not(any(windows, target_os = "linux")))]
 pub enum Screen {}
 
 #[cfg(not(any(windows, target_os = "linux")))]
 impl Screen {
-    pub fn start(_: u32, _: u32) -> Result<Self> {
+    pub fn start(_: u32, _: u32, _: impl Fn(bool) + Send + 'static) -> Result<Self> {
         anyhow::bail!("Airhand Screen is not supported on this platform")
     }
 
@@ -39,7 +41,7 @@ mod usb {
         BufferStoreMut, YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix,
     };
 
-    const FPS: u32 = 60;
+    const FPS: u32 = super::SCREEN_FPS;
     const MAX_PIXELS: u32 = 8192 * 4320;
 
     pub struct Screen {
@@ -50,22 +52,34 @@ mod usb {
 
     impl Screen {
         /// 固定本次插入的 UVC 模式。插设备不阻塞调用者，结果由 `state` 报告。
-        pub fn start(width: u32, height: u32) -> Result<Self> {
+        pub fn start(
+            width: u32,
+            height: u32,
+            on_reader: impl Fn(bool) + Send + 'static,
+        ) -> Result<Self> {
             let config = config(width, height)?;
             let mut output = Output::new(config.width.into(), config.height.into());
             let pending = Arc::new(Latest::default());
             let latest = Arc::downgrade(&pending);
             let (wake, rx) = sync_channel(1);
+            let mut was_reading = false;
             let state = usb::start(&SCREEN, config, move |camera, reading, tx| {
+                if reading != was_reading {
+                    // Invalidate the previous reader before clearing the
+                    // pending conversion and the dock's repeating NV12 image.
+                    on_reader(reading);
+                    if !reading {
+                        pending.swap(None);
+                        camera.clear();
+                    }
+                    was_reading = reading;
+                }
                 if let Some(nv12) = output.poll(&pending, reading, Instant::now())? {
                     if tx.is_closed() {
                         return Ok(());
                     }
                     // dock 交换缓冲，按设备帧率重复末帧。静止时不再读回或转换。
                     camera.swap_frame(nv12)?;
-                } else if !reading && pending.has_frame() {
-                    // 没有读者时只留最新 RGBA。下次打开不要先发旧的 NV12。
-                    camera.clear();
                 }
                 let timeout = if reading && pending.has_frame() {
                     output.next.saturating_duration_since(Instant::now())
@@ -95,7 +109,7 @@ mod usb {
             }
         }
 
-        /// 传入紧密排列的 RGBA。开启后立即提交已有画面，不用等 OBS 开始读取。
+        /// 传入紧密排列的 RGBA。读者离开时允许保留最后一次在途转换。
         pub fn submit(&self, width: u32, height: u32, rgba: Vec<u8>) {
             if !valid_size(width, height)
                 || rgba.len() != (width * height * 4) as usize

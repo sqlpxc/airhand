@@ -37,36 +37,61 @@ struct Stream {
     receiver: SurfaceReceiver<Overlay>,
     video: Option<StreamDecoder>,
     background: Option<(riv_hybrid::ScreenId, Arc<Vec<u8>>)>,
+    #[cfg(windows)]
+    revision: Option<Arc<Revision>>,
 }
 
-enum Overlay {
+#[derive(Clone)]
+pub(crate) enum Overlay {
     Full,
-    Rgba(Vec<u8>),
+    Rgba(Arc<Vec<u8>>),
     #[cfg(windows)]
     Surface(crate::windows::GpuFrame),
 }
 
-// Every queued frame carries an immutable desktop snapshot. A skipped
-// presentation therefore cannot lose a desktop update. Consecutive video-only
-// updates share the same allocation and GPU background texture.
+// A transport refresh can reuse a session ID and tick. Use a fresh identity
+// for each changed snapshot, not the address of the reusable RGBA buffer.
+// A weak predecessor keeps neither old pixels nor a chain of revisions alive.
 #[cfg(windows)]
-#[derive(Clone)]
-pub(crate) struct Window {
-    pub(crate) background: std::sync::Arc<Vec<u8>>,
-    pub(crate) region: riv_hybrid::Region,
-    pub(crate) video: crate::windows::GpuFrame,
+pub(crate) struct Revision {
+    base: std::sync::Weak<Self>,
+    regions: Box<[riv_hybrid::Region]>,
 }
 
 #[cfg(windows)]
-impl Window {
+impl Revision {
+    /// None means the destination missed a change and needs the full image.
+    pub(crate) fn patches(self: &Arc<Self>, cached: &Arc<Self>) -> Option<&[riv_hybrid::Region]> {
+        if Arc::ptr_eq(self, cached) {
+            Some(&[])
+        } else if self.base.ptr_eq(&Arc::downgrade(cached)) {
+            Some(&self.regions)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone)]
+pub(crate) struct Desktop {
+    pub(crate) background: Arc<Vec<u8>>,
+    pub(crate) revision: Arc<Revision>,
+    pub(crate) video: Option<(riv_hybrid::Region, Overlay)>,
+}
+
+#[cfg(windows)]
+impl Desktop {
     pub(crate) fn into_rgba(self, width: u32) -> Result<Vec<u8>> {
-        let mut rgba = std::sync::Arc::unwrap_or_clone(self.background);
-        composite(
-            &mut rgba,
-            width as usize,
-            self.region,
-            &self.video.into_rgba()?,
-        )?;
+        let mut rgba = Arc::unwrap_or_clone(self.background);
+        if let Some((region, video)) = self.video {
+            let pixels = match video {
+                Overlay::Rgba(bytes) => bytes,
+                Overlay::Surface(surface) => Arc::new(surface.into_rgba()?),
+                Overlay::Full => anyhow::bail!("unexpected full-screen RIV overlay"),
+            };
+            composite(&mut rgba, width as usize, region, &pixels)?;
+        }
         Ok(rgba)
     }
 }
@@ -148,6 +173,8 @@ impl Decoder {
                 receiver: SurfaceReceiver::new(session),
                 video: None,
                 background: None,
+                #[cfg(windows)]
+                revision: None,
             };
             // A corrupt refresh must not replace the last good session.
             let frame = next.apply(h, record, self.gpu, &mut self.video_key)?;
@@ -214,7 +241,7 @@ impl Stream {
                 if rgba.len() != coded.width() * coded.height() * 4 {
                     return Err(io::Error::other("invalid RIV window"));
                 }
-                Overlay::Rgba(rgba)
+                Overlay::Rgba(Arc::new(rgba))
             };
             Ok((actual, overlay))
         })?;
@@ -260,18 +287,36 @@ impl Stream {
         if gpu || self.receiver.video_region().is_some() {
             self.background = Some((screen.id, desktop.clone()));
         }
+        if self.receiver.video_region().is_none() {
+            self.video = None;
+        }
         #[cfg(windows)]
-        if let (Some(region), Some(Overlay::Surface(video))) =
-            (self.receiver.video_region(), self.receiver.video())
-        {
+        if gpu {
+            if self.revision.is_none() || !screen.regions.is_empty() {
+                self.revision = Some(Arc::new(Revision {
+                    base: self
+                        .revision
+                        .as_ref()
+                        .map(Arc::downgrade)
+                        .unwrap_or_default(),
+                    regions: screen.regions.into(),
+                }));
+            }
+            let video = match self.receiver.video_region() {
+                Some(rect) => Some((
+                    rect,
+                    self.receiver.video().context("missing RIV window")?.clone(),
+                )),
+                None => None,
+            };
             return Ok(Frame {
                 width,
                 height,
                 ticket: None,
-                pixels: crate::Pixels::Window(Box::new(Window {
+                pixels: crate::Pixels::Desktop(Box::new(Desktop {
                     background: desktop,
-                    region,
-                    video: video.clone(),
+                    revision: self.revision.as_ref().unwrap().clone(),
+                    video,
                 })),
             });
         }
@@ -285,8 +330,6 @@ impl Stream {
                 rect,
                 overlay,
             )?;
-        } else {
-            self.video = None;
         }
         Ok(Frame {
             width,
@@ -383,6 +426,14 @@ mod tests {
 
     #[test]
     fn incremental_desktop_preserves_queued_snapshots_and_reuses_released_storage() -> Result<()> {
+        fn pixels(frame: &Frame) -> &[u8] {
+            match &frame.pixels {
+                crate::Pixels::Cpu(pixels) => pixels,
+                #[cfg(windows)]
+                crate::Pixels::Desktop(d) => &d.background,
+                _ => panic!("not a lossless desktop"),
+            }
+        }
         let session = Session::new(7, Size::new(320, 256)?, 30, None)?;
         let mut tx = Sender::new(session);
         let mut rx = Decoder::new(true);
@@ -395,21 +446,50 @@ mod tests {
         let last = rgb.len() - 3;
         rgb[last..].copy_from_slice(&[3, 2, 1]);
         let updated = next(&rgb)?;
-        let crate::Pixels::Cpu(ref pixels) = updated.pixels else {
-            panic!()
-        };
-        let ptr = pixels.as_ptr();
-        assert_eq!(&pixels[pixels.len() - 4..], &[3, 2, 1, 255]);
+        let ptr = pixels(&updated).as_ptr();
+        assert_eq!(pixels(&updated).last_chunk::<4>().unwrap(), &[3, 2, 1, 255]);
         drop(updated);
         rgb[0] = 12;
         let next = next(&rgb)?;
-        let crate::Pixels::Cpu(ref pixels) = next.pixels else {
-            panic!()
-        };
+        let pixels = pixels(&next);
         assert_eq!(pixels.as_ptr(), ptr);
         assert_eq!(&pixels[..4], &[12, 0, 0, 255]);
         assert_eq!(&pixels[pixels.len() - 4..], &[3, 2, 1, 255]);
         assert_eq!(initial.into_rgba()?, [0, 0, 0, 255].repeat(320 * 256));
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn texture_patches_require_the_exact_previous_snapshot() -> Result<()> {
+        let session = Session::new(7, Size::new(320, 256)?, 60, None)?;
+        let mut tx = Sender::new(session);
+        let mut rx = Decoder::new(true);
+        let mut rgb = vec![0; session.size().bytes()];
+        let mut revision = |packet: &FramePacket| -> Result<Arc<Revision>> {
+            let frame = rx.decode(header(packet.key), &packet.data)?.unwrap();
+            let crate::Pixels::Desktop(d) = frame.pixels else {
+                panic!()
+            };
+            Ok(d.revision)
+        };
+        let key = tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap();
+        let first = revision(&key)?;
+        assert!(first.patches(&first).unwrap().is_empty());
+        rgb[3 * (320 * 55 + 11)] = 123;
+        let edit = tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap();
+        let second = revision(&edit)?;
+        let patches = second.patches(&first).unwrap();
+        assert!(!patches.is_empty());
+        assert!(patches.iter().map(|r| r.pixels()).sum::<usize>() < 320 * 256);
+        rgb[30] = 124;
+        let third = revision(&tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap())?;
+        assert!(third.patches(&second).is_some());
+        assert!(third.patches(&first).is_none());
+        // Even identical transport keys establish distinct cache lineages.
+        let restarted = revision(&key)?;
+        assert!(restarted.patches(&first).is_none());
+        assert!(revision(&edit)?.patches(&first).is_none());
         Ok(())
     }
 

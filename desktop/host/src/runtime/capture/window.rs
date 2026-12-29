@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use airhand_proto::session::{AppWindow, ApplicationState};
 use anyhow::{Context, Result, ensure};
-use windows::Foundation::TypedEventHandler;
+use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -87,11 +87,11 @@ pub(crate) fn supported() -> bool {
         .is_ok()
 }
 
-pub(super) fn open(target: Arc<Target>) -> Result<Box<dyn Capturer>> {
+pub(super) fn open(target: Arc<Target>, fps: u8) -> Result<Box<dyn Capturer>> {
     if crate::winsvc::is_agent() {
-        Ok(Box::new(helper::Capture::open(target)?))
+        Ok(Box::new(helper::Capture::open(target, fps)?))
     } else {
-        Ok(Box::new(WindowCapture::open(target, None)?))
+        Ok(Box::new(WindowCapture::open(target, None, fps)?))
     }
 }
 
@@ -291,6 +291,18 @@ impl Target {
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
+// WGC's default (~16 ms) can skip a refresh even at 60 Hz. The outer
+// capture pacer still limits how often we take the latest frame.
+fn interval(native: TimeSpan, fps: u8) -> TimeSpan {
+    if fps >= 60 {
+        TimeSpan {
+            Duration: native.Duration.min(10_000),
+        } // 1 ms in 100 ns units
+    } else {
+        native
+    }
+}
+
 /// 助手和被控端的显卡偏好不一定相同。共享纹理必须在同一块显卡上打开。
 fn source(luid: Option<u64>) -> Result<Arc<D3dSource>> {
     let dxgi: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
@@ -320,7 +332,7 @@ struct WindowCapture {
 }
 
 impl WindowCapture {
-    fn open(target: Arc<Target>, luid: Option<u64>) -> Result<Self> {
+    fn open(target: Arc<Target>, luid: Option<u64>, fps: u8) -> Result<Self> {
         let runtime = Runtime::init()?;
         let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .context("IGraphicsCaptureItemInterop")?;
@@ -342,7 +354,7 @@ impl WindowCapture {
                 closed.closed.store(true, Ordering::Release);
                 Ok(())
             }))?;
-        let stream = CaptureStream::start(&device, &item, size)?;
+        let stream = CaptureStream::start(&device, &item, size, fps)?;
         Ok(Self {
             target,
             item,
@@ -358,6 +370,8 @@ impl WindowCapture {
 }
 
 struct CaptureStream {
+    native_interval: Option<TimeSpan>,
+    fps: u8,
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
     arrived: mpsc::Receiver<()>,
@@ -369,6 +383,7 @@ impl CaptureStream {
         device: &IDirect3DDevice,
         item: &GraphicsCaptureItem,
         size: SizeInt32,
+        fps: u8,
     ) -> Result<Self> {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(device, FORMAT, 2, size)?;
         let (tx, arrived) = mpsc::sync_channel(2);
@@ -380,14 +395,27 @@ impl CaptureStream {
         let session = pool.CreateCaptureSession(item)?;
         // 保留系统的采集边框。光标由控制端本地显示。
         let _ = session.SetIsCursorCaptureEnabled(false);
-        let stream = Self {
+        let mut stream = Self {
+            native_interval: session.MinUpdateInterval().ok(),
+            fps: 0,
             session,
             pool,
             arrived,
             frame_token,
         };
+        stream.set_fps(fps);
         stream.session.StartCapture().context("StartCapture")?;
         Ok(stream)
+    }
+
+    fn set_fps(&mut self, fps: u8) {
+        let previous = std::mem::replace(&mut self.fps, fps);
+        if let Some(native) = self.native_interval
+            && interval(native, previous) != interval(native, fps)
+            && let Err(e) = self.session.SetMinUpdateInterval(interval(native, fps))
+        {
+            tracing::debug!("WGC frame interval not supported: {e}");
+        }
     }
 }
 
@@ -413,7 +441,8 @@ impl WindowCapture {
             // Recreate 之后不再更新。只在这种情况下重启同一 item 的采集，得到完整首帧。
             if self.resized {
                 self.resized = false;
-                self.stream = CaptureStream::start(&self.device, &self.item, self.size)?;
+                self.stream =
+                    CaptureStream::start(&self.device, &self.item, self.size, self.stream.fps)?;
             }
             return Ok(None);
         }
@@ -448,6 +477,13 @@ impl WindowCapture {
         let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { tex.GetDesc(&mut desc) };
+        // At high update rates a delivery already in flight at Recreate can
+        // report the new ContentSize on an old, clipped texture. Never copy
+        // it. Keep the static-window timeout armed for a complete first frame.
+        if self.resized && (desc.Width, desc.Height) != (w, h) {
+            frame.Close()?;
+            return Ok(None);
+        }
         ensure!(
             (desc.Width, desc.Height) == (w, h),
             "unexpected capture texture size"
@@ -481,6 +517,10 @@ fn copy_frame(
 }
 
 impl Capturer for WindowCapture {
+    fn set_fps(&mut self, fps: u8) {
+        self.stream.set_fps(fps);
+    }
+
     fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
         let frame = self.copy_next(timeout, |src, tex, w, h| copy_frame(pool, src, tex, w, h))?;
         if frame.is_some() {
@@ -525,6 +565,36 @@ mod tests {
         SWP_NOACTIVATE, SetWindowPos, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
     };
     use windows::core::w;
+
+    #[test]
+    fn only_high_rates_remove_the_native_frame_throttle() {
+        let native = TimeSpan { Duration: 160_000 };
+        for fps in [15, 24, 30] {
+            assert_eq!(interval(native, fps), native);
+        }
+        for fps in [60, 90, 120] {
+            assert_eq!(interval(native, fps).Duration, 10_000);
+            assert_eq!(interval(TimeSpan::default(), fps).Duration, 0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires WGC MinUpdateInterval support and an unlocked desktop"]
+    fn window_capture_high_rate_and_restore() {
+        dpi_aware(|| {
+            let window = TestWindow::new(6);
+            let target = Target::new(Window::identify(window.0), 1);
+            let mut cap = WindowCapture::open(target, None, 60).unwrap();
+            let native = cap.stream.native_interval.unwrap();
+            for fps in [60, 30, 120] {
+                cap.set_fps(fps);
+                assert_eq!(
+                    cap.stream.session.MinUpdateInterval().unwrap(),
+                    interval(native, fps)
+                );
+            }
+        });
+    }
 
     #[test]
     fn capture_dimensions_are_bounded_before_allocating() {
@@ -648,7 +718,7 @@ mod tests {
     fn window_capture_survives_occlusion_and_resize() {
         dpi_aware(|| {
             check_capture(|target| {
-                let sub = Source::Window(target).subscribe(30, 0, false);
+                let sub = Source::Window(target).subscribe(60, 0, false);
                 let mut seq = 0;
                 move || {
                     sub.slot()
@@ -678,7 +748,7 @@ mod tests {
                     )
                     .unwrap()
                 }));
-                let mut cap = helper::Capture::start(target, child).unwrap();
+                let mut cap = helper::Capture::start(target, child, 60).unwrap();
                 let mut pool = FramePool::default();
                 move || {
                     cap.next(Duration::from_millis(25), &mut pool, false)
@@ -705,7 +775,7 @@ mod tests {
         window.tid = window.tid.wrapping_add(1);
         let target = Target::new(window, 1);
         let child = test_child("--capture-window").unwrap();
-        let mut cap = helper::Capture::start(target.clone(), child).unwrap();
+        let mut cap = helper::Capture::start(target.clone(), child, 30).unwrap();
         let mut pool = FramePool::default();
         let limit = Instant::now() + Duration::from_secs(5);
         while let Ok(update) = cap.next(Duration::from_millis(50), &mut pool, false) {

@@ -32,7 +32,7 @@ impl Remote {
             return false;
         };
         let surface = Surface::new(window);
-        if let Err(e) = media.start_decoder(stream, &surface, first_seq) {
+        if let Err(e) = media.start_decoder(stream, &surface, first_seq, self.settings.fps) {
             surface.retire(window);
             self.close_media(window);
             self.phase = Phase::Failed(Problem::failed(e));

@@ -30,6 +30,12 @@ pub(crate) struct Item<M> {
     pub meta: M,
 }
 
+pub(crate) struct Taken {
+    pub bytes: Bytes,
+    /// Latest-value slots don't consume the bounded queue's capacity.
+    pub freed_room: bool,
+}
+
 pub(crate) struct Mail<M> {
     slots: Vec<Option<Bytes>>,
     /// 每个槽位前面还排着几条它不能越过的消息
@@ -125,17 +131,23 @@ impl<M> Mail<M> {
     }
 
     /// 写任务要发的下一帧：先是没被挡住的槽位，再是排着的
-    pub fn pop(&mut self) -> Option<Bytes> {
+    fn pop(&mut self) -> Option<Taken> {
         for i in 0..self.slots.len() {
             if self.held[i] == 0
                 && let Some(b) = self.slots[i].take()
             {
-                return Some(b);
+                return Some(Taken {
+                    bytes: b,
+                    freed_room: false,
+                });
             }
         }
         let item = self.items.pop_front()?;
         self.taken(&item);
-        Some(item.bytes)
+        Some(Taken {
+            bytes: item.bytes,
+            freed_room: true,
+        })
     }
 
     fn taken(&mut self, item: &Item<M>) {
@@ -180,7 +192,7 @@ impl<M> Mailbox<M> {
 
     /// 写任务要发的下一帧；关掉了、或者发的一端都不在了并且排着的也发完了时为 `None`。
     /// `prepare` 在每次取之前（拿着锁）调用：例如丢掉排得太久的输入。可以放在 `select!` 里（取消不丢消息）
-    pub async fn recv(&self, mut prepare: impl FnMut(&mut Mail<M>)) -> Option<Bytes> {
+    pub async fn recv(&self, mut prepare: impl FnMut(&mut Mail<M>)) -> Option<Taken> {
         loop {
             let notified = self.ready.notified();
             {
@@ -201,7 +213,7 @@ impl<M> Mailbox<M> {
     }
 
     /// 现在就能发的下一帧（没有就是 `None`）
-    pub fn try_recv(&self) -> Option<Bytes> {
+    pub fn try_recv(&self) -> Option<Taken> {
         self.lock().pop()
     }
 
@@ -239,10 +251,11 @@ mod tests {
         m.push_back(item(b"hello", Some(0)));
         m.set(0, Bytes::from_static(b"s0"));
         // 0 号槽位被 hello 挡着，1 号不受影响
-        assert_eq!(m.pop().unwrap(), "s1");
-        assert_eq!(m.pop().unwrap(), "a");
-        assert_eq!(m.pop().unwrap(), "hello");
-        assert_eq!(m.pop().unwrap(), "s0");
+        for (expected, freed_room) in [("s1", false), ("a", true), ("hello", true), ("s0", false)] {
+            let taken = m.pop().unwrap();
+            assert_eq!(taken.bytes, expected);
+            assert_eq!(taken.freed_room, freed_room);
+        }
         assert!(m.pop().is_none());
         assert_eq!(m.bytes, 0);
     }
@@ -284,7 +297,7 @@ mod tests {
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 while let Some(b) = q.recv(|_| {}).await {
-                    got.push(b);
+                    got.push(b.bytes);
                 }
                 got
             })

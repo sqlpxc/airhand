@@ -1,6 +1,7 @@
 //! Native audio playback. The session never waits on the decoder, and the
 //! device callback only consumes already-decoded, bounded PCM.
 
+mod adaptive;
 mod recovery;
 
 use recovery::Health;
@@ -263,6 +264,7 @@ struct Jitter {
     phase: u64,
     playing: bool,
     waited: u64,
+    timing: adaptive::Timing,
 }
 
 impl Jitter {
@@ -274,6 +276,7 @@ impl Jitter {
             phase: 0,
             playing: false,
             waited: 0,
+            timing: adaptive::Timing::default(),
         }
     }
 
@@ -282,6 +285,7 @@ impl Jitter {
         self.playing = false;
         self.waited = 0;
         self.phase = 0;
+        self.timing.reset();
     }
 
     // A suspended device can leave even a bounded queue full of stale audio.
@@ -300,17 +304,24 @@ impl Jitter {
         if block.start {
             self.clear();
         }
-        self.latest = block.at;
         if self.frames.len() + FRAMES > LIMIT * FRAMES {
             let skip = self.frames.len() - (TARGET - 1) * FRAMES;
             self.frames.drain(..skip);
             self.phase = 0;
+            self.timing.reset();
+        } else if self.playing {
+            self.timing.observe(
+                block.at.saturating_duration_since(self.latest),
+                self.frames.len() + FRAMES,
+            );
         }
+        self.latest = block.at;
         self.frames.extend(&block.samples);
     }
 
     /// Output is prefilled with silence, including unused surround channels.
     fn write<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
+        self.timing.callback(out.len() / channels, self.rate);
         if self.frames.is_empty() {
             return;
         }
@@ -328,6 +339,7 @@ impl Jitter {
         }
         self.playing = true;
         self.waited = 0;
+        let step = self.timing.step();
         for frame in frames.skip(silence as usize) {
             let Some(&[mut l, mut r]) = self.frames.front() else {
                 break;
@@ -348,13 +360,12 @@ impl Jitter {
                 frame[0] = sample(l);
                 frame[1] = sample(r);
             }
-            self.phase += AUDIO_SAMPLE_RATE as u64;
+            self.phase += step;
             while self.phase >= self.rate {
                 self.phase -= self.rate;
                 self.frames.pop_front();
                 if self.frames.is_empty() {
-                    self.playing = false;
-                    self.phase = 0;
+                    self.clear();
                     break;
                 }
             }

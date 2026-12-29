@@ -643,6 +643,7 @@ impl Rate {
 pub struct Flow {
     state: Mutex<FlowState>,
     cv: Condvar,
+    recovery: Mutex<Option<std::task::Waker>>,
 }
 
 impl Flow {
@@ -668,6 +669,12 @@ impl Flow {
         self.state.lock().unwrap().refs.recovering()
     }
 
+    /// An idle encoder may be waiting for a new captured picture, not for
+    /// capacity on `cv`. An accepted loss report also needs a fresh picture.
+    pub fn set_recovery_waker(&self, waker: std::task::Waker) {
+        *self.recovery.lock().unwrap() = Some(waker);
+    }
+
     /// 编码器按 `plan` 编出了一帧（[`Flow::sent`]，另外记下它参考哪一帧）。返回 (序号, 参考帧)
     pub fn sent_frame(
         &self,
@@ -686,8 +693,18 @@ impl Flow {
 
     /// 见 [`FlowState::lost`]
     pub fn lost(&self, decoded: u32) -> bool {
-        let abandoned = self.state.lock().unwrap().lost(decoded, Instant::now());
+        self.lost_at(decoded, Instant::now())
+    }
+
+    fn lost_at(&self, decoded: u32, now: Instant) -> bool {
+        let abandoned = self.state.lock().unwrap().lost(decoded, now);
         self.cv.notify_all();
+        if abandoned {
+            let wake = self.recovery.lock().unwrap().clone();
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+        }
         abandoned
     }
 
@@ -707,6 +724,9 @@ impl Flow {
         self.cv.notify_all();
     }
     pub fn wake(&self) {
+        // The cancellation flag is not part of FlowState. Synchronize its
+        // wake with the last predicate check in wait_until.
+        let _guard = self.state.lock().unwrap();
         self.cv.notify_all();
     }
     /// 编码之前：等到在途的少到能再发平均大小的一帧（按现在的码率和 `fps` 估计）
@@ -740,6 +760,7 @@ impl Flow {
     }
     /// 见 [`FlowState::stopped`]
     pub fn stopped(&self) {
+        self.recovery.lock().unwrap().take();
         self.state.lock().unwrap().stopped();
         self.cv.notify_all();
     }
@@ -868,7 +889,17 @@ mod tests {
     /// 控制端等不到帧了：它解到的那一帧之后在途的帧不再占着窗口；之后的确认照常，作废了的帧的确认不算
     #[test]
     fn lost_frames_free_the_window() {
+        use std::sync::Arc;
+        #[derive(Default)]
+        struct Signal(AtomicBool);
+        impl std::task::Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
         let f = Flow::default();
+        let signal = Arc::new(Signal::default());
+        f.set_recovery_waker(signal.clone().into());
         let stop = AtomicBool::new(false);
         let window = f.state.lock().unwrap().window_bytes();
         let mut seqs = Vec::new();
@@ -882,10 +913,12 @@ mod tests {
         // 第一次报告先不管（重传多半还在路上），在途的帧照样等着
         assert!(!f.lost(seqs[1]));
         assert!(!f.recovering());
+        assert!(!signal.0.load(Ordering::Acquire));
         assert_eq!(f.state.lock().unwrap().inflight(), 3);
         // 控制端重报了：第 3、4 帧作废
         let again = Instant::now() + crate::refs::KEY_REPEAT_MIN;
-        assert!(f.state.lock().unwrap().lost(seqs[1], again));
+        assert!(f.lost_at(seqs[1], again));
+        assert!(signal.0.load(Ordering::Acquire));
         assert_eq!(f.state.lock().unwrap().inflight(), 1);
         assert_eq!(f.state.lock().unwrap().pending_bytes, window / 4);
         // 恢复：编码器不能控制长期参考帧，编关键帧；关键帧在路上时重复的请求不算

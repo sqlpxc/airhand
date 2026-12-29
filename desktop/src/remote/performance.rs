@@ -397,9 +397,14 @@ impl Report {
                     s.arrival_mean_ms,
                     s.arrival_p95_ms,
                 ))
+                .child(timings(
+                    tr("解码前排队", "Decode queue"),
+                    s.queue_ms,
+                    s.queue_p95_ms,
+                ))
                 .child(
                     tools::grid(3)
-                        .child(compact(tr("排队", "Queue"), ms(s.queue_ms)))
+                        .child(compact(tr("超时跳帧", "Late skips"), s.late.to_string()))
                         .child(compact(tr("解码", "Decode"), ms(s.decode_ms)))
                         .child(compact(tr("渲染", "Render"), ms(s.present_ms))),
                 )

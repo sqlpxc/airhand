@@ -74,6 +74,9 @@ impl Remote {
     }
 
     pub(super) fn send_settings(&self, sid: u32) {
+        if let Some(media) = self.media.upgrade() {
+            media.set_frame_rate(self.settings.fps);
+        }
         self.send(Command::Settings {
             sid,
             settings: self.stream_settings(),

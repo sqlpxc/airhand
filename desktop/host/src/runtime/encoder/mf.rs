@@ -1,7 +1,7 @@
 //! Windows Media Foundation 硬件编码（NVENC / Intel Quick Sync / AMD AMF 都以硬件 MFT 形式提供）。
 //!
 //! * 低延迟模式、无 B 帧、超长 GOP（只在需要时插入关键帧）；
-//! * 硬件 MFT 通常是异步的，这里用事件轮询把它变成"一进一出"的同步调用；
+//! * 异步 MFT 的事件回调唤醒编码线程，保持一进一出和逐帧超时；
 //! * 画面的两种来路：
 //!   * **GPU 零拷贝**（[`GpuInput`]）：采集的纹理在同一个 D3D11 设备上用视频处理器（`ID3D11VideoProcessor`）
 //!     缩放、旋转、转成 NV12，`MFCreateDXGISurfaceBuffer` 包起来直接交给编码器（`IMFDXGIDeviceManager` 共用设备）。
@@ -28,6 +28,8 @@ use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types,
 use crate::runtime::capture::{
     D3dSource, GpuFrame, Rotation, adapter_luid, create_device, hardware_adapters,
 };
+
+mod events;
 
 fn subtype(c: Codec) -> GUID {
     match c {
@@ -597,7 +599,7 @@ const LTR_SLOTS: u8 = 2;
 pub struct MfEncoder {
     activate: IMFActivate,
     transform: IMFTransform,
-    events: Option<IMFMediaEventGenerator>,
+    events: Option<events::Events>,
     codec_api: Option<ICodecAPI>,
     info: EncoderInfo,
     seq_header: Vec<u8>,
@@ -827,7 +829,7 @@ impl MfEncoder {
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
 
             let events = if is_async {
-                Some(transform.cast::<IMFMediaEventGenerator>()?)
+                Some(events::Events::new(transform.cast()?)?)
             } else {
                 None
             };
@@ -935,30 +937,15 @@ impl MfEncoder {
     }
 
     fn pump(&mut self, deadline: Instant) -> Result<()> {
-        let ev = self.events.as_ref().expect("async");
-        match unsafe { ev.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
-            Ok(e) => {
-                let t = unsafe { e.GetType()? } as i32;
-                if t == METransformNeedInput.0 {
-                    self.need_input += 1;
-                } else if t == METransformHaveOutput.0 {
-                    self.have_output += 1;
-                } else if let Ok(status) = unsafe { e.GetStatus() }
-                    && status.is_err()
-                {
-                    bail!("the hardware encoder reported an error: {status:?}");
-                }
-                Ok(())
-            }
-            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                if Instant::now() > deadline {
-                    bail!("the hardware encoder didn't respond in time");
-                }
-                std::thread::sleep(Duration::from_micros(250));
-                Ok(())
-            }
-            Err(e) => Err(anyhow!("GetEvent: {e}")),
+        let kind = self.events.as_mut().expect("async").next(deadline)?;
+        if kind == METransformNeedInput.0 {
+            self.need_input += 1;
+        } else if kind == METransformHaveOutput.0 {
+            self.have_output += 1;
+        } else if kind == MEError.0 {
+            bail!("the hardware encoder reported an error");
         }
+        Ok(())
     }
 
     /// 带上时间戳的输入样本
@@ -1226,6 +1213,7 @@ impl VideoEncoder for MfEncoder {
 
 impl Drop for MfEncoder {
     fn drop(&mut self) {
+        drop(self.events.take());
         unsafe {
             let _ = self
                 .transform
@@ -1652,7 +1640,14 @@ mod tests {
                 }
                 // 内存里的画面不收
                 assert!(e.encode(&[0; 1280 * 720 * 4], false).is_err());
-                println!("{name} {codec:?}: {} {sizes:?}", e.info.name);
+                let callback = e
+                    .events
+                    .as_ref()
+                    .is_some_and(events::Events::callback_enabled);
+                println!(
+                    "{name} {codec:?}: {} callback={callback} {sizes:?}",
+                    e.info.name
+                );
             }
         }
         let hw = has_hardware(Codec::H264);

@@ -161,7 +161,7 @@ fn main() {
         "name": "Fake PC", "os": "Windows 11 (fake)", "version": env!("CARGO_PKG_VERSION"),
         "relays": [registration],
         "displays": [{"index":0,"name":"Fake","x":0,"y":0,"width":w,"height":h,"primary":true}],
-        "codecs": ["h264"], "input": true, "touch": false, "actions": [], "platform": "windows"
+        "codecs": ["h264"], "input": true, "viewOnly": bench, "touch": false, "actions": [], "platform": "windows"
     }))
     .unwrap();
     let saved = Arc::new(Mutex::new(saved));

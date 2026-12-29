@@ -91,6 +91,8 @@ jobs:
           cargo test --locked --manifest-path desktop/Cargo.toml -p airhand-host --lib -- \
             config:: single_instance:: management:: status:: local:: login_item:: winsvc:: \
             runtime::camera:: runtime::ending:: runtime::gate:: runtime::relays:: \
+            runtime::pipeline::tests:: runtime::screen:: runtime::capture::tests::control_wakeup \
+            runtime::capture::window::tests::only_high_rates runtime::encoder::mf::events::tests:: \
             runtime::pace:: runtime::virtual_display::layout:: runtime::session::tests:: \
             runtime::encoder::linux:: runtime::encoder::riv:: runtime::input::eis:: \
             runtime::input::keymap:: runtime::input::mackeys:: runtime::input::windows:: \
