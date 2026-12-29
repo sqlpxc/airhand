@@ -86,10 +86,17 @@ fn resize_striped(
         let rows = (band.len() / (w as usize * 4)) as u32;
         let mut img = fir::images::Image::from_slice_u8(w, rows, band, fir::PixelType::U8x4)
             .map_err(|e| anyhow!("invalid target image: {e}"))?;
+        // 最后一条的 top + height 可能因浮点舍入略大于源图高度。缩放器会拒绝整帧，
+        // 所以只在越界时收紧高度，不改变其它条的采样位置。
+        let top = y0 as f64 * scale;
+        let mut height = rows as f64 * scale;
+        if top + height > src_h as f64 {
+            height = src_h as f64 - top;
+        }
         let opts = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::CatmullRom))
             .use_alpha(false)
-            .crop(0.0, y0 as f64 * scale, src_w as f64, rows as f64 * scale);
+            .crop(0.0, top, src_w as f64, height);
         r.resize(src, &mut img, &opts).context("scaling failed")
     };
     let job = &job;
@@ -623,6 +630,22 @@ mod tests {
                 resize_striped(&img, (2880, 1800), &mut striped, (w, h), &mut rs).unwrap();
                 assert!(striped == whole, "{w}x{h} 分 {n} 条与整幅缩放不同");
             }
+        }
+    }
+
+    #[test]
+    fn striped_resize_keeps_last_crop_inside_source() {
+        // 2037×1372 → 1500×1010 分四条时，最后 251 行的下边界算成 1372.0000000000002。
+        for (sw, sh, limit) in [(2037, 1372, 1010), (176, 121, 110)] {
+            let src = synthetic(sw, sh);
+            let img =
+                fir::images::ImageRef::new(sw, sh, src.pixels().unwrap(), fir::PixelType::U8x4)
+                    .unwrap();
+            let size = target_size(sw, sh, limit);
+            let mut out = vec![0; (size.0 * size.1 * 4) as usize];
+            let mut resizers: [_; 4] = std::array::from_fn(|_| fir::Resizer::new());
+            resize_striped(&img, (sw, sh), &mut out, size, &mut resizers).unwrap();
+            assert_eq!(out.last(), Some(&255));
         }
     }
 
