@@ -379,6 +379,8 @@ pub fn apply_theme(theme: airhand_host::theme::Theme, cx: &mut App) {
         theme.ring = shade(BLUE).into();
         theme.foreground = shade(TEXT).into();
         theme.muted_foreground = shade(MUTED).into();
+        theme.popover = color(0xf4f7fc, 0x253147).into();
+        theme.popover_foreground = theme.foreground;
         theme.button_foreground = theme.foreground;
         theme.button = color(0xffffff, 0x3e4c66).opacity(0.68).into();
         theme.button_hover = elevated().into();
@@ -389,6 +391,7 @@ pub fn apply_theme(theme: airhand_host::theme::Theme, cx: &mut App) {
         theme.border = shade(LINE).into();
         theme.input = color(0x516284, 0xc1d4ff).opacity(0.24).into();
         theme.secondary_hover = wash().into();
+        theme.secondary_active = shade(BLUE).opacity(0.10).into();
         theme.accent = wash().into();
         theme.accent_foreground = theme.foreground;
         theme.radius = px(9.);

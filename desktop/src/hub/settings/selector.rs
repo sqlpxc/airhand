@@ -1,7 +1,11 @@
 //! Both entry points select the controller's Quick connect relay. A saved
 //! device's own relay is shown for context, never offered as an editable route.
 use super::*;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::{
+    Side,
+    menu::{DropdownMenu, PopupMenuItem},
+    tooltip::Tooltip,
+};
 
 fn launch_label(profile: &Profile) -> String {
     format!("{} · {}", profile.server, tr("本次启动", "This launch"))
@@ -16,6 +20,88 @@ fn quick_choice(profile: &Profile) -> Option<String> {
         .iter()
         .any(|r| Some(r) != selected)
         .then(|| selected.map_or_else(|| launch_label(profile), saved_relay_label))
+}
+
+fn picker_heading(title: &'static str, (color, status): (u32, &'static str)) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        row()
+            .flex_1()
+            .h(px(28.))
+            .gap_4()
+            .justify_between()
+            .child(
+                note(title)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(
+                row()
+                    .gap(px(5.))
+                    .child(dot(color).size(px(7.)))
+                    .child(note(status).text_size(px(12.))),
+            )
+    })
+    .accessibility_label(format!("{title} · {status}"))
+    .disabled(true)
+}
+
+fn picker_relay(server: &str, name: &str, checked: bool) -> PopupMenuItem {
+    let server = SharedString::from(server.to_owned());
+    let (title, address, label) = if name.is_empty() {
+        (server.clone(), None, server)
+    } else {
+        let label = format!("{name} · {server}").into();
+        (name.to_owned().into(), Some(server), label)
+    };
+    let tooltip = label.clone();
+    PopupMenuItem::element(move |_, _| {
+        let tint = shade(if checked { BLUE } else { MUTED });
+        let tooltip = tooltip.clone();
+        row()
+            .flex_1()
+            .min_w_0()
+            .py(px(5.))
+            .gap(px(9.))
+            .child(badge_icon("server", tint, 28.))
+            .child(
+                column()
+                    .id("relay-details")
+                    .flex_1()
+                    .min_w_0()
+                    // Bound the text itself so long names leave room for the menu's check.
+                    .max_w(px(248.))
+                    .line_height(px(18.))
+                    .tooltip(move |w, cx| Tooltip::new(tooltip.clone()).build(w, cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(checked, |s| s.text_color(tint))
+                            .child(title.clone()),
+                    )
+                    .when_some(address.clone(), |s, addr| {
+                        s.child(note(addr).text_size(px(12.)).truncate())
+                    }),
+            )
+    })
+    .accessibility_label(label)
+    .checked(checked)
+}
+
+fn manage_item() -> PopupMenuItem {
+    let title = tr("管理服务器…", "Manage relays…");
+    PopupMenuItem::element(move |_, _| {
+        row()
+            .flex_1()
+            .h(px(32.))
+            .gap(px(9.))
+            .text_size(px(13.))
+            .child(icon("settings", 16.).mx(px(6.)).text_color(shade(MUTED)))
+            .child(div().flex_1().child(title))
+            .child(icon("chevron-right", 14.).text_color(shade(MUTED)))
+    })
+    .accessibility_label(title)
 }
 
 impl Hub {
@@ -102,6 +188,7 @@ impl Hub {
             .ghost()
             .xsmall()
             .h(px(26.))
+            .px_2()
             .max_w(px(260.))
             .cursor_pointer()
             .accessibility_label(details)
@@ -130,35 +217,41 @@ impl Hub {
                 let selected = selected_relay(profile);
                 let mut menu = menu
                     .accessibility_label(tr("中转服务器", "Relay servers"))
+                    .check_side(Side::Right)
                     .min_w(px(240.))
                     .max_w(px(420.))
                     .scrollable(true);
                 if let Page::Device(key) = &this.page {
-                    let title = if key.server == lan::NAMESPACE {
-                        tr("此设备", "This device").to_owned()
+                    let title = tr("此设备", "This device");
+                    if key.server == lan::NAMESPACE {
+                        menu = menu.item(picker_heading(
+                            title,
+                            (BLUE, tr("局域网直连", "Direct LAN")),
+                        ));
                     } else {
-                        let (_, status) = connection_status(
+                        let status = connection_status(
                             this.visible_status(cx).unwrap_or(&ServerState::Connecting),
                         );
-                        format!("{} · {status}", tr("此设备", "This device"))
-                    };
-                    menu = menu
-                        .label(title)
-                        .item(PopupMenuItem::new(relay_label(profile, &key.server)).disabled(true))
-                        .separator();
+                        let name =
+                            display_relay(profile, &key.server).map_or("", |r| r.name.as_str());
+                        menu = menu
+                            .item(picker_heading(title, status))
+                            .item(picker_relay(&key.server, name, false).disabled(true));
+                    }
+                    menu = menu.separator();
                 }
-                let (_, status) = this.relay_status(cx);
-                menu = menu.label(format!("{} · {status}", tr("快速连接", "Quick connect")));
+                menu = menu.item(picker_heading(
+                    tr("快速连接", "Quick connect"),
+                    this.relay_status(cx),
+                ));
                 if !profile.server.is_empty() && selected.is_none() {
                     menu = menu.item(
-                        PopupMenuItem::new(launch_label(profile))
-                            .checked(true)
+                        picker_relay(&profile.server, tr("本次启动", "This launch"), true)
                             .disabled(true),
                     );
                 }
                 for relay in &profile.relays {
-                    let item = PopupMenuItem::new(saved_relay_label(relay))
-                        .checked(selected == Some(relay));
+                    let item = picker_relay(&relay.server, &relay.name, selected == Some(relay));
                     let relay = relay.clone();
                     let hub = hub.clone();
                     menu = menu.item(item.on_click(move |_, w, cx| {
@@ -166,17 +259,14 @@ impl Hub {
                     }));
                 }
                 let hub = hub.clone();
-                menu.separator().item(
-                    PopupMenuItem::new(tr("管理服务器…", "Manage relays…"))
-                        .icon(icon("settings", 15.))
-                        .on_click(move |_, w, cx| {
-                            let _ = hub.update(cx, |this, cx| {
-                                if this.can_switch_relay(cx) {
-                                    this.navigate(Destination::ManageRelays, w, cx);
-                                }
-                            });
-                        }),
-                )
+                menu.separator()
+                    .item(manage_item().on_click(move |_, w, cx| {
+                        let _ = hub.update(cx, |this, cx| {
+                            if this.can_switch_relay(cx) {
+                                this.navigate(Destination::ManageRelays, w, cx);
+                            }
+                        });
+                    }))
             })
     }
 }
