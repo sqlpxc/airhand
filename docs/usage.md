@@ -62,10 +62,33 @@ After a network drop the host reconnects automatically with exponential backoff 
 - **Ask every time** (default): select screens and allow keyboard and mouse access locally for each connection. A ScreenCast portal without RemoteDesktop is view-only.
 - **Remember approval**: the first connection still needs approval. If the portal supports and allows it, the same paired device can restore the previous selection. View-only and control sessions have separate grants. Changing modes, forgetting a pairing or changing the control code clears the corresponding saved grants. The portal can refuse restoration or ask again.
 - **Native wlr**: for compositors such as Hyprland and Sway that expose the required protocols. **Authenticated controllers can view all screens, including newly attached ones, and use supported input devices without local confirmation.** Only enable this for devices you trust. Without native screen capture support, Airhand asks through the portal each time.
+- **Virtual · Ask / Virtual · Remember**: request a single virtual monitor extending this desktop. The portal must advertise virtual monitors and confirm the returned source. Airhand never substitutes a physical monitor. Virtual and physical approvals are separate.
+
+**If prompts repeat**, check the latest diagnostic below the selector. Select Remember in the system prompt if available. Disconnect on the controller and reconnect using the same paired device, sharing endpoint and access mode. Airhand distinguishes unsupported portal versions, missing tokens, storage failures and restore attempts. The desktop decides whether to prompt again; stopping sharing in the system UI revokes the grant. Never share your `config.toml`.
 
 Cancelling or stopping sharing in the portal disconnects that controller without switching backends. Changing modes does not end existing sessions; disconnect the controllers locally to stop them immediately. If sharing fails, check the [runtime dependencies](building.md#requirements).
 
-> The Linux tray uses StatusNotifierItem over the desktop session bus. On GNOME you may need the “AppIndicator and KStatusNotifierItem Support” extension. If there is no tray, keep the host window open.
+**Linux login startup**: choose **Settings → General → Start at login** or use the tray in the Debian package. This is off by default. The XDG entry at `$XDG_CONFIG_HOME/autostart/airhand.desktop` (usually under `~/.config`) runs `--background` after graphical sign-in, not before login. Airhand will not overwrite a custom entry. Remove any duplicate manual startup entry that opens the main window.
+
+> The Linux tray uses StatusNotifierItem over the desktop session bus. Airhand waits for the panel at sign-in. On GNOME you may need “AppIndicator and KStatusNotifierItem Support”. Without a working tray the main window remains accessible to manage and stop sharing.
+
+**Headless Linux**: for existing windows, try the Wayland portal virtual monitor above. To start without a monitor, the Debian package can run a **separate virtual desktop** without the Airhand GUI. Quit the existing host for this user first. Use a regular interactive login terminal (including SSH with PAM) and choose one backend:
+
+```sh
+# X11: authenticated Xvfb, Openbox and a terminal
+sudo apt install xvfb xauth x11-utils openbox xterm dbus-daemon util-linux
+airhand-headless --check x11 1920x1080
+airhand-headless x11 1920x1080
+
+# Wayland: headless Sway with software compositing and a terminal
+sudo apt install sway foot jq dbus-daemon
+airhand-headless --check wayland 1600x900
+airhand-headless wayland 1600x900
+```
+
+`--check` tests the display without sharing. Size defaults to 1920×1080. The foreground host uses your normal sharing settings and pairings; type `codes` in the launching terminal to see codes. Minimal Sway does not provide a full portal desktop. If you trust the paired devices, type `allow-wlr` to explicitly enable native wlr for this process only; this does not change future logins. XWayland is disabled here, so use X11 with FUSE if you need the file clipboard.
+
+Keep the launching terminal open. `disconnect` disconnects controllers; `quit` or Ctrl+C ends the entire virtual desktop. Save your work first. This does not take over an existing physical display, migrate windows, control the login screen or isolate account permissions. Physical session locking is unavailable in the virtual desktop; audio and some desktop services may be unavailable.
 
 > On macOS the host needs **Screen & System Audio Recording** for capture and **Accessibility** for input. Under **Share this device**, use **Open Settings** to grant them in System Settings → Privacy & Security. If necessary, add `Airhand.app` from Applications using **+**. Quit and reopen Airhand after allowing screen recording.
 
@@ -214,7 +237,7 @@ The table below covers the **host's `config.toml`**:
 | `update_channel` | The [update](#updates) channel: `"stable"` or `"prerelease"`, written when you switch it in Settings → General → Software updates. Without it, stable |
 | `update_proxy` | HTTPS [update proxy](#updates) prefix, e.g. `"https://gh-proxy.org/"`. Empty or omitted means direct GitHub access. Only used by builds with an update public key |
 | `check_updates` | Check for updates automatically, written when you switch it in Settings → General → Software updates. Without it, `true` |
-| `wayland_mode` | Linux host: `"portal"` (ask each time, default), `"remember"` (save portal approvals), or `"wlr"` (native sharing of all screens). Set before the first table and restart after manual edits. Portal tokens are stored in the corresponding `[[relays.paired]]` entries. Do not share your config file |
+| `wayland_mode` | Linux host: `"portal"` (ask each time, default), `"remember"` (save approvals), `"virtual"` / `"virtualremember"` (virtual monitor, ask / remember), or `"wlr"` (native sharing of all screens). Set before the first table and restart after manual edits. Portal tokens are stored in the corresponding pairing entries. Do not share your config file |
 | `hw_encoder` | Linux: hardware encoder backend (`"auto"`, `"vaapi"`, `"nvenc"`, or `"software"`). Without it, `"auto"` (prefers the GPU driving the active display). Can also be overridden with `AIRHAND_HW_ENCODER`; restart Airhand after editing |
 | `vaapi_device` | Linux: specific VA-API DRM render node (e.g. `"/dev/dri/renderD128"`). Without it, Airhand selects the display-owning non-NVIDIA render node. Can also be overridden with `AIRHAND_VAAPI_DEVICE`; restart Airhand after editing |
 | `[relays.code]` | Control code assigned by this relay and its reclaim secret. Never copy them to another address |
@@ -321,7 +344,7 @@ To get the old list back: in a Terminal with Full Disk Access, run `defaults imp
 
 ### Linux
 
-Quit Airhand and use `sudo apt remove airhand` to remove the Debian package. This removes the program, launcher and icons, not personal files. Review the [XDG directories](storage.md#desktop) separately, especially `host/` and `controller/`, before removing any data. PipeWire releases the virtual microphone on exit; FUSE clipboard mounts normally unmount then too.
+Quit Airhand and use `sudo apt remove airhand` to remove the Debian package. This removes the program, launcher and icons, not personal files. Disable Start at login before uninstalling if you don't want it to resume after reinstallation. Review the [XDG directories](storage.md#desktop) separately, especially `host/` and `controller/`, before removing any data. PipeWire releases the virtual microphone on exit; FUSE clipboard mounts normally unmount then too.
 
 ### Android
 
@@ -505,6 +528,8 @@ Images are sent as lossless PNGs (up to 32 MiB encoded, 16,384 pixels per side a
 New native desktop control windows **default to clipboard sync on**. Toggle it directly in **More → Sync clipboard**. Once control is granted and the picture is live, new copies of text, images and files sync both ways, including copies made in other apps. Switching to a different Airhand window, entering **View only** or disconnecting stops sync. Returning to an interactive session uses that window's switch setting; turning it off keeps it off even on reconnect.
 
 **Paste once**: click the remote text field, then choose **More → Paste once**. It types only the text from your local clipboard, not images or files. It works with sync off and does not change the sync setting.
+
+**Between two remote computers**: use the native app on A to control B and C with sync enabled in both windows. Copy files or folders on B, switch to C and open **More → Clipboard** within two minutes. Verify the source and selection, choose **Copy files here**, then paste in the destination folder on C. Switching windows alone never sends the list to C. Bytes stream on demand from B through A to C without staging full files on A. Each hop enforces its own relay limit. Stay in the destination session, keep both connections open and don't turn off sync or switch to view only until finished. Text and bitmap copies aren't forwarded across sessions.
 
 - Copying only sends a list; the transfer starts when you paste, and the progress bar and Cancel button are the pasting file manager's own. Nothing is transferred if you copy and never paste
 - While the two ends have a direct path (see [How it works → Direct path](architecture.md#direct-path)) any size goes. When everything has to go through the relay server, one paste is limited to what the server allows (50 MiB by default, see `AIRHAND_MAX_FILE_SIZE` in the deployment guide), and you're told when it's over

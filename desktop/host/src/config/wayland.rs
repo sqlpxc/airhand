@@ -18,13 +18,25 @@ pub enum Mode {
     Portal,
     Remember,
     Wlr,
+    Virtual,
+    VirtualRemember,
 }
 
 impl Mode {
+    pub fn virtual_monitor(self) -> bool {
+        matches!(self, Self::Virtual | Self::VirtualRemember)
+    }
+
+    pub fn remembers(self) -> bool {
+        matches!(self, Self::Remember | Self::VirtualRemember)
+    }
+
     pub(super) fn read(doc: &DocumentMut) -> Self {
         match doc.get("wayland_mode").and_then(Item::as_str) {
             Some("remember") => Self::Remember,
             Some("wlr") => Self::Wlr,
+            Some("virtual") => Self::Virtual,
+            Some("virtualremember") => Self::VirtualRemember,
             _ => Self::Portal,
         }
     }
@@ -34,11 +46,13 @@ impl Mode {
             Self::Portal => "portal",
             Self::Remember => "remember",
             Self::Wlr => "wlr",
+            Self::Virtual => "virtual",
+            Self::VirtualRemember => "virtualremember",
         };
         put_setting(doc, "wayland_mode", value(name), || {
             tr!(
-                "# Wayland：portal 每次询问（默认），remember 按控制端记住授权，wlr 直接共享所有屏幕（无门户弹窗）\n",
-                "# Wayland: portal asks each time (default), remember saves grants per controller, wlr shares all screens without a portal prompt\n"
+                "# Wayland：portal 每次询问（默认），remember 记住授权，virtual / virtualremember 虚拟屏，wlr 直接共享所有屏幕（无门户弹窗）\n",
+                "# Wayland: portal (default) / remember, virtual / virtualremember for virtual monitors, wlr shares all outputs without prompting\n"
             )
         });
     }
@@ -48,6 +62,12 @@ static MODE: LazyLock<Mutex<Mode>> = LazyLock::new(|| Mutex::new(super::settings
 
 pub fn current() -> Mode {
     *MODE.lock().unwrap()
+}
+
+/// Explicit consent in the foreground host's controlling terminal. A
+/// temporary virtual compositor must not change the next desktop login.
+pub(crate) fn allow_wlr_for_console() {
+    *MODE.lock().unwrap() = Mode::Wlr;
 }
 
 pub fn set(mode: Mode) -> Result<()> {
@@ -63,10 +83,20 @@ pub fn set(mode: Mode) -> Result<()> {
     Ok(())
 }
 
-const VIEW: &str = "wayland_view_token";
-const CAST: &str = "wayland_cast_token";
-const DESKTOP: &str = "wayland_desktop_token";
-const FIELDS: [&str; 3] = [VIEW, CAST, DESKTOP];
+const PHYSICAL: [&str; 3] = [
+    "wayland_view_token",
+    "wayland_cast_token",
+    "wayland_desktop_token",
+];
+const VIRTUAL: [&str; 3] = [
+    "wayland_virtual_view_token",
+    "wayland_virtual_cast_token",
+    "wayland_virtual_desktop_token",
+];
+
+fn fields() -> impl Iterator<Item = &'static str> {
+    PHYSICAL.into_iter().chain(VIRTUAL)
+}
 type Slot = (String, String, &'static str);
 static ACTIVE: LazyLock<Mutex<HashMap<Slot, u64>>> = LazyLock::new(Default::default);
 
@@ -78,7 +108,7 @@ fn clear(doc: &mut DocumentMut) {
             .and_then(Item::as_array_of_tables_mut)
         {
             for peer in peers.iter_mut() {
-                for field in FIELDS {
+                for field in fields() {
                     peer.remove(field);
                 }
             }
@@ -106,7 +136,7 @@ fn valid(token: &&str) -> bool {
 }
 
 pub(super) fn check_grants(peer: &Table) -> Result<()> {
-    for field in FIELDS {
+    for field in fields() {
         if let Some(token) = peer.get(field) {
             ensure!(
                 token.as_str().filter(valid).is_some(),
@@ -124,10 +154,10 @@ pub(super) fn invalidate(server: &str) {
 
 /// 配对码刷新时保留同一条记录中的授权，忘记控制端时也撤销在途请求。
 pub(super) fn keep_grants(server: &str, mode: Mode, new: &mut ArrayOfTables) {
-    if mode != Mode::Remember {
+    if !mode.remembers() {
         invalidate(server);
         for peer in new.iter_mut() {
-            for field in FIELDS {
+            for field in fields() {
                 peer.remove(field);
             }
         }
@@ -152,10 +182,13 @@ impl Grant {
         key: &[u8; 32],
         view_only: bool,
         desktop: bool,
+        mode: Mode,
     ) -> Result<Option<Self>> {
         let mut result = None;
         edit(|doc| {
-            result = Self::take_from(doc, server, key, view_only, desktop);
+            if Mode::read(doc) == mode {
+                result = Self::take_from(doc, server, key, view_only, desktop);
+            }
             Ok(())
         })?;
         Ok(result)
@@ -169,13 +202,18 @@ impl Grant {
         desktop: bool,
     ) -> Option<Self> {
         // 控制模式因没有 RemoteDesktop 降级到 ScreenCast 时也不能借用仅观看的授权。
-        let field = if view_only {
-            VIEW
-        } else if desktop {
-            DESKTOP
+        let fields = if Mode::read(doc).virtual_monitor() {
+            VIRTUAL
         } else {
-            CAST
+            PHYSICAL
         };
+        let field = fields[if view_only {
+            0
+        } else if desktop {
+            2
+        } else {
+            1
+        }];
         let key = hex(key);
         let paired = entry(doc, server, &key)?;
         let token = paired
@@ -187,24 +225,33 @@ impl Grant {
         Some(Self { slot, id, token })
     }
 
-    pub fn replace(&self, token: Option<&str>) -> Result<()> {
+    pub fn replace(&self, token: Option<&str>) -> Result<bool> {
+        let mut changed = false;
         edit(|doc| {
-            self.replace_in(doc, token);
+            changed = self.replace_in(doc, token);
             Ok(())
-        })
+        })?;
+        Ok(changed)
     }
 
-    fn replace_in(&self, doc: &mut DocumentMut, token: Option<&str>) {
-        if ACTIVE.lock().unwrap().get(&self.slot) == Some(&self.id)
+    fn replace_in(&self, doc: &mut DocumentMut, token: Option<&str>) -> bool {
+        if Mode::read(doc).virtual_monitor() == VIRTUAL.contains(&self.slot.2)
+            && ACTIVE.lock().unwrap().get(&self.slot) == Some(&self.id)
             && let Some(paired) = entry(doc, &self.slot.0, &self.slot.1)
         {
             let field = self.slot.2;
-            if let Some(token) = token.filter(valid) {
-                paired[field] = value(token);
-            } else {
-                paired.remove(field);
+            // Some portals explicitly reissue the same opaque string. It
+            // is the new Start response, not a replay of the consumed token.
+            match token {
+                Some(t) if valid(&t) => paired[field] = value(t),
+                Some(_) => return false,
+                None => {
+                    paired.remove(field);
+                }
             }
+            return true;
         }
+        false
     }
 }
 
@@ -218,7 +265,7 @@ impl Drop for Grant {
 }
 
 fn entry<'a>(doc: &'a mut DocumentMut, server: &str, key: &str) -> Option<&'a mut Table> {
-    if Mode::read(doc) != Mode::Remember {
+    if !Mode::read(doc).remembers() {
         return None;
     }
     active_host(doc, server)
@@ -242,7 +289,13 @@ mod tests {
                 Mode::Portal
             );
         }
-        for mode in [Mode::Remember, Mode::Wlr, Mode::Portal] {
+        for mode in [
+            Mode::Remember,
+            Mode::Wlr,
+            Mode::Portal,
+            Mode::Virtual,
+            Mode::VirtualRemember,
+        ] {
             let mut doc = regenerate(None).unwrap();
             mode.write(&mut doc);
             assert_eq!(parse(&doc.to_string()).unwrap().wayland_mode, mode);
@@ -333,5 +386,20 @@ mod tests {
         independent.replace_in(&mut doc, Some("stale"));
         assert!(take(&mut doc).unwrap().token.is_none());
         assert!(take_other(&mut doc).token.is_none());
+        let physical = take(&mut doc).unwrap();
+        assert!(physical.replace_in(&mut doc, Some("physical")));
+        Mode::VirtualRemember.write(&mut doc);
+        let virtual_grant = take(&mut doc).unwrap();
+        assert!(virtual_grant.token.is_none());
+        assert!(!physical.replace_in(&mut doc, Some("wrong-source")));
+        assert!(virtual_grant.replace_in(&mut doc, Some("virtual")));
+        Mode::Remember.write(&mut doc);
+        assert_eq!(take(&mut doc).unwrap().token.as_deref(), Some("physical"));
+        Mode::VirtualRemember.write(&mut doc);
+        let restored = take(&mut doc).unwrap();
+        assert_eq!(restored.token.as_deref(), Some("virtual"));
+        assert!(restored.replace_in(&mut doc, Some("virtual")));
+        clear(&mut doc);
+        assert!(!restored.replace_in(&mut doc, Some("late")));
     }
 }

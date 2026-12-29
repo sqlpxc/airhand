@@ -53,7 +53,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 - **USB 视频**：从 Windows 控制端或网页控制台把本机摄像头转发成被控端的 **Airhand Camera**。[使用方法](docs/usage.zh-CN.md#usb-视频)
 - **USB 键鼠**（Windows）：被控端装了 usbip-win2 时，经 [airhand-dock](https://github.com/sqlpxc/airhand-dock) 接入虚拟 USB 键盘和鼠标。没装驱动也能照常控制。[详情](docs/usage.zh-CN.md#windows-安装版)
 - **手柄**：Windows、macOS、Linux、浏览器、Android 和 iOS 控制端可经 [airhand-dock](https://github.com/sqlpxc/airhand-dock) 把手柄作为有线 Xbox 360 手柄接入 Windows、Linux 被控端，支持震动。Windows 被控端需在[设置 → 组件](docs/usage.zh-CN.md#本机组件)安装 usbip-win2。[详情](docs/usage.zh-CN.md#手柄)
-- **会话工具**：原生桌面远控默认双向同步新复制的文字、图片和文件，可在「工具」中关闭。文件和文件夹在粘贴时传输。可切换显示器或拼接最多四路画面、发送快捷键、调整画质
+- **会话工具**：原生桌面远控默认双向同步新复制的文字、图片和文件。文件和文件夹在粘贴时传输，也可[在两台远程电脑之间复制](docs/usage.zh-CN.md#复制粘贴文件)，无需先保存到控制端。可切换显示器或拼接最多四路画面、发送快捷键、调整画质
 - **默认安全**：会话端到端加密，中转服务器看不到画面和键盘输入；第一次连接要输入对方共享面板上的配对码（不经过服务器），之后认得出对方的身份；TLS 1.3 + 证书指纹固定，控制码防暴力猜测；被控端随时能看到谁连着，一键断开
 - **身份分开保存**：被控端把控制码和配对记录写入 `config.toml`。每个用户的控制端身份、信任的中转服务器和已保存设备另存到 `profile.dat`。见[配置文件](docs/usage.zh-CN.md#配置文件)和[卸载](docs/usage.zh-CN.md#卸载)
 - **自动更新**：发布的版本从 GitHub Releases 检查新版本，可以选正式版（默认）或预发布版；电脑上点一下就下载、校验、安装（Windows、macOS、Linux），Android 交给系统安装，iOS 打开下载页面。[详情](docs/usage.zh-CN.md#自动更新)
@@ -65,7 +65,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | 控制端可独立运行；为所有用户安装时，被控端作为系统服务运行 |
 | macOS 13+ | ✅ | ✅ | 被控端需要“屏幕与系统录音”和“辅助功能”权限 |
-| Linux | ✅ | ✅ | X11 和 [Wayland](docs/usage.zh-CN.md#被控端默认)（默认每次询问，可选记住门户授权或原生 wlr）；GStreamer VA-API / NVENC 硬件编码，自动回退 OpenH264 |
+| Linux | ✅ | ✅ | [X11 和 Wayland](docs/usage.zh-CN.md#被控端默认)，支持登录启动、门户授权恢复及独立无屏桌面；GStreamer VA-API / NVENC 硬件编码，自动回退 OpenH264 |
 | Android 7+ 手机 / 平板 | ✅ | ✅ | 开启无障碍服务后才能被操作，否则只能被看；控制端同一时间连一台 |
 | Android TV / Google TV | — | 只看画面 | 全部用遥控器操作 |
 | iOS / iPadOS 17+ | 只能被看 | ✅ | 共享本机用系统的屏幕广播；iOS 不允许别的应用操作本机 |

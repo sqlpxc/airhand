@@ -979,7 +979,7 @@ impl Desktop {
                         false,
                         self.gate
                             .as_ref()
-                            .map(|gate| (gate.server().to_owned(), self.controller.peer)),
+                            .map(|gate| (gate.as_ref(), self.controller.peer)),
                     );
                     self.sharing = Some(next);
                     return self.offer_control().await;
@@ -993,7 +993,7 @@ impl Desktop {
                         on,
                         self.gate
                             .as_ref()
-                            .map(|gate| (gate.server().to_owned(), self.controller.peer)),
+                            .map(|gate| (gate.as_ref(), self.controller.peer)),
                     );
                 }
                 if !on {
@@ -1159,10 +1159,7 @@ impl Platform for Desktop {
     /// 应用本机的防窥策略和控制端的重连状态（见 [`virtual_display`]）
     fn confirmed(&mut self) {
         #[cfg(target_os = "linux")]
-        let controller = self
-            .identity
-            .as_ref()
-            .map(|(gate, _, a)| (gate.server().to_owned(), a.key));
+        let controller_key = self.identity.as_ref().map(|(_, _, a)| a.key);
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
             self.gate = Some(gate);
@@ -1174,7 +1171,7 @@ impl Platform for Desktop {
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
             // 还没同意共享不算远程控制：取消授权不能导致锁屏。
-            sharing.confirmed(self.view_only, controller);
+            sharing.confirmed(self.view_only, self.gate.as_deref().zip(controller_key));
             return;
         }
         if self.view_only || self.extension.is_some() {

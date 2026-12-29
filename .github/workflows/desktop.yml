@@ -58,6 +58,7 @@ jobs:
           sudo apt-get update
           sudo xargs apt-get install -y --no-install-recommends < packaging/linux/build-deps.txt
           sudo apt-get install -y --no-install-recommends xvfb dbus-daemon xkb-data libgl1-mesa-dri libglx-mesa0 \
+            xauth x11-utils openbox xterm sway foot jq \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
             gstreamer1.0-gl gstreamer1.0-libav
       - name: Prepare the macOS SDK and codecs
@@ -106,7 +107,10 @@ jobs:
           grep -Fq "test result: ok. 1 passed;" "$RUNNER_TEMP/relay-tests"
       - name: Check private Wayland portal, X11 and software GL presentation
         if: runner.os == 'Linux'
-        run: bash tools/linux-test.sh --ci
+        run: |
+          bash packaging/linux/airhand-headless.sh --check x11 1280x720
+          bash packaging/linux/airhand-headless.sh --check wayland 1280x720
+          bash tools/linux-test.sh --ci
       - name: Compile a disposable Windows installer
         if: runner.os == 'Windows'
         run: |

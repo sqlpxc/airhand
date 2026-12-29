@@ -944,10 +944,10 @@ pub(super) async fn run(
                 }
                 HostMsg::Files(Some(m)) => {
                     if let Some(offer) = files_in.handle(m) {
-                        *remote.lock().unwrap() = Some(offer.clone());
                         match clipboard {
-                            Some(clipboard) => clipboard.apply_files(offer),
+                            Some(clipboard) => clipboard.apply_files(offer, &remote),
                             None => {
+                                *remote.lock().unwrap() = Some(offer.clone());
                                 let _ = out.event(SessionEvent::ClipboardFiles {
                                     clip: offer.clip(),
                                     items: offer.items().to_vec(),

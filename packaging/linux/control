@@ -13,6 +13,7 @@ Depends: ${shlibs:Depends},
  gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad,
  gstreamer1.0-gl, xdg-utils
 Recommends: gstreamer1.0-libav, gstreamer1.0-pipewire, xdg-desktop-portal, fuse3, pkexec
+Suggests: xvfb, xauth, x11-utils, openbox, xterm, sway, foot, jq
 Description: Low-latency remote desktop over QUIC
  Airhand is a native desktop host and controller. Control multiple computers
  with GPU-accelerated video, audio and clipboard synchronization.

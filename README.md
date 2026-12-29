@@ -53,7 +53,7 @@ See [How it works → Video](docs/architecture.md#video) for details.
 - **USB video**: forward a webcam from a Windows controller or the web console to the host as **Airhand Camera**. [Details](docs/usage.md#usb-video)
 - **USB keyboard and mouse** (Windows): hosts with usbip-win2 use [airhand-dock](https://github.com/sqlpxc/airhand-dock) to plug in a virtual USB keyboard and mouse. Ordinary remote control still works without the driver. [Details](docs/usage.md#windows-installation)
 - **Gamepads**: Windows, macOS, Linux, browser, Android and iOS controllers can forward gamepads to Windows and Linux hosts as wired Xbox 360 controllers with vibration through [airhand-dock](https://github.com/sqlpxc/airhand-dock). Install usbip-win2 on Windows hosts under [Settings → Components](docs/usage.md#local-components). [Details](docs/usage.md#gamepads)
-- **Session tools**: native desktop control sessions sync new clipboard contents both ways by default. Turn it off in **Tools**. Files and folders transfer on paste. Switch monitors or view up to four together, send shortcuts and adjust video quality
+- **Session tools**: native desktop control sessions sync new clipboard contents both ways by default. Transfer files and folders on paste, including between remote computers without staging them on the controller. Switch monitors or view up to four together, send shortcuts and adjust video quality
 - **Secure by default**: sessions are end-to-end encrypted, so the relay server can't see the screen or keystrokes; the first connection needs the pairing code shown on the other computer’s sharing panel (it never goes through the server), and its identity is recognized afterwards; TLS 1.3 with certificate pinning, brute-force protection for control codes; the host always sees who is connected and can disconnect them with one click
 - **Separate identities**: the host keeps its control code and pairings in `config.toml`. Each user's controller identity, trusted relays and saved devices live in `profile.dat`. See [configuration](docs/usage.md#configuration-file) and [uninstalling](docs/usage.md#uninstalling)
 - **Automatic updates**: released builds check GitHub Releases for new versions, on the stable (default) or pre-release channel; computers download, verify and install them with one click (Windows, macOS, Linux), Android hands them to the system installer, iOS opens the download page. [Details](docs/usage.md#updates)
@@ -65,7 +65,7 @@ See [How it works → Video](docs/architecture.md#video) for details.
 |---|:-:|:-:|---|
 | Windows 10 / 11 | ✅ | ✅ | Standalone controller or installed app; installing for all users runs the host as a system service |
 | macOS 13+ | ✅ | ✅ | The host needs the Screen & System Audio Recording and Accessibility permissions |
-| Linux | ✅ | ✅ | X11 and [Wayland](docs/usage.md#host-default) (asks each time by default, optional saved portal approvals or native wlr); GStreamer VA-API / NVENC with OpenH264 fallback |
+| Linux | ✅ | ✅ | [X11 and Wayland](docs/usage.md#host-default), optional login startup, portal approval recovery and separate headless desktops; GStreamer VA-API / NVENC with OpenH264 fallback |
 | Android 7+ phones / tablets | ✅ | ✅ | Can only be watched until the accessibility service is turned on; the controller connects to one device at a time |
 | Android TV / Google TV | — | View only | Operated entirely with the remote |
 | iOS / iPadOS 17+ | View only | ✅ | Sharing uses the system screen broadcast; iOS doesn't allow controlling the device |

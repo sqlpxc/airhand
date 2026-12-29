@@ -390,6 +390,21 @@ fn preferences(rows: &mut Vec<Row>, st: &AppStatus, awdl: Option<AwdlView>) {
             }),
         ));
     }
+    #[cfg(target_os = "linux")]
+    if let Some(item) = st.linux_autostart {
+        rows.push(Check(
+            tr!("登录时自动启动", "Start at login"),
+            item.on,
+            item.enabled
+                .then_some(Action::SetAutostart { on: !item.on }),
+        ));
+        if item.note.is_some() {
+            rows.push(Button(
+                tr!("⚠ 检查登录启动项…", "⚠ Check login item…"),
+                Event::Navigate(Destination::Settings),
+            ));
+        }
+    }
     #[cfg(target_os = "macos")]
     if let Some(item) = st.login_item {
         use airhand_host::login_item::State;

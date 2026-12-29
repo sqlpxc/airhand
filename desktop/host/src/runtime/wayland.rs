@@ -31,10 +31,86 @@ const DESKTOP: &str = "org.freedesktop.portal.RemoteDesktop";
 const CAST: &str = "org.freedesktop.portal.ScreenCast";
 const SESSION: &str = "org.freedesktop.portal.Session";
 const EMBEDDED: u32 = 2;
+const MONITOR: u32 = 1;
+const VIRTUAL_MONITOR: u32 = 4;
 pub const KEYBOARD: u32 = 1;
 pub const POINTER: u32 = 2;
 
 type Dict = HashMap<String, Variant>;
+
+/// Local-only diagnostics. Neither controller identities nor opaque restore
+/// tokens belong in the public status model or logs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    pub mode: Mode,
+    pub version: u32,
+    pub desktop: bool,
+    pub restoring: bool,
+    pub phase: Approval,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Approval {
+    Requesting,
+    WlrFallback,
+    VirtualUnavailable,
+    Unsupported,
+    Unsaved,
+    Saved,
+    NoToken,
+    Cancelled,
+    Revoked,
+    Failed,
+}
+
+struct Attempt {
+    hub: Option<crate::status::StatusHub>,
+    info: Diagnostic,
+    // Lives outside the cancellable setup future: a Closed signal can
+    // arrive between Start and completion of the EIS handshake.
+    grant: Option<Grant>,
+}
+
+impl Attempt {
+    fn new(mode: Mode, hub: Option<crate::status::StatusHub>) -> Self {
+        Self {
+            hub,
+            grant: None,
+            info: Diagnostic {
+                mode,
+                version: 0,
+                desktop: false,
+                restoring: false,
+                phase: Approval::Requesting,
+            },
+        }
+    }
+
+    fn report(&mut self, phase: Approval) {
+        self.info.phase = phase;
+        tracing::info!(status = ?self.info, "Wayland approval");
+        if let Some(hub) = &self.hub
+            && wayland::current() == self.info.mode
+        {
+            hub.send_if_modified(|s| s.wayland_diagnostic.replace(self.info) != Some(self.info));
+        }
+    }
+
+    fn ended(&mut self, reason: End) {
+        match reason {
+            End::Revoked => {
+                if let Some(grant) = self.grant.take()
+                    && grant.replace(None).is_err()
+                {
+                    tracing::warn!("can't forget the Wayland grant");
+                }
+                self.report(Approval::Revoked);
+            }
+            // Losing a bus or input channel is not a user revocation.
+            End::Lost => self.report(Approval::Failed),
+        }
+    }
+}
 
 /// XWayland 也有 DISPLAY；反过来，纯 Wayland 不一定有 DISPLAY。
 pub fn active() -> bool {
@@ -95,14 +171,25 @@ impl Sharing {
         }
     }
 
-    pub fn confirmed(&mut self, view_only: bool, controller: Option<(String, [u8; 32])>) {
+    pub fn confirmed(
+        &mut self,
+        view_only: bool,
+        controller: Option<(&super::gate::DesktopGate, [u8; 32])>,
+    ) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.events = Some(rx);
-        let mode = wayland::current();
+        let mut attempt = Attempt::new(
+            wayland::current(),
+            controller.map(|(gate, _)| gate.status()),
+        );
+        let controller = controller.map(|(gate, key)| (gate.server().to_owned(), key));
         if let Err(e) = std::thread::Builder::new()
             .name("airhand-wayland".into())
             .spawn(move || {
-                if let Err(e) = serve(&tx, view_only, controller, mode) {
+                if let Err(e) = serve(&tx, view_only, controller, &mut attempt) {
+                    if attempt.info.phase != Approval::VirtualUnavailable {
+                        attempt.report(Approval::Failed);
+                    }
                     tracing::warn!("can't share the Wayland desktop: {e:#}");
                     let _ = tx.send(Event::Failed);
                 }
@@ -132,16 +219,21 @@ fn serve(
     tx: &mpsc::UnboundedSender<Event>,
     view_only: bool,
     controller: Option<(String, [u8; 32])>,
-    mode: Mode,
+    attempt: &mut Attempt,
 ) -> Result<()> {
-    if mode == Mode::Wlr && wlr::run(tx, view_only)? {
-        return Ok(());
+    let mode = attempt.info.mode;
+    if mode == Mode::Wlr {
+        if wlr::run(tx, view_only)? {
+            return Ok(());
+        }
+        attempt.report(Approval::WlrFallback);
+        tracing::warn!("native wlr capture unavailable; asking for one-time portal approval");
     }
     if tx.send(Event::Waiting).is_err() {
         return Ok(());
     }
-    let remember = controller.filter(|_| mode == Mode::Remember);
-    glib::MainContext::new().block_on(run(tx, view_only, remember))
+    let remember = controller.filter(|_| mode.remembers());
+    glib::MainContext::new().block_on(run(tx, view_only, remember, attempt))
 }
 
 /// 选中的一块屏幕。门户的 size 是合成器的逻辑尺寸，和视频的像素尺寸可能不同。
@@ -347,7 +439,10 @@ async fn request(
             let _ = tx.send((path.to_owned(), args.clone()));
         },
     );
-    let (handle,) = call(bus, interface, method, params)?
+    let (handle,) = call(bus, interface, method, params)
+        .map_err(|_| {
+            anyhow::anyhow!("{interface}.{method} failed; check the desktop portal backend")
+        })?
         .get::<(ObjectPath,)>()
         .context("invalid portal request handle")?;
     let timeout = glib::timeout_future(Duration::from_secs(if method == "Start" {
@@ -371,7 +466,10 @@ async fn request(
         .context("invalid portal response")?;
     match status {
         0 => Ok(Some(results)),
-        1 => Ok(None),
+        1 => {
+            tracing::info!(interface, method, "Wayland approval cancelled");
+            Ok(None)
+        }
         _ => bail!("{interface}.{method} failed (response {status})"),
     }
 }
@@ -380,10 +478,17 @@ fn token() -> Variant {
     format!("airhand_{:016x}", rand::random::<u64>()).to_variant()
 }
 
+#[derive(Clone, Copy)]
+enum End {
+    Revoked,
+    Lost,
+}
+
 async fn run(
     tx: &mpsc::UnboundedSender<Event>,
     view_only: bool,
     remember: Option<(String, [u8; 32])>,
+    attempt: &mut Attempt,
 ) -> Result<()> {
     gstreamer::init()?;
     ensure!(
@@ -401,7 +506,7 @@ async fn run(
     let (closed, mut end) = mpsc::unbounded_channel();
     let lost = closed.clone();
     bus.connect_closed(move |_, _, _| {
-        let _ = lost.send(());
+        let _ = lost.send(End::Lost);
     });
     let lost = closed.clone();
     bus.signal_subscribe(
@@ -415,22 +520,26 @@ async fn run(
             if let Some((_, old, _)) = args.get::<(String, String, String)>()
                 && !old.is_empty()
             {
-                let _ = lost.send(());
+                let _ = lost.send(End::Lost);
             }
         },
     );
     let result = tokio::select! {
         biased;
         _ = tx.closed() => Ok(()),
-        _ = end.recv() => { let _ = tx.send(Event::Closed); Ok(()) },
-        r = share(&bus, closed, view_only, remember) => match r {
-            Ok(Some(Started { session, grant, eis })) => {
+        reason = end.recv() => {
+            attempt.ended(reason.unwrap_or(End::Lost));
+            let _ = tx.send(Event::Closed);
+            Ok(())
+        },
+        r = share(&bus, closed, view_only, remember, attempt) => match r {
+            Ok(Some(Started { session, eis })) => {
                 let handle = session.handle.clone();
                 let _ = tx.send(Event::Started(Share::Portal(Arc::new(session))));
                 let stopped = tokio::select! {
                     biased;
-                    _ = end.recv() => true,
-                    _ = tx.closed() => false,
+                    reason = end.recv() => Some(reason.unwrap_or(End::Lost)),
+                    _ = tx.closed() => None,
                     result = async {
                         match eis {
                             Some(driver) => driver.run().await,
@@ -438,27 +547,28 @@ async fn run(
                         }
                     } => {
                         match result {
-                            Ok(()) => false,
+                            Ok(()) => None,
                             Err(e) => {
                                 tracing::warn!("Wayland EIS connection closed: {e:#}");
-                                true
+                                Some(End::Lost)
                             }
                         }
                     }
                 };
-                if stopped {
+                if let Some(reason) = stopped {
                     let _ = tx.send(Event::Closed);
-                    // 本机停止共享、门户或输入连接退出：下一次需要重新批准。
-                    if let Some(grant) = grant && grant.replace(None).is_err() {
-                        tracing::warn!("can't forget the Wayland grant");
-                    }
+                    attempt.ended(reason);
                 } else {
                     let _ = bus.call_sync(Some(BUS), &handle, SESSION, "Close", None, None,
                         DBusCallFlags::NONE, 1000, gio::Cancellable::NONE);
                 }
                 Ok(())
             }
-            Ok(None) => { let _ = tx.send(Event::Closed); Ok(()) }
+            Ok(None) => {
+                attempt.report(Approval::Cancelled);
+                let _ = tx.send(Event::Closed);
+                Ok(())
+            }
             Err(e) => Err(e),
         },
     };
@@ -490,16 +600,24 @@ fn persistence_options(
 
 struct Started {
     session: Session,
-    grant: Option<Grant>,
     eis: Option<eis::Driver>,
 }
 
 async fn share(
     bus: &DBusConnection,
-    closed: mpsc::UnboundedSender<()>,
+    closed: mpsc::UnboundedSender<End>,
     view_only: bool,
     remember: Option<(String, [u8; 32])>,
+    attempt: &mut Attempt,
 ) -> Result<Option<Started>> {
+    let mode = attempt.info.mode;
+    let virtual_output = mode.virtual_monitor();
+    if virtual_output
+        && property(bus, CAST, "AvailableSourceTypes").unwrap_or(0) & VIRTUAL_MONITOR == 0
+    {
+        attempt.report(Approval::VirtualUnavailable);
+        bail!("the ScreenCast portal does not support virtual monitors");
+    }
     let devices = if view_only {
         0 // 只打开 ScreenCast，不请求键鼠权限。
     } else {
@@ -527,19 +645,34 @@ async fn share(
         None,
         DBusSignalFlags::NONE,
         move |_, _, _, _, _, _| {
-            let _ = closed.send(());
+            let _ = closed.send(End::Revoked);
         },
     );
     let version = property(bus, interface, "version").unwrap_or(0);
-    let grant = if let Some((server, key)) = remember
-        && persistence_supported(interface, version)
-    {
-        Grant::take(&server, &key, view_only, devices != 0).unwrap_or_else(|_| {
-            tracing::warn!("can't load the Wayland grant; requesting a fresh one-time share");
+    attempt.info.version = version;
+    attempt.info.desktop = devices != 0;
+    let grant = match remember {
+        Some(_) if !persistence_supported(interface, version) => {
+            attempt.report(Approval::Unsupported);
             None
-        })
-    } else {
-        None
+        }
+        Some((server, key)) if mode.remembers() => {
+            match Grant::take(&server, &key, view_only, devices != 0, mode) {
+                Ok(Some(grant)) => {
+                    attempt.info.restoring = grant.token.is_some();
+                    attempt.report(Approval::Requesting);
+                    Some(grant)
+                }
+                _ => {
+                    attempt.report(Approval::Unsaved);
+                    tracing::warn!(
+                        "no writable matching Wayland grant; requesting one-time approval"
+                    );
+                    None
+                }
+            }
+        }
+        _ => None,
     };
     if devices != 0 {
         let mut options =
@@ -558,8 +691,16 @@ async fn share(
         }
     }
     let mut options = HashMap::from([
-        ("types", 1u32.to_variant()), // 只选显示器，不要窗口或虚拟屏
-        ("multiple", true.to_variant()),
+        (
+            "types",
+            (if virtual_output {
+                VIRTUAL_MONITOR
+            } else {
+                MONITOR
+            })
+            .to_variant(),
+        ),
+        ("multiple", (!virtual_output).to_variant()),
         ("handle_token", token()),
     ]);
     if embedded {
@@ -582,6 +723,17 @@ async fn share(
         .get("streams")
         .and_then(Variant::get::<Vec<(u32, Dict)>>)
         .context("missing PipeWire streams")?;
+    if virtual_output
+        && (streams.len() != 1
+            || streams[0]
+                .1
+                .get("source_type")
+                .and_then(Variant::get::<u32>)
+                != Some(VIRTUAL_MONITOR))
+    {
+        attempt.report(Approval::VirtualUnavailable);
+        bail!("portal did not confirm a single virtual monitor");
+    }
     ensure!(
         !streams.is_empty() && streams.len() <= 256,
         "invalid number of PipeWire streams"
@@ -602,6 +754,18 @@ async fn share(
             .map(|(node, props)| Stream::new(node, props))
             .collect(),
     };
+    // Start replaces the consumed token. Save it before a potentially slow
+    // EIS negotiation, which can be interrupted by a normal disconnect.
+    if let Some(grant) = &grant {
+        match result.get("restore_token").and_then(Variant::str) {
+            None => attempt.report(Approval::NoToken),
+            Some(token) => match grant.replace(Some(token)) {
+                Ok(true) => attempt.report(Approval::Saved),
+                _ => attempt.report(Approval::Unsaved),
+            },
+        }
+    }
+    attempt.grant = grant;
     let eis = match session.connect_eis(version).await {
         Ok(eis) => eis,
         Err(e) => {
@@ -610,12 +774,6 @@ async fn share(
             None
         }
     };
-    if let Some(grant) = &grant
-        && let Some(token) = result.get("restore_token").and_then(Variant::str)
-        && grant.replace(Some(token)).is_err()
-    {
-        tracing::warn!("can't save the new Wayland grant");
-    }
     tracing::info!(
         screens = session.streams.len(),
         devices = session.devices,
@@ -623,11 +781,7 @@ async fn share(
         embedded,
         "Wayland desktop shared"
     );
-    Ok(Some(Started {
-        session,
-        grant,
-        eis,
-    }))
+    Ok(Some(Started { session, eis }))
 }
 
 #[cfg(test)]

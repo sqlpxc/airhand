@@ -407,6 +407,14 @@ mod imp {
 
     /// 先请 logind 锁这个会话（桌面环境的锁屏程序响应它），不行（不在 logind 的会话里、没有 loginctl）再试 xdg-screensaver
     pub fn lock() -> bool {
+        // The isolated virtual desktop shares the caller's logind session.
+        // Locking it would lock an unrelated physical desktop, not this one.
+        if std::env::var("XDG_CURRENT_DESKTOP")
+            .is_ok_and(|desktop| desktop.split(':').any(|part| part == "AirhandVirtual"))
+        {
+            warn!("screen lock is unavailable on a private virtual desktop");
+            return false;
+        }
         let ok = |program: &str, args: &[&str]| {
             Command::new(program)
                 .args(args)

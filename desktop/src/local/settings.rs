@@ -2,6 +2,67 @@ use airhand_host::management::PermissionPane;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+fn wayland_status(d: airhand_host::runtime::wayland::Diagnostic) -> String {
+    use airhand_host::runtime::wayland::Approval::*;
+    let reason = match d.phase {
+        WlrFallback => tr(
+            "没有原生 wlr 采集协议，已改为每次询问。可尝试「记住授权」。",
+            "Native wlr is unavailable. Asking each time; try Remember approval.",
+        ),
+        VirtualUnavailable => tr(
+            "系统门户没有提供虚拟屏。可使用独立的 airhand-headless 桌面。",
+            "The portal did not provide a virtual monitor. Try an airhand-headless desktop.",
+        ),
+        Unsupported => tr(
+            "授权恢复需要 RemoteDesktop v2 或 ScreenCast v4 及支持的桌面门户。",
+            "Remembering requires RemoteDesktop v2 or ScreenCast v4 and a supporting backend.",
+        ),
+        Unsaved => tr(
+            "未保存授权。请检查配对记录和配置目录写入权限。",
+            "Approval not saved. Check the pairing and config directory permissions.",
+        ),
+        Requesting if d.restoring => tr(
+            "正在使用已有授权申请共享，系统仍可能要求确认。",
+            "Requesting a restore. The desktop may still ask for permission.",
+        ),
+        Requesting => tr(
+            "首次共享或授权已失效。请在系统弹窗中勾选记住选择。",
+            "No saved approval. Select Remember in the system prompt if available.",
+        ),
+        Saved if d.restoring => tr(
+            "已提交上次授权并保存新授权。是否需要确认由桌面决定。",
+            "Submitted previous approval and saved the new one. The desktop decides whether to prompt.",
+        ),
+        Saved => tr(
+            "已保存授权。请从控制端正常断开，再以同一设备和访问模式连接。",
+            "Approval saved. Disconnect on the controller and reconnect with the same device and access mode.",
+        ),
+        NoToken => tr(
+            "系统没有返回可恢复的授权。请检查系统弹窗中的「记住该选择」和门户后端。",
+            "No restore token returned. Check Remember in the system prompt and the portal backend.",
+        ),
+        Cancelled => tr("本机取消了共享。", "Sharing was cancelled locally."),
+        Revoked => tr(
+            "系统已停止共享，下次连接需要重新批准。",
+            "The desktop stopped sharing. Reconnect to approve again.",
+        ),
+        Failed => tr(
+            "共享中断，请检查桌面门户、PipeWire 和 GStreamer 采集插件。",
+            "Sharing interrupted. Check the desktop portal, PipeWire and GStreamer capture plugin.",
+        ),
+    };
+    if d.version == 0 {
+        return reason.into();
+    }
+    let api = if d.desktop {
+        "RemoteDesktop"
+    } else {
+        "ScreenCast"
+    };
+    format!("{api} v{} · {reason}", d.version)
+}
+
 impl Local {
     pub(super) fn permissions(&self, cx: &mut Context<Self>) -> Option<Div> {
         let missing = self.state.permissions?;
@@ -149,6 +210,16 @@ impl Local {
                     tr("记住授权", "Remember approval"),
                 ),
                 (Mode::Wlr, "wayland-wlr", tr("原生 wlr", "Native wlr")),
+                (
+                    Mode::Virtual,
+                    "wayland-virtual",
+                    tr("虚拟屏 · 每次询问", "Virtual · Ask"),
+                ),
+                (
+                    Mode::VirtualRemember,
+                    "wayland-virtual-remember",
+                    tr("虚拟屏 · 记住授权", "Virtual · Remember"),
+                ),
             ] {
                 choices = choices.child(self.choice(
                     id,
@@ -165,6 +236,13 @@ impl Local {
                     "下次连接生效。系统支持时可按配对设备记住授权，切换方式会清除授权。原生 wlr 允许已认证设备无需本机确认即可查看所有屏幕、使用支持的键鼠，仅应对信任的设备启用。缺少原生采集协议时仍会询问。",
                     "Applies to new connections. Supported desktops can remember approval per paired device. Switching modes clears saved approvals. Native wlr lets authenticated devices view all screens and use supported input without a local prompt. Only use it with trusted devices. Without native capture support, the desktop still prompts.",
                 )))
+                .when(current.virtual_monitor(), |card| card.child(note(tr(
+                    "仅申请桌面门户提供的虚拟屏（扩展当前桌面）。不支持时不会改用实体屏。",
+                    "Request a virtual monitor extending this desktop. No physical monitor fallback.",
+                ))))
+                .when_some(h.wayland_diagnostic.filter(|d| d.mode == current), |card, d| {
+                    card.child(note(wayland_status(d)))
+                })
                 .children(self.feedback(Field::Wayland, cx)));
         }
         shown.then_some(card)
@@ -238,6 +316,22 @@ impl Local {
                 Some("needsApproval") => tr(
                     "需要系统批准。点开关打开系统设置。",
                     "Approval required. Click the switch to open System Settings.",
+                ),
+                Some("unavailable") => tr(
+                    "无法安全管理登录项，请检查配置目录下的 autostart/airhand.desktop 是否已被手动修改。",
+                    "Cannot manage this login item. Check for a custom autostart/airhand.desktop in your config directory.",
+                ),
+                Some("systemLoginItem") => tr(
+                    "系统也提供了 Airhand 登录项，请在桌面的启动应用设置中管理。",
+                    "A system-wide Airhand login item exists. Manage it in your desktop's startup settings.",
+                ),
+                Some("writeFailed") => tr(
+                    "无法更改登录项，请检查配置目录权限。",
+                    "Could not change the login item. Check your configuration directory permissions.",
+                ),
+                _ if cfg!(target_os = "linux") => tr(
+                    "登录桌面后在托盘运行，沿用本机共享设置。没有托盘时显示主窗口。",
+                    "Run in the tray at sign-in with your current sharing settings. Without a tray, the main window opens.",
                 ),
                 _ if !start.enabled => tr(
                     "连接被控服务后可更改此项。",

@@ -7,6 +7,8 @@ use airhand_clipboard::clipboard;
 #[cfg(windows)]
 use airhand_clipboard::clipfiles;
 pub mod config;
+#[cfg(not(target_os = "macos"))]
+pub mod console;
 #[cfg(test)]
 mod e2e;
 pub mod local;

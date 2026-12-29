@@ -214,6 +214,36 @@ fn only_missing_permissions_have_shortcuts() {
     ));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_login_item_tracks_the_installed_package_only() {
+    let mut st = state();
+    let mut rows = Vec::new();
+    preferences(&mut rows, &st, None);
+    assert!(rows.is_empty());
+    st.linux_autostart = Some(status::AutostartView {
+        on: false,
+        enabled: true,
+        note: None,
+    });
+    preferences(&mut rows, &st, None);
+    assert!(matches!(
+        &rows[..],
+        [Check(_, false, Some(Action::SetAutostart { on: true }))]
+    ));
+    rows.clear();
+    st.linux_autostart = Some(status::AutostartView {
+        on: false,
+        enabled: false,
+        note: Some("unavailable"),
+    });
+    preferences(&mut rows, &st, None);
+    assert!(matches!(
+        &rows[..],
+        [Check(_, false, None), Button(_, Event::Navigate(_))]
+    ));
+}
+
 #[cfg(windows)]
 #[test]
 fn user_autostart_is_available_without_a_service() {

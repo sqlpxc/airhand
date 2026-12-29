@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
@@ -18,11 +18,11 @@ use airhand_proto::framing::PREFIX;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use bytes::Bytes;
 use quinn::{SendStream, VarInt, WriteError};
-use tokio::sync::watch;
+use tokio::sync::{OnceCell, Semaphore, watch};
 use tokio::task::AbortHandle;
 use tracing::debug;
 
-use super::{Inner, Provider, matches_offered_root};
+use super::{Inner, Provider, RemoteFile, RemoteOffer, matches_offered_root};
 use crate::lanes::open_lane;
 
 /// 最多留着这么多个本端的公告（最新的和之前的：对方可能还在从之前的那个复制）
@@ -44,15 +44,54 @@ pub(super) struct Local {
     serving: HashMap<u32, Serving>,
 }
 
+/// A forwarded selection is never interpreted as a path on the controller.
+/// Its reads are asynchronous, so even a stalled peer holds no blocking worker.
+pub(super) enum Source {
+    Local(Arc<dyn Provider>),
+    Forward(RemoteOffer),
+}
+
 /// 本端的一个公告
 pub(super) struct Offer {
     clip: u32,
-    provider: Arc<dyn Provider>,
+    source: Source,
     items: Vec<FileEntry>,
     /// 整个公告不超过中转的上限（第一次要经中转发时才算，见模块说明）
-    relay_ok: OnceLock<bool>,
+    relay_ok: OnceCell<bool>,
     /// 列过的树（分页时接着用）
     trees: Mutex<VecDeque<Tree>>,
+    listings: Arc<Semaphore>,
+    revoked: watch::Sender<bool>,
+    // Only allocated for forwarding: keep metadata that B actually offered,
+    // independently of the last few directory pages in the listing cache.
+    forwarded: Option<tokio::sync::Mutex<ForwardIndex>>,
+}
+
+#[derive(Default)]
+struct ForwardIndex {
+    files: HashMap<Vec<String>, (u64, Option<u64>)>,
+    bytes: usize,
+}
+
+impl ForwardIndex {
+    fn remember(&mut self, root: &[String], entries: &[FileEntry]) -> Result<(), FileError> {
+        for entry in entries.iter().filter(|e| e.kind == FileKind::File) {
+            let path = [root, &entry.path].concat();
+            if self.files.contains_key(&path) {
+                continue;
+            }
+            let cost = path
+                .iter()
+                .map(|s| s.len() + size_of::<String>())
+                .sum::<usize>();
+            if self.files.len() >= MAX_TREE || self.bytes + cost > 32 * 1024 * 1024 {
+                return Err(FileError::TooMany);
+            }
+            self.bytes += cost;
+            self.files.insert(path, (entry.size, entry.mtime));
+        }
+        Ok(())
+    }
 }
 
 /// 列过的一棵树：路径、是不是整棵树、列表
@@ -76,11 +115,14 @@ pub(super) struct Request {
     pub until: u64,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
+pub(super) fn offer(inner: &Arc<Inner>, source: Source, png: bool) -> Option<u32> {
     if inner.is_closed() {
         return None;
     }
-    let mut items = provider.items();
+    let mut items = match &source {
+        Source::Local(provider) => provider.items(),
+        Source::Forward(copy) => copy.items().to_vec(),
+    };
     items.truncate(MAX_OFFER);
     // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
     let budget = airhand_proto::MAX_BULK_MSG / 2;
@@ -99,13 +141,18 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
         let clip = l.next_clip;
         l.offers.push_back(Arc::new(Offer {
             clip,
-            provider,
+            forwarded: matches!(source, Source::Forward(_)).then(Default::default),
+            source,
             items: items.clone(),
-            relay_ok: OnceLock::new(),
+            relay_ok: OnceCell::new(),
             trees: Mutex::default(),
+            listings: Arc::new(Semaphore::new(MAX_SERVING)),
+            revoked: watch::Sender::new(false),
         }));
         while l.offers.len() > KEEP_OFFERS {
-            l.offers.pop_front();
+            if let Some(old) = l.offers.pop_front() {
+                old.revoked.send_replace(true);
+            }
         }
         inner.pending.send_replace(Some(clip));
         clip
@@ -115,10 +162,13 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
     Some(clip)
 }
 
-fn encoded_len(items: &[FileEntry]) -> usize {
+pub(super) fn encoded_len(items: &[FileEntry]) -> usize {
     items
         .iter()
-        .map(|i| 24 + i.path.iter().map(String::len).sum::<usize>())
+        .map(|i| {
+            24 + i.path.iter().map(String::len).sum::<usize>()
+                + i.target.as_ref().map_or(0, String::len)
+        })
         .sum()
 }
 
@@ -164,13 +214,17 @@ pub(super) fn list(
         Ok(o) => o,
         Err(e) => return inner.send(listing_error(req, e)),
     };
+    let Ok(permit) = offer.listings.clone().try_acquire_owned() else {
+        return inner.send(listing_error(req, FileError::Busy));
+    };
     let inner = inner.clone();
     inner.rt.clone().spawn(async move {
-        let tree = {
-            let offer = offer.clone();
-            tokio::task::spawn_blocking(move || offer.tree(&path, recursive))
-                .await
-                .unwrap_or(Err(FileError::Io))
+        let _permit = permit;
+        let mut revoked = offer.revoked.subscribe();
+        let tree = tokio::select! {
+            biased;
+            _ = revoked.wait_for(|v| *v) => return,
+            result = offer.tree(&path, recursive) => result,
         };
         if !inner
             .local
@@ -224,8 +278,23 @@ fn page(req: u32, all: &[FileEntry], cursor: usize) -> FileMsg {
 }
 
 impl Offer {
-    /// 目录 `path` 下面的一层，或者整棵树（路径相对 `path`），列过的接着用。阻塞的
-    fn tree(&self, path: &[String], recursive: bool) -> Result<Arc<Vec<FileEntry>>, FileError> {
+    /// Ask the source for the whole tree in pages, not one RTT per folder.
+    async fn tree(
+        &self,
+        path: &[String],
+        recursive: bool,
+    ) -> Result<Arc<Vec<FileEntry>>, FileError> {
+        if let Source::Forward(copy) = &self.source
+            && !copy.is_current()
+        {
+            return Err(FileError::Expired);
+        }
+        // One upstream enumeration per miss, including concurrent requests
+        // for the same page and a simultaneous whole-offer quota check.
+        let mut index = match &self.forwarded {
+            Some(index) => Some(index.lock().await),
+            None => None,
+        };
         let cached = self
             .trees
             .lock()
@@ -236,41 +305,87 @@ impl Offer {
         if let Some(t) = cached {
             return Ok(t);
         }
-        let all = if recursive {
-            walk(&*self.provider, path, None)?.0
-        } else {
-            self.provider.read_dir(path)?
+        let all = match &self.source {
+            Source::Local(provider) => {
+                let provider = provider.clone();
+                let root = path.to_vec();
+                tokio::task::spawn_blocking(move || {
+                    if recursive {
+                        walk(&*provider, &root, None).map(|(tree, _)| tree)
+                    } else {
+                        provider.read_dir(&root)
+                    }
+                })
+                .await
+                .map_err(|_| FileError::Io)??
+            }
+            Source::Forward(copy) => {
+                let entries = copy.list(path, recursive).await?;
+                if entries.iter().any(|e| {
+                    !valid_path(&e.path)
+                        || (!recursive && e.path.len() != 1)
+                        || path.len() + e.path.len() > airhand_proto::files::MAX_DEPTH
+                }) {
+                    return Err(FileError::Invalid);
+                }
+                if let Some(index) = &mut index {
+                    index.remember(path, &entries)?;
+                }
+                entries
+            }
         };
         let all = Arc::new(all);
         let mut trees = self.trees.lock().unwrap();
         trees.push_back((path.to_vec(), recursive, all.clone()));
-        while trees.len() > KEEP_TREES {
+        while trees.len() > KEEP_TREES
+            || (trees.len() > 1 && trees.iter().map(|(_, _, t)| t.len()).sum::<usize>() > MAX_TREE)
+        {
             trees.pop_front();
         }
         Ok(all)
     }
 
-    /// 整个公告不超过 `limit` 字节（超过了就停下，不用走完）。阻塞的
-    fn within(&self, limit: u64) -> bool {
-        *self.relay_ok.get_or_init(|| {
-            let mut total = 0u64;
-            for item in &self.items {
-                total += item.size;
-                if total > limit {
-                    return false;
-                }
-                if item.kind == FileKind::Dir {
-                    match walk(&*self.provider, &item.path, Some(limit - total)) {
-                        Ok((_, size)) => total += size,
-                        Err(_) => return false,
+    /// Each hop enforces its own whole-offer limit. Concurrent file reads
+    /// share one size check; directory metadata is reused on the forwarding hop.
+    async fn within(&self, limit: u64) -> Result<bool, FileError> {
+        self.relay_ok
+            .get_or_try_init(|| async {
+                let mut remaining = limit;
+                for item in &self.items {
+                    let Some(rest) = remaining.checked_sub(item.size) else {
+                        return Ok(false);
+                    };
+                    remaining = rest;
+                    if item.kind == FileKind::Dir {
+                        match &self.source {
+                            Source::Local(provider) => {
+                                let provider = provider.clone();
+                                let path = item.path.clone();
+                                let size = tokio::task::spawn_blocking(move || {
+                                    walk(&*provider, &path, Some(remaining)).map(|(_, size)| size)
+                                })
+                                .await
+                                .map_err(|_| FileError::Io)??;
+                                let Some(rest) = remaining.checked_sub(size) else {
+                                    return Ok(false);
+                                };
+                                remaining = rest;
+                            }
+                            Source::Forward(_) => {
+                                for entry in self.tree(&item.path, true).await?.iter() {
+                                    let Some(rest) = remaining.checked_sub(entry.size) else {
+                                        return Ok(false);
+                                    };
+                                    remaining = rest;
+                                }
+                            }
+                        }
                     }
-                    if total > limit {
-                        return false;
-                    }
                 }
-            }
-            true
-        })
+                Ok(true)
+            })
+            .await
+            .copied()
     }
 }
 
@@ -297,7 +412,7 @@ fn walk(
                     continue;
                 }
             }
-            total += e.size;
+            total = total.checked_add(e.size).ok_or(FileError::TooLarge)?;
             out.push(FileEntry { path, ..e });
             if out.len() > MAX_TREE {
                 return Err(FileError::TooMany);
@@ -380,11 +495,21 @@ pub(super) fn cancel(inner: &Inner, fetch: u32) {
 
 pub(super) fn close(inner: &Inner) {
     let mut l = inner.local.lock().unwrap();
-    for (_, s) in l.serving.drain() {
+    for (fetch, s) in l.serving.drain() {
         s.cancel.send_replace(true);
         s.task.abort();
+        if !*inner.closed.borrow() {
+            // A reader can be waiting for the first byte, before any QUIC
+            // stream exists to reset. Only send the id and terminal status.
+            inner.peer.send(FileMsg::Failed {
+                fetch,
+                error: FileError::Expired,
+            });
+        }
     }
-    l.offers.clear();
+    for offer in l.offers.drain(..) {
+        offer.revoked.send_replace(true);
+    }
 }
 
 /// 一次取用为什么停下
@@ -455,6 +580,102 @@ async fn serve_one(
     inner.local.lock().unwrap().serving.remove(&fetch);
 }
 
+enum Reader {
+    Local(Box<dyn Read + Send>),
+    Forward(RemoteFile),
+}
+
+impl Reader {
+    async fn open(offer: &Offer, req: &Request) -> Result<Self, FileError> {
+        let path = req.path.clone();
+        let offset = req.offset;
+        match &offer.source {
+            Source::Local(provider) => {
+                let provider = provider.clone();
+                let (reader, now) =
+                    tokio::task::spawn_blocking(move || provider.open(&path, offset))
+                        .await
+                        .map_err(|_| FileError::Io)??;
+                if now.kind != FileKind::File {
+                    return Err(FileError::Invalid);
+                }
+                if now.size != req.size
+                    || matches!((now.mtime, req.mtime), (Some(a), Some(b)) if a != b)
+                {
+                    return Err(FileError::Changed);
+                }
+                Ok(Self::Local(reader))
+            }
+            Source::Forward(copy) => {
+                if !copy.is_current() {
+                    return Err(FileError::Expired);
+                }
+                let (size, mtime) = if path.len() == 1 {
+                    offer
+                        .items
+                        .iter()
+                        .find(|item| item.path == path)
+                        .map(|item| (item.size, item.mtime))
+                } else {
+                    offer
+                        .forwarded
+                        .as_ref()
+                        .ok_or(FileError::Invalid)?
+                        .lock()
+                        .await
+                        .files
+                        .get(&path)
+                        .copied()
+                }
+                .ok_or(FileError::NotFound)?;
+                if size != req.size || matches!((mtime, req.mtime), (Some(a), Some(b)) if a != b) {
+                    return Err(FileError::Changed);
+                }
+                // Never accept a destination's attempt to drop the source's
+                // original modification-time check.
+                let mut file = copy.open(path, size, mtime);
+                file.seek(offset);
+                Ok(Self::Forward(file))
+            }
+        }
+    }
+
+    async fn frame(self, n: usize) -> Result<(Self, Vec<u8>), FileError> {
+        let allocate = move || {
+            let mut frame = Vec::with_capacity(PREFIX + n + SEAL_OVERHEAD);
+            frame.resize(PREFIX + n, 0);
+            frame
+        };
+        match self {
+            Self::Local(mut reader) => tokio::task::spawn_blocking(move || {
+                let mut frame = allocate();
+                reader
+                    .read_exact(&mut frame[PREFIX..])
+                    .map_err(|e| match e.kind() {
+                        std::io::ErrorKind::UnexpectedEof => FileError::Changed,
+                        std::io::ErrorKind::PermissionDenied => FileError::Denied,
+                        _ => FileError::Io,
+                    })?;
+                Ok((Self::Local(reader), frame))
+            })
+            .await
+            .map_err(|_| FileError::Io)?,
+            Self::Forward(mut file) => {
+                let mut frame = allocate();
+                let mut filled = PREFIX;
+                while filled < frame.len() {
+                    let got = file.read(&mut frame[filled..]).await?;
+                    if got == 0 {
+                        return Err(FileError::Changed);
+                    }
+                    filled += got;
+                }
+                Ok((Self::Forward(file), frame))
+            }
+        }
+    }
+}
+
 async fn send_file(
     inner: &Arc<Inner>,
     offer: &Arc<Offer>,
@@ -462,20 +683,7 @@ async fn send_file(
     credit: &mut watch::Receiver<u64>,
     stream: &mut Option<SendStream>,
 ) -> Result<(), Stop> {
-    let (mut reader, now) = {
-        let provider = offer.provider.clone();
-        let (path, offset) = (req.path.clone(), req.offset);
-        tokio::task::spawn_blocking(move || provider.open(&path, offset))
-            .await
-            .map_err(|_| Stop::Failed(FileError::Io))??
-    };
-    if now.kind != FileKind::File {
-        return Err(FileError::Invalid.into());
-    }
-    let mtime_changed = matches!((now.mtime, req.mtime), (Some(a), Some(b)) if a != b);
-    if now.size != req.size || mtime_changed {
-        return Err(FileError::Changed.into());
-    }
+    let mut reader = Reader::open(offer, req).await?;
     let (paths, mut sealer) = {
         let transport = inner.transport.lock().unwrap();
         let active = transport.as_ref().ok_or(Stop::Cancelled)?;
@@ -485,14 +693,10 @@ async fn send_file(
     let conn = match paths.direct() {
         Some(direct) => direct,
         None => {
-            if let Some(limit) = inner.limit {
-                let offer = offer.clone();
-                let ok = tokio::task::spawn_blocking(move || offer.within(limit))
-                    .await
-                    .unwrap_or(false);
-                if !ok {
-                    return Err(FileError::TooLarge.into());
-                }
+            if let Some(limit) = inner.limit
+                && (req.size > limit || !offer.within(limit).await?)
+            {
+                return Err(FileError::TooLarge.into());
             }
             paths.primary().clone()
         }
@@ -511,23 +715,8 @@ async fn send_file(
             .await
             .map_err(|_| Stop::Broken)?;
         let n = (until - pos).min(CHUNK as u64).min(req.size - pos) as usize;
-        let (r, frame) = tokio::task::spawn_blocking(move || {
-            let mut frame = Vec::with_capacity(PREFIX + n + SEAL_OVERHEAD);
-            frame.resize(PREFIX + n, 0);
-            let r = reader.read_exact(&mut frame[PREFIX..]);
-            (r.map(|()| reader), frame)
-        })
-        .await
-        .map_err(|_| Stop::Failed(FileError::Io))?;
-        reader = r.map_err(|e| {
-            Stop::Failed(match e.kind() {
-                // 比复制时短了
-                std::io::ErrorKind::UnexpectedEof => FileError::Changed,
-                std::io::ErrorKind::PermissionDenied => FileError::Denied,
-                _ => FileError::Io,
-            })
-        })?;
-        let mut frame = frame;
+        let (next, mut frame) = reader.frame(n).await?;
+        reader = next;
         sealer
             .seal_frame(&mut frame)
             .map_err(|_| Stop::Failed(FileError::Io))?;

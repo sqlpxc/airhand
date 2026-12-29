@@ -8,14 +8,17 @@ use async_channel::Sender;
 use ksni::menu::{CheckmarkItem, StandardItem};
 use ksni::{Icon, MenuItem, OfflineReason, ToolTip, TrayMethods};
 use tokio::sync::watch;
+use tokio::time::{sleep, timeout};
 
 use super::{Event, Icons, Model, Row};
 
 pub(super) struct Backend(watch::Sender<Arc<Model>>);
 
+#[derive(Clone)]
 struct Notifier {
     tx: Sender<Event>,
-    icons: Icons<Icon>,
+    icons: Arc<Icons<Icon>>,
+    online: watch::Sender<bool>,
     model: Arc<Model>,
     layout_guard: bool,
 }
@@ -45,7 +48,7 @@ impl Notifier {
         let icons = Icons::load(|rgba| {
             let (width, height) = rgba.dimensions();
             let mut data = rgba.into_raw();
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 pixel.rotate_right(1); // RGBA -> network-order ARGB32
             }
             Ok(Icon {
@@ -56,7 +59,8 @@ impl Notifier {
         })?;
         Ok(Self {
             tx,
-            icons,
+            icons: Arc::new(icons),
+            online: watch::channel(true).0,
             model: Arc::new(model),
             layout_guard: false,
         })
@@ -79,18 +83,71 @@ impl Notifier {
         self.model = model;
     }
 
-    async fn run(self, mut rx: watch::Receiver<Arc<Model>>) -> Result<()> {
-        let handle = tokio::time::timeout(Duration::from_secs(5), self.spawn()).await??;
-        // One writer, latest snapshot wins even during initial registration.
-        while rx.changed().await.is_ok() {
-            let model = rx.borrow_and_update().clone();
-            handle
-                .update(|tray| tray.refresh(model))
-                .await
-                .context("status notifier stopped")?;
+    async fn run(mut self, mut rx: watch::Receiver<Arc<Model>>) -> Result<()> {
+        // XDG autostart often runs *before* the panel. Retry only at login;
+        // after registration ksni tracks the watcher via NameOwnerChanged.
+        let online = self.online.subscribe();
+        let handle = timeout(Duration::from_secs(12), async {
+            let mut delay = Duration::from_millis(400);
+            loop {
+                if rx.has_changed().is_err() {
+                    anyhow::bail!("tray closed");
+                }
+                self.model = rx.borrow_and_update().clone();
+                match timeout(Duration::from_secs(3), self.clone().spawn()).await {
+                    Ok(Ok(handle)) => return Ok::<_, anyhow::Error>(handle),
+                    Ok(Err(error)) => tracing::debug!(%error, "tray not ready"),
+                    Err(_) => tracing::debug!("tray registration timed out"),
+                }
+                sleep(delay).await;
+                delay = (delay * 2).min(Duration::from_secs(3));
+            }
+        })
+        .await
+        .context("tray registration grace expired")??;
+        drop(self);
+        let result = Self::monitor(&handle, rx, online).await;
+        // Close even on a timeout: don't leave an untracked D-Bus object
+        // that could reappear with a stale menu after the shell restarts.
+        let _ = timeout(Duration::from_secs(1), handle.shutdown()).await;
+        result
+    }
+
+    async fn monitor(
+        handle: &ksni::Handle<Self>,
+        mut rx: watch::Receiver<Arc<Model>>,
+        mut online: watch::Receiver<bool>,
+    ) -> Result<()> {
+        loop {
+            tokio::select! {
+                changed = online.changed() => {
+                    changed?;
+                    if !*online.borrow_and_update() {
+                        // Give a restarting shell time to re-register. A
+                        // permanently absent tray must open a visible window.
+                        timeout(Duration::from_secs(8), async {
+                            loop {
+                                drop(online.wait_for(|v| *v).await?);
+                                // ksni signals online before completing
+                                // registration. Wait for the same tray lock.
+                                if handle.update(|tray| *tray.online.borrow()).await
+                                    .context("status notifier stopped")?
+                                {
+                                    return Ok::<_, anyhow::Error>(());
+                                }
+                            }
+                        }).await.context("system tray did not recover")??;
+                    }
+                }
+                changed = rx.changed() => {
+                    if changed.is_err() { break; }
+                    let model = rx.borrow_and_update().clone();
+                    timeout(Duration::from_secs(5), handle.update(|tray| tray.refresh(model)))
+                        .await.context("tray update timed out")?
+                        .context("status notifier stopped")?;
+                }
+            }
         }
-        // Dropping the GPUI-side sender removes the D-Bus object.
-        handle.shutdown().await;
         Ok(())
     }
 }
@@ -121,9 +178,13 @@ impl ksni::Tray for Notifier {
     }
 
     fn watcher_offline(&self, reason: OfflineReason) -> bool {
-        tracing::warn!(?reason, "status notifier watcher offline");
-        let _ = self.tx.try_send(Event::Unavailable);
+        tracing::debug!(?reason, "status notifier watcher offline");
+        self.online.send_replace(false);
         true // allow re-registration if the shell restarts
+    }
+
+    fn watcher_online(&self) {
+        self.online.send_replace(true);
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -247,6 +308,9 @@ fn notifier_exports_disabled_rows_and_reports_watcher_loss_without_a_bus() {
     let menu = notifier.menu();
     assert!(matches!(&menu[0], MenuItem::Standard(item) if !item.enabled));
     assert!(matches!(&menu[1], MenuItem::Checkmark(item) if item.checked && !item.enabled));
-    notifier.watcher_offline(OfflineReason::No);
-    assert!(matches!(rx.try_recv(), Ok(Event::Unavailable)));
+    assert!(notifier.watcher_offline(OfflineReason::No));
+    assert!(!*notifier.online.borrow());
+    notifier.watcher_online();
+    assert!(*notifier.online.borrow());
+    assert!(rx.try_recv().is_err());
 }

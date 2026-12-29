@@ -142,7 +142,8 @@ impl Remote {
         let id = window.window_handle().window_id();
         cx.observe_global::<Foreground>(move |this, cx| {
             if cx.global::<Foreground>().0 != id {
-                this.stop_sharing();
+                this.leave_clipboard(id, cx);
+                this.stop_capture();
                 cx.notify();
             }
         })

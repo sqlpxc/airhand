@@ -1085,7 +1085,12 @@ impl ControllerService {
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                if s.tx.view_only() || s.files.paused() {
+                if s.tx.view_only()
+                    || s.files.paused()
+                    || s.clipboard_gate
+                        .as_ref()
+                        .is_some_and(|g| !g.lock().unwrap().enabled())
+                {
                     return Ok(());
                 }
                 // 文字取代之前公告的文件
@@ -1217,8 +1222,51 @@ impl ControllerService {
     pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+        if s.clipboard_gate
+            .as_ref()
+            .is_some_and(|g| !g.lock().unwrap().enabled())
+        {
+            return Err(Problem::NoSession);
+        }
         s.files.offer(provider);
         Ok(())
+    }
+
+    /// Release the native clipboard lease on focus transfer. File replies for
+    /// this one copy can still arrive; no local files remain readable by B.
+    pub fn detach_clipboard_files(&self, sid: u32) -> Option<RemoteOffer> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let s = sessions.get(&sid)?;
+        let mut gate = s.clipboard_gate.as_ref()?.lock().unwrap();
+        if !gate.enabled() {
+            return None;
+        }
+        gate.set(false);
+        let offer = s.remote.lock().unwrap().take();
+        s.files.detach_copy(offer)
+    }
+
+    /// An explicit action in a second, interactive desktop window. No
+    /// provider is constructed from filenames supplied by another machine.
+    pub fn forward_clipboard_files(&self, sid: u32, copy: RemoteOffer) -> bool {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let Some(s) = sessions.get(&sid) else {
+            return false;
+        };
+        let Some(gate) = &s.clipboard_gate else {
+            return false;
+        };
+        let mut gate = gate.lock().unwrap();
+        if !gate.enabled() || s.tx.view_only() || s.terminal || s.files.paused() {
+            return false;
+        }
+        // Don't let slow metadata for the last local copy overwrite this one.
+        gate.set(true);
+        if s.files.forward_copy(copy).is_none() {
+            return false;
+        }
+        s.files.remote_cleared();
+        true
     }
 
     /// 被控端剪贴板里最新的文件（网页版、Android：界面收到 [`SessionEvent::ClipboardFiles`] 之后从这里取）。

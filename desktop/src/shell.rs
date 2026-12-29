@@ -176,6 +176,10 @@ impl Shell {
         };
         #[cfg(target_os = "macos")]
         management::mac_startup(hub.clone());
+        #[cfg(target_os = "linux")]
+        if mode.install == Installation::SystemPackage {
+            management::linux_startup(&hub);
+        }
         let tx = request.clone();
         let updater = updater::start(
             updates.clone(),

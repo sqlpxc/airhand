@@ -165,13 +165,33 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider, false)
+        serve::offer(&self.0, serve::Source::Local(provider), false)
+    }
+
+    /// On a desktop window switch revoke all published local files and
+    /// platform readers. Never pass on a bitmap, a stale offer or a path on A.
+    pub(crate) fn detach_copy(&self, offer: Option<RemoteOffer>) -> Option<RemoteOffer> {
+        if let Some(copy) = offer.and_then(|o| o.detach(&self.0)) {
+            serve::close(&self.0);
+            self.0.pending.send_replace(None);
+            Some(copy)
+        } else {
+            self.set_clipboard_enabled(false);
+            None
+        }
+    }
+
+    pub(crate) fn forward_copy(&self, copy: RemoteOffer) -> Option<u32> {
+        if !copy.can_forward_to(&self.0) {
+            return None;
+        }
+        serve::offer(&self.0, serve::Source::Forward(copy), false)
     }
 
     /// 复制的是图片本身。与普通文件走相同的加密、流控和中转限额，但不用临时文件。
     pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
         let image = image::Png::new(png)?;
-        serve::offer(&self.0, Arc::new(image), true)
+        serve::offer(&self.0, serve::Source::Local(Arc::new(image)), true)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）

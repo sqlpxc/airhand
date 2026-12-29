@@ -34,6 +34,15 @@ fn with_portal(
     devices: u32,
     test: impl FnOnce(&DBusConnection, Receiver<(String, Dict)>, Sender<EisReply>),
 ) {
+    with_sources(devices, MONITOR, MONITOR, test);
+}
+
+fn with_sources(
+    devices: u32,
+    available: u32,
+    returned: u32,
+    test: impl FnOnce(&DBusConnection, Receiver<(String, Dict)>, Sender<EisReply>),
+) {
     let mut daemon = Daemon(
         Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
@@ -65,6 +74,7 @@ fn with_portal(
                 <property name="version" type="u" access="read"/>
                 <property name="AvailableDeviceTypes" type="u" access="read"/>
                 <property name="AvailableCursorModes" type="u" access="read"/>
+                <property name="AvailableSourceTypes" type="u" access="read"/>
                 <method name="CreateSession"><arg type="a{{sv}}"/><arg direction="out" type="o"/></method>
                 <method name="{select}"><arg type="o"/><arg type="a{{sv}}"/><arg direction="out" type="o"/></method>
                 <method name="Start"><arg type="o"/><arg type="s"/><arg type="a{{sv}}"/><arg direction="out" type="o"/></method>
@@ -85,6 +95,7 @@ fn with_portal(
                     "Start" => {
                         let n = seq.fetch_add(1, Ordering::Relaxed);
                         let props = Dict::from([
+                            ("source_type".into(), returned.to_variant()),
                             ("mapping_id".into(), "right".to_variant()),
                             ("size".into(), (2304, 1440).to_variant()),
                         ]);
@@ -128,8 +139,12 @@ fn with_portal(
                 let _ = bus.emit_signal(sender, &path, "org.freedesktop.portal.Request",
                     "Response", Some(&(0u32, result).to_variant()));
             })
-            .property(|_, _, _, _, name| {
-                (if name == "version" { 4u32 } else { KEYBOARD | POINTER }).to_variant()
+            .property(move |_, _, _, _, name| {
+                match name {
+                    "version" => 4u32,
+                    "AvailableSourceTypes" => available,
+                    _ => KEYBOARD | POINTER,
+                }.to_variant()
             })
             .build().unwrap();
         }
@@ -150,7 +165,13 @@ fn portal_remote_requires_an_fd_list() {
     with_portal(0, |bus, _, _| {
         let (closed, _rx) = mpsc::unbounded_channel();
         let started = glib::MainContext::new()
-            .block_on(share(bus, closed, true, None))
+            .block_on(share(
+                bus,
+                closed,
+                true,
+                None,
+                &mut Attempt::new(Mode::Portal, None),
+            ))
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -164,6 +185,32 @@ fn portal_remote_requires_an_fd_list() {
 #[ignore = "requires dbus-daemon"]
 fn portal_restore() {
     with_portal(KEYBOARD, |bus, calls, _| restore(bus, calls));
+}
+
+#[test]
+#[ignore = "requires dbus-daemon"]
+fn portal_virtual_monitor() {
+    for (available, returned, accepted) in [(1, 1, false), (5, 1, false), (5, 4, true)] {
+        with_sources(0, available, returned, |bus, calls, _| {
+            let (closed, _rx) = mpsc::unbounded_channel();
+            let mut attempt = Attempt::new(Mode::Virtual, None);
+            let result =
+                glib::MainContext::new().block_on(share(bus, closed, true, None, &mut attempt));
+            assert_eq!(matches!(result, Ok(Some(_))), accepted);
+            if !accepted {
+                assert_eq!(attempt.info.phase, Approval::VirtualUnavailable);
+            }
+            if available & VIRTUAL_MONITOR != 0 {
+                let (method, options) = calls.try_recv().unwrap();
+                assert_eq!(method, "SelectSources");
+                assert_eq!(options["types"].get::<u32>(), Some(4));
+                assert_eq!(options["multiple"].get::<bool>(), Some(false));
+                assert!(!options.contains_key("persist_mode"));
+                assert!(!options.contains_key("restore_token"));
+            }
+            assert!(calls.try_recv().is_err(), "unexpected fallback or retry");
+        });
+    }
 }
 
 fn restore(bus: &DBusConnection, calls: Receiver<(String, Dict)>) {
@@ -181,31 +228,46 @@ fn restore(bus: &DBusConnection, calls: Receiver<(String, Dict)>) {
     )
     .unwrap();
     let context = glib::MainContext::new();
-    for (view_only, remember, expected) in [
-        (false, false, None),
-        (false, true, None),
-        (true, true, None),
-        (false, true, Some(format!("{DESKTOP}_1"))),
-        (true, true, Some(format!("{CAST}_0"))),
-        (false, true, Some(format!("{DESKTOP}_2"))),
+    for (view_only, remember, expected, end) in [
+        (false, false, None, None),
+        (false, true, None, None),
+        (true, true, None, None),
+        (false, true, Some(format!("{DESKTOP}_1")), Some(End::Lost)),
+        (true, true, Some(format!("{CAST}_0")), None),
+        (
+            false,
+            true,
+            Some(format!("{DESKTOP}_2")),
+            Some(End::Revoked),
+        ),
+        (false, true, None, None),
     ] {
         let (closed, _rx) = mpsc::unbounded_channel();
-        let Started {
-            session,
-            grant,
-            eis,
-        } = context
+        let mut attempt = Attempt::new(
+            if remember {
+                Mode::Remember
+            } else {
+                Mode::Portal
+            },
+            None,
+        );
+        let Started { session, eis } = context
             .block_on(share(
                 bus,
                 closed,
                 view_only,
                 remember.then_some(("home:4433".to_owned(), key)),
+                &mut attempt,
             ))
             .unwrap()
             .unwrap();
         assert!(eis.is_none());
         assert_eq!(session.devices, if view_only { 0 } else { KEYBOARD });
-        assert_eq!(grant.is_some(), remember);
+        assert_eq!(attempt.grant.is_some(), remember);
+        if remember {
+            assert_eq!(attempt.info.phase, Approval::Saved);
+            assert_eq!(attempt.info.restoring, expected.is_some());
+        }
         let options = |method| {
             let (name, options) = calls.try_recv().unwrap();
             assert_eq!(name, method);
@@ -225,6 +287,9 @@ fn restore(bus: &DBusConnection, calls: Receiver<(String, Dict)>) {
             check(options("SelectDevices"), remember);
         }
         check(options("SelectSources"), remember && view_only);
+        if let Some(reason) = end {
+            attempt.ended(reason);
+        }
     }
     config::TEST_PATH.with(|p| *p.borrow_mut() = None);
 }
@@ -240,7 +305,16 @@ fn portal_eis() {
         glib::MainContext::new().block_on(async {
             let start = || async {
                 let (closed, _rx) = mpsc::unbounded_channel();
-                let started = share(bus, closed, false, None).await.unwrap().unwrap();
+                let started = share(
+                    bus,
+                    closed,
+                    false,
+                    None,
+                    &mut Attempt::new(Mode::Portal, None),
+                )
+                .await
+                .unwrap()
+                .unwrap();
                 assert_eq!(calls.try_recv().unwrap().0, "SelectDevices");
                 assert_eq!(calls.try_recv().unwrap().0, "SelectSources");
                 let (call, options) = calls.try_recv().unwrap();

@@ -60,6 +60,10 @@ pub(super) struct ClipboardGate {
 }
 
 impl ClipboardGate {
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub(super) fn set(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.invalidate();
@@ -121,8 +125,10 @@ impl LocalClipboard {
         }
     }
 
-    pub(super) fn apply_files(&self, offer: RemoteOffer) {
-        if self.gate.lock().unwrap().enabled {
+    pub(super) fn apply_files(&self, offer: RemoteOffer, remote: &Mutex<Option<RemoteOffer>>) {
+        let gate = self.gate.lock().unwrap();
+        if gate.enabled {
+            *remote.lock().unwrap() = Some(offer.clone());
             self.adapter.lock().unwrap().apply_files(offer);
         } else {
             offer.ready();
@@ -145,6 +151,13 @@ impl LocalClipboard {
                 let gate = self.gate.lock().unwrap();
                 (!files.paused() && gate.can_publish(generation)).then_some(gate)
             };
+            // A local copy supersedes the previous remote selection even
+            // while slow directory metadata is still being prepared.
+            if let Some(_guard) = permission() {
+                files.remote_cleared();
+            } else {
+                continue;
+            }
             match clip {
                 Clip::Text(text) => {
                     let Some(_guard) = permission() else { continue };
@@ -156,9 +169,6 @@ impl LocalClipboard {
                     files.offer_image(png);
                 }
                 Clip::Files(paths) => {
-                    if permission().is_none() {
-                        continue;
-                    }
                     let local = tokio::task::spawn_blocking(move || LocalFs::new(&paths)).await;
                     if let Ok(local) = local
                         && !local.is_empty()

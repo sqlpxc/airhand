@@ -1,5 +1,13 @@
 //! 本机窗口和托盘共用的管理操作。只供本机用户调用，不走控制端连接。
 
+#[cfg(target_os = "linux")]
+mod autostart;
+
+#[cfg(target_os = "linux")]
+pub fn linux_startup(hub: &StatusHub) {
+    autostart::update(hub, None);
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -83,12 +91,12 @@ pub enum Action {
     SetPreventSleep {
         on: bool,
     },
-    /// 开机 / 登录时自动启动（Windows、macOS）
+    /// 开机 / 登录时自动启动
     SetAutostart {
         on: bool,
     },
-    /// macOS：打开“设置 → 通用”或从系统设置切回来时，重新读取登录项
-    #[cfg(target_os = "macos")]
+    /// 打开“设置 → 通用”时重新读取登录项
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     RefreshAutostart,
     /// Windows 安装版：启动被控端服务
     StartService,
@@ -158,7 +166,7 @@ pub fn dispatch(h: &Hosting, hub: &StatusHub, action: Action) {
             if runtime::wayland::active() {
                 configure(hub, move |hub| {
                     if config::wayland::set(mode).is_ok() {
-                        hub.send_modify(|_| {});
+                        hub.send_modify(|s| s.wayland_diagnostic = None);
                     } else {
                         warn!("can't save the Wayland sharing mode");
                     }
@@ -196,7 +204,19 @@ pub fn dispatch(h: &Hosting, hub: &StatusHub, action: Action) {
         Action::SetAutostart { on } => set_autostart(h, hub, on),
         #[cfg(target_os = "macos")]
         Action::SetAutostart { on } => macos::set_autostart(hub.clone(), on),
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(target_os = "linux")]
+        Action::SetAutostart { on } => {
+            if hub.borrow().linux_autostart.is_some_and(|v| v.enabled) {
+                autostart::update(hub, Some(on));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        Action::RefreshAutostart => {
+            if hub.borrow().linux_autostart.is_some() {
+                autostart::update(hub, None);
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Action::SetAutostart { .. } => {}
         #[cfg(windows)]
         Action::StartService => {

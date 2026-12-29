@@ -69,6 +69,7 @@ if [[ ${1:-} == --ci ]]; then
   isolated_tests airhand-host \
     runtime::wayland::portal_test::portal_remote_requires_an_fd_list \
     runtime::wayland::portal_test::portal_restore \
+    runtime::wayland::portal_test::portal_virtual_monitor \
     runtime::wayland::portal_test::portal_eis
   step "X11 采集与输入注入（虚拟屏幕 $DISPLAY）"
   isolated_tests airhand-host runtime::capture::x11::tests::x11_capture runtime::input::x11_tests::x11_input

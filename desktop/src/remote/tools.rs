@@ -3,6 +3,7 @@
 use super::*;
 use crate::gaming::{Gamepads, MouseLock};
 use crate::playback::CaptureDevice;
+use airhand_link::files::RemoteOffer;
 use airhand_player::microphone::Microphone;
 use airhand_proto::session::{GamepadSupport, MicState};
 use gpui_kit::component::{Disableable, Sizable};
@@ -17,6 +18,41 @@ pub(super) use menu::{button, caption, command, divider, grid, link, section_lab
 pub(super) enum GameInput {
     Pads,
     Mouse,
+}
+
+// Only metadata lives here. Do not broadcast a list to every connected
+// computer, or republish OS virtual paths as if they were local files.
+struct Selection {
+    from: WindowId,
+    device: String,
+    copy: RemoteOffer,
+    since: std::time::Instant,
+    sent: bool,
+    _expiry: Task<()>,
+}
+
+impl Drop for Selection {
+    fn drop(&mut self) {
+        if !self.sent {
+            self.copy.discard();
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionCopy(Option<Selection>);
+impl Global for SessionCopy {}
+
+impl SessionCopy {
+    const LIFETIME: std::time::Duration = std::time::Duration::from_secs(120);
+
+    fn pending(cx: &App) -> Option<&Selection> {
+        let s = cx.try_global::<Self>()?.0.as_ref()?;
+        (cx.try_global::<Foreground>()?.0 != s.from
+            && s.since.elapsed() < Self::LIFETIME
+            && s.copy.is_current())
+        .then_some(s)
+    }
 }
 
 #[derive(Default)]
@@ -223,6 +259,69 @@ impl Remote {
             clipboard.push(self.clipboard_switch(sid, cx));
         }
         panel = menu::group(panel, tr("剪贴板", "Clipboard"), clipboard);
+        if self.syncing()
+            && self.clipboard_ready()
+            && let Some(selection) = SessionCopy::pending(cx)
+        {
+            let expected = selection.copy.clone();
+            let first = expected.items()[0].name();
+            let summary = format!(
+                "{} · {} {} · {}",
+                selection.device,
+                expected.items().len(),
+                tr("项", "items"),
+                first
+            );
+            panel = panel.child(caption(summary).truncate()).child(
+                help(
+                    command(
+                        cx,
+                        "forward-files",
+                        "files",
+                        tr("复制到此会话", "Copy files here"),
+                        false,
+                    ),
+                    tr(
+                        "仅将上方文件清单发到此电脑，在对方文件夹里粘贴时才传输。",
+                        "Share this list with this computer. Paste in a remote folder to transfer.",
+                    ),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if !w.is_window_active()
+                        || this.sid() != Some(sid)
+                        || !this.syncing()
+                        || !this.clipboard_ready()
+                    {
+                        return;
+                    }
+                    let ok = SessionCopy::pending(cx).is_some_and(|s| s.copy == expected)
+                        && this
+                            .controller
+                            .service
+                            .forward_clipboard_files(sid, expected.clone());
+                    this.notice = Some(
+                        if ok {
+                            if let Some(mut selection) = cx.global_mut::<SessionCopy>().0.take() {
+                                selection.sent = true;
+                            }
+                            tr(
+                                "已复制，请在目标文件夹粘贴并保持两个会话连接。",
+                                "Paste in the destination folder. Keep both sessions connected.",
+                            )
+                        } else {
+                            tr(
+                                "文件清单已失效，请重新复制。",
+                                "File selection expired. Copy again.",
+                            )
+                        }
+                        .into(),
+                    );
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                })),
+            );
+        }
 
         #[cfg(any(windows, target_os = "linux"))]
         actions.extend(self.screen_button(sid, cx));
@@ -394,14 +493,56 @@ impl Remote {
         )
     }
 
+    pub(super) fn leave_clipboard(&mut self, from: WindowId, cx: &mut Context<Self>) {
+        if !self.syncing() {
+            return;
+        }
+        // The compositor can mark B fully occluded and pause its video
+        // before notifying us that C took focus. That is not a revocation
+        // of the control grant under which B already supplied this copy.
+        if self.view_only || !self.access.control_ready(self.launch.mode) {
+            self.disable_clipboard();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.tools.receiving = false;
+        }
+        if let Some(c) = &self.connection {
+            let copy = self.controller.service.detach_clipboard_files(c.info.sid);
+            let _ = c.clipboard.set_enabled(false);
+            if let Some(copy) = copy {
+                let expected = copy.clone();
+                let expiry = cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(SessionCopy::LIFETIME).await;
+                    cx.update(|cx| {
+                        if cx
+                            .try_global::<SessionCopy>()
+                            .and_then(|s| s.0.as_ref())
+                            .is_some_and(|s| s.copy == expected)
+                        {
+                            cx.set_global(SessionCopy::default());
+                        }
+                    });
+                });
+                cx.set_global(SessionCopy(Some(Selection {
+                    from,
+                    device: self.launch.device.title(),
+                    copy,
+                    since: std::time::Instant::now(),
+                    sent: false,
+                    _expiry: expiry,
+                })));
+            }
+        }
+    }
+
     fn disable_clipboard(&mut self) {
         #[cfg(target_os = "macos")]
         {
             self.tools.receiving = false;
         }
-        if let Some(c) = &self.connection
-            && c.clipboard.is_enabled()
-        {
+        if let Some(c) = &self.connection {
             c.sync_clipboard(false);
         }
     }

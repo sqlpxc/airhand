@@ -62,7 +62,11 @@ pub struct Monitor {
 
 /// 列出所有显示器：主显示器排第一，其余按坐标从左到右。没有 RandR 1.5 时把整个屏幕当作一个显示器。
 pub fn monitors(x: &X11) -> Result<Vec<Monitor>> {
-    let (sw, sh) = (x.screen().width_in_pixels, x.screen().height_in_pixels);
+    // setup().roots is frozen at connection time. A RandR hot-unplug can
+    // leave a differently sized X framebuffer with no active monitor. Use
+    // current geometry at layout checks, never query it per captured frame.
+    let geometry = x.conn.get_geometry(x.root())?.reply()?;
+    let (sw, sh) = (geometry.width, geometry.height);
     let mut list = Vec::new();
     if x.has_extension(randr::X11_EXTENSION_NAME)
         && let Ok(v) = x.conn.randr_query_version(1, 5)?.reply()
@@ -92,7 +96,7 @@ pub fn monitors(x: &X11) -> Result<Vec<Monitor>> {
     }
     if list.is_empty() {
         list.push(Monitor {
-            name: "X11".into(),
+            name: "X11 framebuffer".into(),
             x: 0,
             y: 0,
             width: sw,

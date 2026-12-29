@@ -122,6 +122,11 @@ impl DesktopGate {
         &self.server
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn status(&self) -> StatusHub {
+        self.hub.clone()
+    }
+
     pub(super) fn public_key(&self) -> PublicKey {
         *self.identity.public()
     }

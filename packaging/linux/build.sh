@@ -28,6 +28,7 @@ pkg="$stage/debian/airhand"
 install -Dm644 packaging/linux/control "$stage/debian/control"
 install -Dm755 packaging/linux/prerm "$pkg/DEBIAN/prerm"
 install -Dm755 "$binary" "$pkg/usr/bin/airhand"
+install -Dm755 packaging/linux/airhand-headless.sh "$pkg/usr/bin/airhand-headless"
 # Wayland looks for <app_id>.desktop; the final "desktop" in the ID is part of its name.
 app_id=app.airhand.desktop
 install -Dm644 packaging/linux/airhand.desktop "$pkg/usr/share/applications/$app_id.desktop"

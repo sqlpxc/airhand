@@ -23,6 +23,10 @@ pub struct AppStatus {
     /// 为所有用户安装、调试构建直接运行时为 `None`
     #[cfg(windows)]
     pub user_autostart: Option<bool>,
+    #[cfg(target_os = "linux")]
+    pub linux_autostart: Option<AutostartView>,
+    #[cfg(target_os = "linux")]
+    pub wayland_diagnostic: Option<crate::runtime::wayland::Diagnostic>,
     /// macOS：登录时自动启动（见 [`crate::login_item`]）。不是从 App 运行（开发时直接运行可执行文件）、
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
@@ -360,13 +364,15 @@ pub struct HostView {
     #[cfg(windows)]
     pub lan_firewall: Option<crate::winsvc::firewall::Status>,
     pub controllers: Vec<ControllerView>,
-    /// 开机 / 登录时自动启动。`None`：这里没有这一项（Linux、调试构建）
+    /// 开机 / 登录时自动启动。`None`：这里没有这一项（例如便携版）
     pub autostart: Option<AutostartView>,
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
     pub view_only: Option<bool>,
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
+    #[cfg(target_os = "linux")]
+    pub wayland_diagnostic: Option<crate::runtime::wayland::Diagnostic>,
     pub terminals: Vec<LocalTerm>,
     pub usb_keyboard_mouse: Option<bool>,
     pub virtual_display_gpu: Option<String>,
@@ -477,6 +483,8 @@ impl HostView {
             view_only: h.view_only,
             #[cfg(target_os = "linux")]
             wayland_mode: crate::runtime::wayland::active().then(crate::config::wayland::current),
+            #[cfg(target_os = "linux")]
+            wayland_diagnostic: st.wayland_diagnostic,
             terminals: if runtime == HostRuntime::Running {
                 h.terminals.clone()
             } else {
@@ -525,7 +533,12 @@ fn autostart(st: &AppStatus) -> Option<AutostartView> {
     })
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn autostart(st: &AppStatus) -> Option<AutostartView> {
+    st.linux_autostart
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn autostart(_: &AppStatus) -> Option<AutostartView> {
     None
 }

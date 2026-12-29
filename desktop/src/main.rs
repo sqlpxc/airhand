@@ -36,12 +36,20 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(code);
     }
     if let Some(arg) = std::env::args_os().nth(1) {
+        #[cfg(target_os = "linux")]
+        if arg == "--serve" && std::env::args_os().len() == 2 {
+            return airhand_host::console::run();
+        }
         if arg == "--version" {
             println!("Airhand {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         if arg == "--help" {
             println!("airhand [--controller | --host [--background] | --version]");
+            #[cfg(target_os = "linux")]
+            println!(
+                "airhand --serve (interactive host) · airhand-headless x11|wayland [WIDTHxHEIGHT]"
+            );
             return Ok(());
         }
     }

@@ -53,7 +53,8 @@ class Packaging(unittest.TestCase):
                     if "run" in step:
                         script = re.sub(r"\$\{\{.*?\}\}", "value", step["run"])
                         subprocess.run(["bash", "-n"], input=script.encode(), check=True)
-        for path in ["packaging/linux/build.sh", "packaging/macos/build.sh", "tools/linux-test.sh",
+        for path in ["packaging/linux/build.sh", "packaging/linux/airhand-headless.sh",
+                     "packaging/macos/build.sh", "tools/linux-test.sh",
                      *(ROOT / ".github/scripts").glob("*.sh")]:
             subprocess.run(["bash", "-n", path], cwd=ROOT, check=True)
         subprocess.run(["sh", "-n", "packaging/linux/prerm"], cwd=ROOT, check=True)
@@ -214,9 +215,9 @@ esac""")
             self.assertIn("libc6", field("Depends"))  # from /bin/true, not the hand-written control
             extracted = root / "unpacked"
             subprocess.run(["dpkg-deb", "--raw-extract", deb, extracted], check=True)
-            self.assertEqual({p.name for p in (extracted / "usr/bin").iterdir()}, {"airhand"})
+            self.assertEqual({p.name for p in (extracted / "usr/bin").iterdir()}, {"airhand", "airhand-headless"})
             self.assertEqual({p.name for p in (extracted / "DEBIAN").iterdir()}, {"control", "prerm"})
-            for name in ["usr/bin/airhand", "DEBIAN/prerm"]:
+            for name in ["usr/bin/airhand", "usr/bin/airhand-headless", "DEBIAN/prerm"]:
                 self.assertTrue(os.access(extracted / name, os.X_OK))
             self.assertEqual((extracted / "usr/bin/airhand").read_bytes(), Path("/bin/true").read_bytes())
             for name in [f"applications/{APP_ID}.desktop", "icons/hicolor/128x128/apps/airhand.png",
