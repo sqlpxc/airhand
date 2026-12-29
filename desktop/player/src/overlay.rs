@@ -130,6 +130,9 @@ impl crate::Frame {
             }
             crate::Pixels::Cpu(_) => None,
             crate::Pixels::Gpu(frame) => frame.overlay_colors(overlay),
+            // Never map a decoder surface just for decorative blur.
+            #[cfg(target_os = "linux")]
+            crate::Pixels::Dma(_) => None,
         }
     }
 }

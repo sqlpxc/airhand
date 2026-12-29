@@ -1,5 +1,6 @@
 //! A live, one-picture-at-a-time GStreamer pipeline. On X11 try a strict GL
-//! path first. Keep system memory as a separate retry, never an implicit upload.
+//! path first. Wayland can request linear NV12 DMA-BUF. Keep system memory
+//! as a separate retry, never an implicit upload.
 #![deny(unsafe_code)]
 
 pub mod x11;
@@ -109,7 +110,84 @@ fn candidates(format: Format, width: u32, height: u32) -> Vec<gst::ElementFactor
 
 pub(crate) struct Decoder {
     live: Live,
-    remaining: std::vec::IntoIter<(gst::ElementFactory, bool)>,
+    remaining: std::vec::IntoIter<(gst::ElementFactory, Output)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
+    Memory,
+    Gl,
+    Dma,
+}
+
+// No modifier suffix means DRM_FORMAT_MOD_LINEAR. Do not try to read a
+// hardware-specific tiling layout as ordinary NV12 on fallback or mirrors.
+fn dma_caps() -> gst::Caps {
+    gst::Caps::builder("video/x-raw")
+        .features(["memory:DMABuf"])
+        .field("format", "DMA_DRM")
+        .field("drm-format", "NV12")
+        .build()
+}
+
+#[derive(Clone)]
+pub(crate) struct DmaFrame {
+    pub(crate) sample: gst::Sample,
+    width: u32,
+    height: u32,
+}
+
+impl DmaFrame {
+    fn wrap(sample: gst::Sample, width: u32, height: u32) -> Result<Frame> {
+        let caps = sample.caps().context("missing DMA-BUF caps")?;
+        ensure!(
+            caps.is_subset(&dma_caps()),
+            "non-linear or unsupported DMA-BUF"
+        );
+        let buffer = sample.buffer_owned().context("missing DMA-BUF")?;
+        let meta = buffer
+            .meta::<gstreamer_video::VideoMeta>()
+            .context("missing plane layout")?;
+        ensure!(
+            meta.format() == VideoFormat::Nv12
+                && meta.n_planes() == 2
+                && (meta.width(), meta.height()) == (width, height)
+                && buffer.meta::<VideoCropMeta>().is_none()
+                && !buffer.flags().contains(gst::BufferFlags::CORRUPTED),
+            "invalid DMA-BUF picture"
+        );
+        // Preserve colorimetry and VideoMeta for an explicit fallback
+        // readback. The sample retains every plane, without mapping them.
+        let mut raw = caps.to_owned();
+        let s = raw
+            .make_mut()
+            .structure_mut(0)
+            .context("empty DMA-BUF caps")?;
+        s.remove_field("drm-format");
+        s.set("format", "NV12");
+        let info = VideoInfo::from_caps(&raw)?;
+        ensure!(
+            (info.width(), info.height()) == (width, height),
+            "DMA-BUF size mismatch"
+        );
+        let sample = gst::Sample::builder().caps(&raw).buffer(&buffer).build();
+        let frame = Self {
+            sample,
+            width,
+            height,
+        };
+        crate::wayland::planes(&frame)?;
+        Ok(Frame {
+            width,
+            height,
+            pixels: Pixels::Dma(frame),
+            ticket: None,
+        })
+    }
+
+    pub(crate) fn into_rgba(self) -> Result<Vec<u8>> {
+        read_frame(&self.sample, self.width, self.height)?.into_rgba()
+    }
 }
 
 fn gl_caps(format: &str) -> gst::Caps {
@@ -202,11 +280,18 @@ impl Decoder {
                 && factory.has_type(gst::ElementFactoryType::HARDWARE)
                 && factory.can_src_any_caps(&gl_caps("NV12"))
             {
-                choices.push((factory.clone(), true));
+                choices.push((factory.clone(), Output::Gl));
+            } else if gpu
+                && !gl
+                && std::env::var_os("WAYLAND_DISPLAY").is_some()
+                && factory.has_type(gst::ElementFactoryType::HARDWARE)
+                && factory.can_src_any_caps(&dma_caps())
+            {
+                choices.push((factory.clone(), Output::Dma));
             }
             // CUDA/GL interop may not be available even when the driver
             // advertises GLMemory. Retry that hardware decoder without GL.
-            choices.push((factory, false));
+            choices.push((factory, Output::Memory));
         }
         let mut remaining = choices.into_iter();
         let live = Live::open_next(&mut remaining, format, width, height)?;
@@ -249,6 +334,7 @@ struct Live {
     src: AppSrc,
     sink: AppSink,
     gl: Option<gst::Element>,
+    dma: bool,
     format: Format,
     width: u32,
     height: u32,
@@ -257,15 +343,15 @@ struct Live {
 
 impl Live {
     fn open_next(
-        factories: &mut impl Iterator<Item = (gst::ElementFactory, bool)>,
+        factories: &mut impl Iterator<Item = (gst::ElementFactory, Output)>,
         format: Format,
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        for (factory, gl) in factories {
-            match Self::open(&factory, format, width, height, gl) {
+        for (factory, path) in factories {
+            match Self::open(&factory, format, width, height, path) {
                 Ok(live) => {
-                    tracing::debug!(factory = %factory.name(), gl, "GStreamer video decoder");
+                    tracing::debug!(factory = %factory.name(), ?path, "GStreamer video decoder");
                     return Ok(live);
                 }
                 Err(e) => tracing::debug!(factory = %factory.name(), "cannot open decoder: {e:#}"),
@@ -279,7 +365,7 @@ impl Live {
         format: Format,
         width: u32,
         height: u32,
-        gl: bool,
+        path: Output,
     ) -> Result<Self> {
         let src = AppSrc::builder()
             .caps(&format.input_caps())
@@ -306,7 +392,12 @@ impl Live {
                 decode.set_property_from_value(name, &value);
             }
         }
-        let (convert, output) = if gl {
+        let gl = path == Output::Gl;
+        let dma = path == Output::Dma;
+        let (convert, output) = if dma {
+            // No videoconvert or glupload on the export path.
+            (gst::ElementFactory::make("identity").build()?, dma_caps())
+        } else if gl {
             let convert = gst::ElementFactory::make("glcolorconvert").build()?;
             (convert, gl_caps("RGBA"))
         } else {
@@ -357,6 +448,7 @@ impl Live {
             src,
             sink,
             gl: gl.then_some(convert),
+            dma,
             format,
             width,
             height,
@@ -398,6 +490,7 @@ impl Live {
                         }
                         GpuFrame::wrap(sample, gl, self.width, self.height)?
                     }
+                    None if self.dma => DmaFrame::wrap(sample, self.width, self.height)?,
                     None => read_frame(&sample, self.width, self.height)?,
                 };
                 self.started = true;
@@ -624,6 +717,38 @@ mod tests {
     }
 
     #[test]
+    fn dma_negotiation_requires_linear_nv12_and_real_plane_fds() {
+        gst::init().unwrap();
+        let mut caps = dma_caps();
+        let s = caps.make_mut().structure_mut(0).unwrap();
+        s.set("width", 4i32);
+        s.set("height", 4i32);
+        let mut buffer = gst::Buffer::from_mut_slice(vec![0u8; 24]);
+        VideoMeta::add_full(
+            buffer.get_mut().unwrap(),
+            VideoFrameFlags::empty(),
+            VideoFormat::Nv12,
+            4,
+            4,
+            &[0, 16],
+            &[4, 4],
+        )
+        .unwrap();
+        let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+        let error = DmaFrame::wrap(sample, 4, 4).err().unwrap();
+        assert!(error.to_string().contains("not a DMA-BUF"), "{error:#}");
+        for invalid in ["NV12:0x0100000000000002", "XR24"] {
+            caps.make_mut()
+                .structure_mut(0)
+                .unwrap()
+                .set("drm-format", invalid);
+            let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
+            let error = DmaFrame::wrap(sample, 4, 4).err().unwrap();
+            assert!(error.to_string().contains("non-linear"), "{error:#}");
+        }
+    }
+
+    #[test]
     fn rgba_respects_meta_stride_offset_and_crop() {
         gst::init().unwrap();
         let caps = VideoInfo::builder(VideoFormat::Rgba, 3, 2)
@@ -726,8 +851,9 @@ mod tests {
             return;
         };
         let mut decoder = Decoder {
-            live: Live::open(&factory, format, 320, 240, false).unwrap(),
-            remaining: vec![(factory.clone(), false), (factory, false)].into_iter(),
+            live: Live::open(&factory, format, 320, 240, Output::Memory).unwrap(),
+            remaining: vec![(factory.clone(), Output::Memory), (factory, Output::Memory)]
+                .into_iter(),
         };
         decoder.live.src.end_of_stream().unwrap();
         // Some encoders omit the optional two-byte temporal delimiter.
@@ -774,7 +900,7 @@ mod tests {
                 assert!(available);
             }
             let software = |width, height| Decoder {
-                live: Live::open(&factory, format, width, height, false).unwrap(),
+                live: Live::open(&factory, format, width, height, Output::Memory).unwrap(),
                 remaining: Default::default(),
             };
             check_pictures(software(320, 240), key, delta);

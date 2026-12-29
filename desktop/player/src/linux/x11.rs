@@ -22,7 +22,10 @@ fn x11_session() -> bool {
         && std::env::var_os("GST_GL_WINDOW").is_none_or(|s| s == "x11")
 }
 
-pub(super) fn available() -> bool {
+pub fn available() -> bool {
+    if gst::init().is_err() {
+        return false;
+    }
     x11_session()
         && ["glcolorconvert", "glimagesinkelement"]
             .iter()

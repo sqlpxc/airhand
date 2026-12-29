@@ -466,7 +466,17 @@ impl Remote {
         self.connection = Some(connection);
         // The prompt uses glass, but video and terminals must not composite
         // the desktop or give up subpixel text during a live session.
-        window.set_background_appearance(WindowBackgroundAppearance::Opaque);
+        let appearance = WindowBackgroundAppearance::Opaque;
+        #[cfg(target_os = "linux")]
+        let appearance = if matches!(
+            raw_window_handle::HasWindowHandle::window_handle(window).map(|h| h.as_raw()),
+            Ok(raw_window_handle::RawWindowHandle::Wayland(_))
+        ) {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            appearance
+        };
+        window.set_background_appearance(appearance);
         self.phase = Phase::Live;
         self.view_only = self.launch.mode == ConnectionMode::Watch;
         self.refresh_visibility(None);
@@ -1090,12 +1100,46 @@ impl Render for Remote {
         // keep its drag region and window controls on the overlay as well.
         #[cfg(windows)]
         let caption = caption.map(deferred);
-        column()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(rgb(0x101420))
-            .text_color(white())
+        let mut root = column().relative().size_full().overflow_hidden();
+        // The Wayland video is *below* this window. Only the fitted tile
+        // is transparent. Keep the bars and caption opaque, with the same
+        // integer logical edges used to place the subsurface.
+        #[cfg(target_os = "linux")]
+        let underlay = self.surfaces[0]
+            .as_ref()
+            .filter(|s| s.underlay_visible())
+            .and(self.tiles[0]);
+        #[cfg(not(target_os = "linux"))]
+        let underlay: Option<VideoRect> = None;
+        if let Some(tile) = underlay {
+            let [x, y, w, h] = tile.pixels(1.);
+            let size = window.viewport_size();
+            let (width, height) = (
+                size.width.as_f32().ceil() as i32,
+                size.height.as_f32().ceil() as i32,
+            );
+            for [left, top, width, height] in [
+                [0, 0, width, y],
+                [0, y + h, width, height - y - h],
+                [0, y, x, h],
+                [x + w, y, width - x - w, h],
+            ] {
+                if width > 0 && height > 0 {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(left as f32))
+                            .top(px(top as f32))
+                            .w(px(width as f32))
+                            .h(px(height as f32))
+                            .bg(rgb(0x101420)),
+                    );
+                }
+            }
+        } else {
+            root = root.bg(rgb(0x101420));
+        }
+        root.text_color(white())
             .text_size(px(14.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {

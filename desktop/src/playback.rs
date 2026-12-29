@@ -177,6 +177,8 @@ impl PictureSlot {
 
 pub struct Surface {
     presenter: Option<native::Presenter>,
+    #[cfg(target_os = "linux")]
+    underlay: Option<airhand_player::wayland::Presenter>,
     #[cfg(windows)]
     layer: Option<composition::Layer>,
     pub picture: Option<Picture>,
@@ -187,7 +189,7 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(window: &Window) -> Self {
+    pub fn new(window: &Window, _single_fit: bool) -> Self {
         #[cfg(windows)]
         let layer = composition::Layer::new(window)
             .map_err(|e| tracing::debug!("using HWND video fallback: {e:#}"))
@@ -222,8 +224,36 @@ impl Surface {
                         .ok()
                 })
         };
+        #[cfg(target_os = "linux")]
+        let underlay = if _single_fit
+            && std::env::var_os("AIRHAND_VIDEO_READBACK").as_deref() != Some("1".as_ref())
+        {
+            use raw_window_handle::{
+                HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+            };
+            match (
+                window.display_handle(),
+                HasWindowHandle::window_handle(window),
+            ) {
+                (Ok(display), Ok(view)) => match (display.as_raw(), view.as_raw()) {
+                    (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) => {
+                        // SAFETY: the view owns this presenter. Its drop
+                        // retires even the worker's sink before GPUI exits.
+                        unsafe { airhand_player::wayland::Presenter::new(d, w) }
+                            .map_err(|e| tracing::debug!("using GPUI on Wayland: {e:#}"))
+                            .ok()
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
         Self {
             presenter,
+            #[cfg(target_os = "linux")]
+            underlay,
             #[cfg(windows)]
             layer,
             picture: None,
@@ -231,6 +261,41 @@ impl Surface {
             placed: None,
             glass: Glass::default(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn underlay_visible(&self) -> bool {
+        self.underlay.is_some() && self.picture.as_ref().is_some_and(|p| p.image.is_none())
+    }
+
+    // A subsurface isn't clipped by GPUI. Retire it before switching to
+    // a layout that would require clipping, even on a static picture.
+    #[cfg(target_os = "linux")]
+    pub fn position_underlay(&mut self, rect: Option<[i32; 4]>, cx: &mut gpui_kit::App) -> bool {
+        let Some(presenter) = &mut self.underlay else {
+            return false;
+        };
+        if self.picture.is_none() {
+            return false;
+        }
+        if let Some(driver) = presenter.take_driver() {
+            cx.spawn(async move |cx| {
+                while let Some(delay) = driver.tick() {
+                    cx.background_executor().timer(delay).await;
+                }
+            })
+            .detach();
+        }
+        if !rect.is_some_and(|r| presenter.place(r)) {
+            let lost = self.underlay_visible();
+            self.underlay = None;
+            self.placed = None;
+            if lost {
+                self.picture = None;
+            }
+            return lost;
+        }
+        false
     }
 
     /// True once when losing a native-only picture. A static host will not
@@ -273,6 +338,10 @@ impl Surface {
                 layer.hide();
             }
         }
+        #[cfg(target_os = "linux")]
+        if self.underlay_visible() {
+            return false;
+        }
         if self.presenter.is_none() && self.picture.as_ref().is_some_and(|p| p.image.is_none()) {
             self.picture = None;
             return true;
@@ -297,10 +366,13 @@ impl Surface {
     }
 
     pub fn receive(&mut self, slot: Arc<PictureSlot>, window: &mut Window) {
-        if let Some(picture) = self.pending.take(&slot)
-            && (picture.image.is_some() || self.presenter.is_some())
-        {
-            self.replace(Some(picture), window);
+        if let Some(picture) = self.pending.take(&slot) {
+            let native = self.presenter.is_some();
+            #[cfg(target_os = "linux")]
+            let native = native || self.underlay.is_some();
+            if picture.image.is_some() || native {
+                self.replace(Some(picture), window);
+            }
         }
     }
 
@@ -323,6 +395,8 @@ impl Surface {
 
     fn output(&self, stream: u8, tx: Updates) -> impl Fn(Frame) + Send + 'static + use<> {
         let sink = self.presenter.as_ref().map(|p| p.sink());
+        #[cfg(target_os = "linux")]
+        let wayland = self.underlay.as_ref().map(|p| p.sink());
         #[cfg(not(windows))]
         let sampler = self.glass.sampler.clone();
         let pending = self.pending.clone();
@@ -333,28 +407,31 @@ impl Surface {
             if sink.is_some() {
                 sampler.offer(&frame);
             }
-            let frame = match &sink {
-                Some(sink) => match sink.submit(frame) {
-                    Ok(()) => {
-                        let size = Some((width, height));
-                        if last_native_size.get() != size
-                            && pending.post(
-                                &tx,
-                                stream,
-                                Picture {
-                                    width,
-                                    height,
-                                    image: None,
-                                },
-                            )
-                        {
-                            last_native_size.set(size);
-                        }
-                        return;
+            let result = match &sink {
+                Some(sink) => sink.submit(frame),
+                #[cfg(target_os = "linux")]
+                None if wayland.is_some() => wayland.as_ref().unwrap().submit(frame),
+                None => Err(frame),
+            };
+            let frame = match result {
+                Ok(()) => {
+                    let size = Some((width, height));
+                    if last_native_size.get() != size
+                        && pending.post(
+                            &tx,
+                            stream,
+                            Picture {
+                                width,
+                                height,
+                                image: None,
+                            },
+                        )
+                    {
+                        last_native_size.set(size);
                     }
-                    Err(frame) => frame,
-                },
-                None => frame,
+                    return;
+                }
+                Err(frame) => frame,
             };
             last_native_size.set(None);
             if let Err(e) = frame.deliver_rgba(|rgba| {
@@ -435,6 +512,9 @@ impl Media {
             .get(stream as usize)
             .ok_or_else(|| anyhow::anyhow!("invalid video stream {stream}"))?;
         let gpu = surface.presenter.is_some();
+        #[cfg(target_os = "linux")]
+        let gpu = (gpu && airhand_player::x11::available())
+            || surface.underlay.as_ref().is_some_and(|p| p.dma);
         let recover = self.tx.clone();
         let recovery_slot = surface.pending.clone();
         let unsupported = self.tx.clone();
@@ -671,6 +751,8 @@ mod tests {
         let (media, Inbox { rx, .. }) = Media::channel(4);
         let surface = || Surface {
             presenter: None,
+            #[cfg(target_os = "linux")]
+            underlay: None,
             #[cfg(windows)]
             layer: None,
             picture: None,

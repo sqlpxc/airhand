@@ -97,7 +97,7 @@ Windows 的[设置 → 组件](../docs/usage.zh-CN.md#本机组件)按需管理 
 
 - Windows：Media Foundation 的 DXVA 纹理和 D3D11 翻转交换链共享设备。呈现线程保留样本租约，按纹理数组切片、裁切和色彩空间直接 `VideoProcessorBlt` 到后缓冲。RIV 的无损底图由 CPU 解码，更新时上传；视频窗口复用缓存的底图，在 GPU 合成。`AIRHAND_VIDEO_READBACK=1` 可强制使用 CPU 可读帧排障，不等于关闭硬件解码。
 - macOS：VideoToolbox 保留 NV12 `CVPixelBuffer`，用 `CVMetalTextureCache` 直接采样两平面。初始布局、窗口式 RIV 合成或 Metal 不可用时可走内存路径。
-- Linux：GStreamer 优先硬件解码（包括可用的 VA-API 插件）。原生 X11 上可用 GLMemory 的硬件解码器可走 `glcolorconvert` 和嵌入式 GL 视频表面；Wayland、无 GL 互操作、裁切不兼容等情况走 GPUI 内存帧。硬件解码不等同于 GPU 直显。
+- Linux：GStreamer 优先硬件解码。原生 X11 上支持 GLMemory 时可走 `glcolorconvert` 和嵌入式 GL 视频表面。原生 Wayland 下，适应窗口的单屏远控或观看优先用 GPUI 下方的独立视频子表面。解码器和合成器都支持线性 NV12 时尝试 DMA-BUF；普通内存帧通过共享内存提交。硬件解码不等同于 GPU 直显。不支持时回退到 GPUI 图像，可设 `AIRHAND_VIDEO_READBACK=1` 强制使用回退路径。
 - H.264 可回退 OpenH264；AV1 Main 可回退 libaom，AV1 High 使用 libaom 软件解码。软件解码和 RIV 的无损桌面不是 GPU 零拷贝路径。性能数据及复现方法见 [Windows 播放基准](../docs/native-playback.md)。
 
 Windows 默认使用 GPUI Fast 的 DirectComposition 图层，在视频上方绘制工具栏和选择面板。圆角、描边和阴影由同一透明图层合成；不支持 DirectComposition 时回退到窗口裁切。磨砂效果只对浮层覆盖的区域做限频取色，不读取整帧或本机桌面。拖动期间复用已有纹理，松手后按新位置重新取色，不改变视频布局。
@@ -156,4 +156,4 @@ Open sessions can still save device details when the main window is closed. Set 
 - **Sound**: click the toolbar speaker to toggle local playback. When controlling a supported host, use **More → Devices & output → Mute host speakers** to silence its speakers independently.
 - **[Airhand Screen → OBS](../docs/usage.md#airhand-screen-for-obs)**: on a Windows or Linux controller, enable this manually under **More → Devices & output**, then select **Airhand Screen** in local OBS. Only stream 0 is exposed via local USB/IP. A driver is required and the output may cause GPU readback while in use.
 
-Hardware surfaces can bypass CPU readback on Windows (DXVA → D3D11), macOS (VideoToolbox → Metal) and compatible X11 GLMemory setups. Software decoding, Wayland, unsupported drivers and lossless RIV desktop pixels still use CPU memory. See the [Windows A/B measurements](../docs/native-playback.md). Windows also supports XInput, microphone and webcam forwarding. Validate Apple and Linux GPU backends on target hardware before deployment.
+Hardware surfaces can bypass CPU readback on Windows (DXVA → D3D11), macOS (VideoToolbox → Metal), compatible X11 GLMemory setups and Wayland with linear NV12 DMA-BUF. On native Wayland a fitted single desktop uses a subsurface below the GPUI controls; memory frames can use shared memory without a per-frame GPUI texture upload. Use `AIRHAND_VIDEO_READBACK=1` to force GPUI images on Wayland. See the [playback measurements](../docs/native-playback.md). Windows also supports XInput, microphone and webcam forwarding. Validate Apple and Linux GPU backends on target hardware before deployment.

@@ -27,6 +27,8 @@ mod windows;
 use linux as platform;
 #[cfg(target_os = "linux")]
 pub use linux::x11;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(windows)]
@@ -56,6 +58,8 @@ enum Pixels {
     #[cfg(windows)]
     Desktop(Box<riv::Desktop>),
     Gpu(platform::GpuFrame),
+    #[cfg(target_os = "linux")]
+    Dma(linux::DmaFrame),
 }
 
 impl Frame {
@@ -92,6 +96,8 @@ impl Frame {
         match &self.pixels {
             Pixels::Cpu(_) => false,
             Pixels::Gpu(_) => true,
+            #[cfg(target_os = "linux")]
+            Pixels::Dma(_) => true,
             #[cfg(windows)]
             Pixels::Desktop(desktop) => {
                 matches!(desktop.video, Some((_, riv::Overlay::Surface(_))))
@@ -159,6 +165,8 @@ impl Frame {
             #[cfg(windows)]
             Pixels::Desktop(desktop) => desktop.into_rgba(self.width),
             Pixels::Gpu(frame) => frame.into_rgba(),
+            #[cfg(target_os = "linux")]
+            Pixels::Dma(frame) => frame.into_rgba(),
         }
     }
 }

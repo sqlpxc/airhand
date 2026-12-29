@@ -31,7 +31,16 @@ impl Remote {
         let Some(media) = self.media.upgrade() else {
             return false;
         };
-        let surface = Surface::new(window);
+        let surface = Surface::new(
+            window,
+            stream == 0
+                && matches!(
+                    self.launch.mode,
+                    ConnectionMode::Control | ConnectionMode::Watch
+                )
+                && !self.stitch
+                && self.launch.device.view_style != Some(airhand_profile::ViewStyle::Native),
+        );
         if let Err(e) = media.start_decoder(stream, &surface, first_seq, self.settings.fps) {
             surface.retire(window);
             self.close_media(window);
@@ -166,6 +175,17 @@ impl Remote {
         let mut lost = Vec::new();
         for (i, surface) in self.surfaces.iter_mut().enumerate() {
             let Some(surface) = surface else { continue };
+            #[cfg(target_os = "linux")]
+            {
+                let rect = self.tiles[i]
+                    .filter(|_| !native && self.screens.shown.len() == 1)
+                    .map(|r| r.pixels(1.));
+                if surface.position_underlay(rect, cx) {
+                    self.tiles[i] = None;
+                    lost.push(i as u8);
+                    continue;
+                }
+            }
             let Some(rect) = self.tiles[i].filter(|r| r.intersection(viewport).is_some()) else {
                 surface.place(None, top);
                 continue;

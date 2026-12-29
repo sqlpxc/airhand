@@ -204,6 +204,8 @@ mod tests {
         let slot = Arc::new(PictureSlot::default());
         let mut surface = Surface {
             presenter: None,
+            #[cfg(target_os = "linux")]
+            underlay: None,
             #[cfg(windows)]
             layer: None,
             picture: None,
