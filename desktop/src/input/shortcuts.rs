@@ -1,6 +1,8 @@
 //! The session and each popout own separate, focus-scoped capture leases.
 //! Native backends decide what the OS can yield, not when to ask for it.
 use super::Keyboard;
+#[cfg(target_os = "linux")]
+use super::linux::Lock;
 #[cfg(target_os = "macos")]
 use super::macos::Lock;
 #[cfg(windows)]
@@ -38,6 +40,18 @@ impl Keyboard {
 
     pub fn shortcuts_unavailable(&self) -> bool {
         matches!(self.forwarding, Forwarding::Unavailable)
+    }
+
+    pub fn shortcut_pending(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if let Forwarding::Active(lock) = &self.forwarding {
+            return lock.pending();
+        }
+        false
+    }
+
+    pub fn lost_shortcuts(&mut self) {
+        self.forwarding = Forwarding::Unavailable;
     }
 
     pub fn ready_for_shortcuts(&self) -> bool {

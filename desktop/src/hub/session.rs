@@ -92,9 +92,7 @@ impl Hub {
             ));
         }
         if device.is_none_or(|d| ConnectionMode::Terminal.offered(&d.os)) {
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                panel = panel.child(self.session_row(Setting {
+            panel = panel.child(self.session_row(Setting {
                     title: tr("系统快捷键", "System shortcuts"),
                     #[cfg(windows)]
                     detail: tr(
@@ -106,12 +104,16 @@ impl Hub {
                         "将 ⌘空格等系统快捷键发往远端，需辅助功能权限。切出窗口即停止，Esc 暂停，点击画面恢复。",
                         "Forward shortcuts like ⌘ Space while focused. Requires Accessibility. Esc pauses; click the picture to resume.",
                     ),
+                    #[cfg(target_os = "linux")]
+                    detail: tr(
+                        "请求将 Alt+Tab、Super 等发往远端，需桌面环境支持。Esc 暂停，点击画面恢复。",
+                        "Ask your desktop to forward Alt+Tab, Super and more. Esc pauses; click the picture to resume.",
+                    ),
                     choices: launch::shortcut_modes(),
                     default: defaults.shortcuts,
                     local: local.shortcuts,
                     set: |p, v| p.shortcuts = v,
                 }, cx));
-            }
             panel = panel.child(self.session_row(Setting {
                 title: tr("鼠标模式", "Mouse mode"),
                 detail: tr(

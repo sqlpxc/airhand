@@ -662,7 +662,9 @@ impl Remote {
             .when(
                 active
                     || (panel == Panel::Mouse && self.mouse.capturing())
-                    || (panel == Panel::Keyboard && self.keyboard.locked()),
+                    || (panel == Panel::Keyboard
+                        && self.keyboard.locked()
+                        && !self.keyboard.shortcut_pending()),
                 |b| selected(b, cx),
             )
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -769,7 +771,6 @@ impl Remote {
                 tr("快捷键与按键映射", "Shortcuts & key mapping"),
                 tr("键盘", "Keys"),
             );
-            #[cfg(any(windows, target_os = "macos"))]
             let keys = if !self.shortcut_target().allows(window.is_fullscreen()) {
                 keys
             } else if self.keyboard.shortcuts_paused() {
@@ -787,6 +788,14 @@ impl Remote {
                         "Capture unavailable · Click to retry",
                     ),
                     tr("未接管", "Local"),
+                )
+            } else if self.keyboard.shortcut_pending() {
+                (
+                    tr(
+                        "等待系统允许接管 · Esc 取消",
+                        "Waiting for permission · Esc cancels",
+                    ),
+                    tr("等待中", "Waiting"),
                 )
             } else if self.keyboard.locked() {
                 (

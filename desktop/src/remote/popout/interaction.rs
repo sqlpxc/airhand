@@ -6,7 +6,6 @@ pub(super) enum Event<'a> {
     KeyDown(&'a Keystroke, bool),
     KeyUp(&'a Keystroke),
     Modifiers(Modifiers),
-    #[cfg(any(windows, target_os = "macos"))]
     Shortcuts,
     Move(Point<Pixels>),
     Down(Point<Pixels>, MouseButton),
@@ -97,7 +96,6 @@ impl LocalInput {
             Event::KeyDown(key, held) => self.keyboard.key_event(key, true, held, options),
             Event::KeyUp(key) => self.keyboard.key_event(key, false, false, options),
             Event::Modifiers(mods) => self.keyboard.modifiers_changed(mods, options),
-            #[cfg(any(windows, target_os = "macos"))]
             Event::Shortcuts => self.keyboard.shortcuts(options),
         }
     }

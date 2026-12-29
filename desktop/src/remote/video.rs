@@ -279,7 +279,6 @@ impl Remote {
                     cx.stop_propagation();
                     return;
                 }
-                #[cfg(any(windows, target_os = "macos"))]
                 if event.button == MouseButton::Left
                     && hit_test(&this.tiles, event.position).is_some()
                 {

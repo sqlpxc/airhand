@@ -9,7 +9,6 @@ use airhand_profile::{Device, SessionDefaults, devices::ConnectionPreferences};
 use airhand_proto::handshake::{ExtensionPosition, ExtensionResolution, RoutePolicy, SessionMode};
 use airhand_proto::session::{Platform, QualitySettings, StreamView};
 
-#[cfg(any(windows, target_os = "macos"))]
 pub fn shortcut_modes() -> [(airhand_profile::ShortcutMode, &'static str); 3] {
     use airhand_profile::ShortcutMode::*;
     [

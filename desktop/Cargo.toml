@@ -133,4 +133,4 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies.x11rb]
 version = "0.13"
-features = ["render", "extra-traits", "xinput"]
+features = ["render", "extra-traits", "xinput", "allow-unsafe-code"]

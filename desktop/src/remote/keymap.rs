@@ -375,7 +375,6 @@ impl Remote {
         if self.key_editor.editing() {
             return self.mapping_panel(sid, cx);
         }
-        #[cfg(any(windows, target_os = "macos"))]
         if self.access.desktop_control(self.launch.mode, self.platform) {
             panel = panel
                 .child(self.shortcut_policy(sid, _w, cx))
@@ -444,7 +443,6 @@ impl Remote {
         panel
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
     fn shortcut_policy(&self, sid: u32, w: &Window, cx: &mut Context<Self>) -> Div {
         use airhand_profile::ShortcutMode;
         let selected = self.launch.session.shortcuts;
@@ -506,6 +504,11 @@ impl Remote {
                 "系统快捷键留在本机，仍可用下方按钮发送。",
                 "Shortcuts stay local. The buttons below still work.",
             )
+        } else if cfg!(target_os = "linux") && self.keyboard.shortcuts_unavailable() {
+            tr(
+                "桌面环境未允许接管。可重选模式重试，或直接使用下方按钮。",
+                "Desktop did not grant capture. Reselect a mode to retry or use the buttons below.",
+            )
         } else if self.keyboard.shortcuts_unavailable() {
             tr(
                 "未能接管，请重新选择模式以重试。",
@@ -525,6 +528,11 @@ impl Remote {
             tr(
                 "关闭面板后转发 Alt+Tab、Win+方向键等。Esc 暂停，点击画面恢复。",
                 "Close this panel to forward Alt+Tab, Win+Arrow and more. Esc pauses; click the picture to resume.",
+            )
+        } else if cfg!(target_os = "linux") {
+            tr(
+                "关闭面板后向桌面环境申请转发 Alt+Tab 等。Esc 暂停，点击画面恢复。",
+                "Close to request shortcuts such as Alt+Tab from your desktop. Esc pauses; click to resume.",
             )
         } else {
             tr(

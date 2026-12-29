@@ -183,7 +183,6 @@ impl Remote {
             cx.notify();
         })
         .detach();
-        #[cfg(any(windows, target_os = "macos"))]
         cx.on_focus(&focus, window, |this, _, cx| {
             this.keyboard.resume_shortcuts();
             cx.notify();
