@@ -660,7 +660,9 @@ impl Remote {
         action(cx, id, glyph, title)
             .aria_expanded(active)
             .when(
-                active || (panel == Panel::Mouse && self.mouse.capturing()),
+                active
+                    || (panel == Panel::Mouse && self.mouse.capturing())
+                    || (panel == Panel::Keyboard && self.keyboard.locked()),
                 |b| selected(b, cx),
             )
             .on_click(cx.listener(move |this, _, w, cx| {
@@ -763,6 +765,37 @@ impl Remote {
             }
         } else if self.apps.choices.is_none() {
             let (mouse_title, mouse_label) = self.mouse_labels();
+            let keys = (
+                tr("快捷键与按键映射", "Shortcuts & key mapping"),
+                tr("键盘", "Keys"),
+            );
+            #[cfg(windows)]
+            let keys = if !self.shortcut_target().allows(window.is_fullscreen()) {
+                keys
+            } else if self.keyboard.shortcuts_paused() {
+                (
+                    tr(
+                        "快捷键已暂停，点击画面恢复",
+                        "Paused · Click video to resume",
+                    ),
+                    tr("已暂停", "Paused"),
+                )
+            } else if self.keyboard.shortcuts_unavailable() {
+                (
+                    tr(
+                        "快捷键未接管，点此重试",
+                        "Capture unavailable · Click to retry",
+                    ),
+                    tr("未接管", "Local"),
+                )
+            } else if self.keyboard.locked() {
+                (
+                    tr("快捷键发往远端 · Esc 暂停", "Forwarding · Esc to pause"),
+                    tr("接管中", "Active"),
+                )
+            } else {
+                keys
+            };
             for (panel, id, glyph, title, label, en_width) in [
                 (
                     Panel::Quality,
@@ -772,14 +805,7 @@ impl Remote {
                     tr("画质", "Quality"),
                     94.,
                 ),
-                (
-                    Panel::Keyboard,
-                    "keys",
-                    "keyboard",
-                    tr("快捷键与按键映射", "Shortcuts & key mapping"),
-                    tr("键盘", "Keys"),
-                    82.,
-                ),
+                (Panel::Keyboard, "keys", "keyboard", keys.0, keys.1, 90.),
                 (
                     Panel::Mouse,
                     "mouse-mode",

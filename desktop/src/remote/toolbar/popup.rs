@@ -344,7 +344,7 @@ impl Remote {
             ),
             Page::Panel(Panel::Position) => body.child(self.position_picker(cx)),
             Page::Panel(Panel::Quality) => body.child(self.quality_panel(sid, cx)),
-            Page::Panel(Panel::Keyboard) => body.child(self.keyboard_panel(sid, cx)),
+            Page::Panel(Panel::Keyboard) => body.child(self.keyboard_panel(sid, w, cx)),
             Page::Panel(Panel::Mouse) => body.child(self.mouse_panel(sid, cx)),
             Page::Panel(Panel::Performance) => body.child(self.performance.panel(cx)),
             Page::Panel(Panel::FrameDetails) => {

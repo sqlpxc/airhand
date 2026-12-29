@@ -265,6 +265,7 @@ impl Remote {
                 {
                     this.keyboard.resume_shortcuts();
                     this.check_keyboard(w, cx);
+                    cx.notify();
                 }
                 w.focus(&this.focus, cx);
                 if this.annotation.active() {

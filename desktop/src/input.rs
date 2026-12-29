@@ -291,8 +291,8 @@ impl Keyboard {
         // focus change and must not undo the user's Esc pause.
         *self = Self {
             #[cfg(windows)]
-            forwarding: match self.forwarding {
-                shortcuts::Forwarding::Local => shortcuts::Forwarding::Local,
+            forwarding: match std::mem::take(&mut self.forwarding) {
+                s @ (shortcuts::Forwarding::Paused | shortcuts::Forwarding::Unavailable) => s,
                 _ => shortcuts::Forwarding::Ready,
             },
             ..Self::default()
@@ -771,6 +771,25 @@ mod tests {
         );
         assert!(!keyboard.pressed());
         assert!(!keyboard.locked());
+    }
+
+    #[test]
+    fn swapped_win_arrow_is_one_control_arrow_and_unwinds() {
+        let mut keyboard = Keyboard::default();
+        let options = KeyOptions {
+            swap: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            keyboard.shortcut("ArrowLeft", Modifiers::command(), options),
+            [
+                edge("ControlLeft", true),
+                edge("ArrowLeft", true),
+                edge("ArrowLeft", false),
+                edge("ControlLeft", false)
+            ]
+        );
+        assert!(!keyboard.pressed());
     }
 
     #[test]

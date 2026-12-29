@@ -97,8 +97,8 @@ impl Hub {
                 panel = panel.child(self.session_row(Setting {
                     title: tr("系统快捷键", "System shortcuts"),
                     detail: tr(
-                        "将 Alt+Tab 等发往远端，切出窗口时停止。按 Esc 暂停。",
-                        "Forward shortcuts like Alt+Tab to the focused remote desktop. Esc pauses capture.",
+                        "将 Alt+Tab、Win+方向键等发往远端。切出窗口即停止，Esc 暂停，点击画面恢复。",
+                        "Forward Alt+Tab, Win+Arrow and more while focused. Esc pauses; click the picture to resume.",
                     ),
                     choices: launch::shortcut_modes(),
                     default: defaults.shortcuts,

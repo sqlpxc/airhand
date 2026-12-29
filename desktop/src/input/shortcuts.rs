@@ -9,8 +9,8 @@ use gpui_kit::{Context, Modifiers, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_E, VK_F4, VK_LWIN, VK_MENU, VK_R,
-    VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB,
+    GetFocus, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_F4, VK_I, VK_LEFT,
+    VK_LWIN, VK_MENU, VK_R, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -25,14 +25,21 @@ use super::Keyboard;
 
 // Never take the modifier itself: in particular the shell still sees Win+L,
 // and Ctrl+Alt+Del, Esc and all other unlisted keys are never intercepted.
-const KEYS: [(VIRTUAL_KEY, &str); 6] = [
+const KEYS: [(VIRTUAL_KEY, &str); 12] = [
     (VK_D, "KeyD"),
     (VK_E, "KeyE"),
     (VK_R, "KeyR"),
     (VK_TAB, "Tab"),
     (VK_F4, "F4"),
     (VK_SPACE, "Space"),
+    (VK_V, "KeyV"),
+    (VK_I, "KeyI"),
+    (VK_LEFT, "ArrowLeft"),
+    (VK_RIGHT, "ArrowRight"),
+    (VK_UP, "ArrowUp"),
+    (VK_DOWN, "ArrowDown"),
 ];
+const _: () = assert!(KEYS.len() <= u16::BITS as usize);
 
 pub(super) struct Shortcut {
     pub code: &'static str,
@@ -40,14 +47,32 @@ pub(super) struct Shortcut {
 }
 
 fn allowed(vk: VIRTUAL_KEY, mods: Modifiers) -> bool {
-    !mods.control
-        && !mods.function
-        && match (mods.platform, mods.alt, mods.shift) {
-            (true, false, false) => matches!(vk, VK_D | VK_E | VK_R | VK_TAB),
-            (false, true, false) => matches!(vk, VK_TAB | VK_F4 | VK_SPACE),
-            (false, true, true) => vk == VK_TAB,
-            _ => false,
+    if mods.function {
+        return false;
+    }
+    match (mods.platform, mods.alt, mods.control, mods.shift) {
+        (true, false, false, false) => {
+            matches!(
+                vk,
+                VK_D | VK_E
+                    | VK_R
+                    | VK_I
+                    | VK_V
+                    | VK_SPACE
+                    | VK_TAB
+                    | VK_LEFT
+                    | VK_RIGHT
+                    | VK_UP
+                    | VK_DOWN
+            )
         }
+        // Move window to another monitor / change virtual desktop. Do not
+        // intercept vertical arrows with extra modifiers, or Ctrl+Shift.
+        (true, false, true, false) | (true, false, false, true) => matches!(vk, VK_LEFT | VK_RIGHT),
+        (false, true, false, false) => matches!(vk, VK_TAB | VK_F4 | VK_SPACE),
+        (false, true, false, true) => vk == VK_TAB,
+        _ => false,
+    }
 }
 
 fn focused(hwnd: HWND) -> bool {
@@ -72,7 +97,7 @@ fn current() -> Option<Rc<Capture>> {
 struct Capture {
     hwnd: HWND,
     hook: Cell<Option<HHOOK>>,
-    held: Cell<u8>,
+    held: Cell<u16>,
     pending: RefCell<Vec<Shortcut>>,
     wake: async_channel::Sender<()>,
 }
@@ -87,8 +112,9 @@ pub(super) enum Forwarding {
     #[default]
     Ready,
     Active(Lock),
-    // Esc or an installation failure must survive video redraws.
-    Local,
+    // Neither Esc nor a failed installation should retry on every frame.
+    Paused,
+    Unavailable,
 }
 
 impl Keyboard {
@@ -97,13 +123,21 @@ impl Keyboard {
     }
 
     pub fn pause_shortcuts(&mut self) {
-        self.forwarding = Forwarding::Local;
+        self.forwarding = Forwarding::Paused;
     }
 
     pub fn resume_shortcuts(&mut self) {
-        if matches!(self.forwarding, Forwarding::Local) {
+        if self.shortcuts_paused() {
             self.forwarding = Forwarding::Ready;
         }
+    }
+
+    pub fn shortcuts_paused(&self) -> bool {
+        matches!(self.forwarding, Forwarding::Paused)
+    }
+
+    pub fn shortcuts_unavailable(&self) -> bool {
+        matches!(self.forwarding, Forwarding::Unavailable)
     }
 
     pub fn lock_active(&self) -> bool {
@@ -150,7 +184,7 @@ impl Keyboard {
         let Ok(hook) =
             (unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(filter), Some(module), 0) })
         else {
-            self.pause_shortcuts();
+            self.forwarding = Forwarding::Unavailable;
             return;
         };
         capture.hook.set(Some(hook));
@@ -159,7 +193,7 @@ impl Keyboard {
             || !capture.active()
         {
             capture.stop();
-            self.pause_shortcuts();
+            self.forwarding = Forwarding::Unavailable;
             return;
         }
         self.forwarding = Forwarding::Active(Lock {
@@ -339,10 +373,14 @@ mod tests {
             assert!(!allowed(key, Modifiers::none()));
             assert!(!allowed(key, alt | win));
             assert!(!allowed(key, alt | Modifiers::control()));
-            assert_eq!(
-                allowed(key, win),
-                matches!(key, VK_R | VK_D | VK_E | VK_TAB)
-            );
+            assert_eq!(allowed(key, win), key != VK_F4);
+            let horizontal = matches!(key, VK_LEFT | VK_RIGHT);
+            assert_eq!(allowed(key, win | Modifiers::control()), horizontal);
+            assert_eq!(allowed(key, win | Modifiers::shift()), horizontal);
+            assert!(!allowed(
+                key,
+                win | Modifiers::shift() | Modifiers::control()
+            ));
             assert_eq!(allowed(key, alt), matches!(key, VK_F4 | VK_SPACE | VK_TAB));
             assert_eq!(allowed(key, alt | Modifiers::shift()), key == VK_TAB);
         }
@@ -351,6 +389,32 @@ mod tests {
                 assert!(!allowed(key, mods));
             }
         }
+    }
+
+    #[test]
+    fn independent_arrow_taps_stay_owned_until_up_even_after_win_is_released() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let capture = Capture {
+            hwnd: HWND::default(),
+            hook: Cell::new(None),
+            held: Cell::new(0),
+            pending: RefCell::new(Vec::new()),
+            wake,
+        };
+        for key in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
+            assert!(capture.intercept(key, true, |k| k == VK_RWIN));
+            assert!(capture.intercept(key, true, |_| false));
+        }
+        for key in [VK_UP, VK_RIGHT, VK_LEFT, VK_DOWN] {
+            assert!(capture.intercept(key, false, |_| false));
+            assert!(!capture.intercept(key, true, |_| false));
+        }
+        let shortcuts = capture.pending.take();
+        assert_eq!(
+            shortcuts.iter().map(|s| s.code).collect::<Vec<_>>(),
+            ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]
+        );
+        assert!(shortcuts.iter().all(|s| s.mods == Modifiers::command()));
     }
 
     #[test]
