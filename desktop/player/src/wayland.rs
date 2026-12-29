@@ -99,11 +99,31 @@ pub(crate) fn planes(frame: &DmaFrame) -> Result<[Plane; 2]> {
 struct State {
     linear_nv12: bool,
     xbgr: bool,
+    request: Option<params::ZwpLinuxBufferParamsV1>,
     imported: Option<Option<WlBuffer>>,
     layout: u64,
     applied: u64,
     busy: Vec<Buffer>,
     free: Vec<Buffer>,
+}
+
+impl State {
+    // The UI can retire a surface while the decoder waits outside the
+    // mutex. Own both ends of the import here, not on the worker's stack.
+    fn cancel_import(&mut self) {
+        if let Some(request) = self.request.take() {
+            request.destroy();
+        }
+        if let Some(Some(buffer)) = self.imported.take() {
+            buffer.destroy();
+        }
+    }
+}
+
+impl Drop for State {
+    fn drop(&mut self) {
+        self.cancel_import();
+    }
 }
 
 struct Buffer {
@@ -183,12 +203,20 @@ impl Dispatch<dmabuf::ZwpLinuxDmabufV1, ()> for State {
 impl Dispatch<params::ZwpLinuxBufferParamsV1, ()> for State {
     fn event(
         s: &mut Self,
-        _: &params::ZwpLinuxBufferParamsV1,
+        request: &params::ZwpLinuxBufferParamsV1,
         event: params::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if s.request.as_ref() != Some(request) {
+            if let params::Event::Created { buffer } = event {
+                buffer.destroy();
+            }
+            return;
+        }
+        s.request.take();
+        request.destroy();
         s.imported = Some(match event {
             params::Event::Created { buffer } => Some(buffer),
             _ => None,
@@ -252,12 +280,11 @@ struct Layer {
 }
 
 impl Layer {
-    fn import(
-        &mut self,
-        frame: &DmaFrame,
-        w: u32,
-        h: u32,
-    ) -> Result<params::ZwpLinuxBufferParamsV1> {
+    fn import(&mut self, frame: &DmaFrame, w: u32, h: u32) -> Result<()> {
+        ensure!(
+            self.state.request.is_none() && self.state.imported.is_none(),
+            "import busy"
+        );
         let dma = self.dma.as_ref().context("no DMA-BUF importer")?;
         let layout = planes(frame)?;
         let params = dma.create_params(&self.queue.handle(), ());
@@ -269,8 +296,9 @@ impl Layer {
         }
         // Never create_immed: rejection must not disconnect GPUI's display.
         params.create(w as i32, h as i32, NV12, params::Flags::empty());
+        self.state.request = Some(params);
         let _ = self.conn.flush();
-        Ok(params)
+        Ok(())
     }
 
     fn upload(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<Buffer> {
@@ -345,6 +373,7 @@ impl Layer {
 
     fn retire(&mut self) {
         self.retired = true;
+        self.state.cancel_import();
         self.first = None;
         self.viewport.destroy();
         self.child.destroy();
@@ -530,7 +559,7 @@ impl Sink {
             Pixels::Gpu(_) => bail!("unexpected GL texture on Wayland"),
             Pixels::Dma(dma) => {
                 ensure!(!layer.import_failed, "import disabled");
-                let request = layer.import(dma, w, h)?;
+                layer.import(dma, w, h)?;
                 drop(guard);
                 // Only one picture is submitted at a time on the decoder
                 // worker. Never hold the layout lock across a compositor
@@ -538,12 +567,12 @@ impl Sink {
                 let until = Instant::now() + Duration::from_millis(40);
                 loop {
                     let mut guard = self.0.lock().unwrap();
-                    let Some(layer) = guard.as_mut().filter(|s| !s.retired) else {
-                        return Ok(());
-                    };
+                    let layer = guard
+                        .as_mut()
+                        .filter(|s| !s.retired)
+                        .context("retired during import")?;
                     layer.dispatch()?;
                     if let Some(reply) = layer.state.imported.take() {
-                        request.destroy();
                         let Some(proxy) = reply else {
                             layer.import_failed = true;
                             bail!("compositor rejected NV12");
@@ -558,7 +587,7 @@ impl Sink {
                     }
                     if Instant::now() >= until {
                         layer.import_failed = true;
-                        request.destroy();
+                        layer.state.cancel_import();
                         bail!("no DMA-BUF import reply");
                     }
                     drop(guard);
