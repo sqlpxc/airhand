@@ -730,8 +730,8 @@ class RemoteSession(
     @Synchronized
     private fun sendSettings() {
         val s = currentSettings()
-        sentSettings = s
-        command { Commands.settings(it, s) }
+        // 布局变化可能发生在重连握手期间。没发出去的尺寸仍要在 Hello 后补发。
+        if (command { Commands.settings(it, s) }) sentSettings = s
     }
 
     // ───────────────────────────── 命令 ─────────────────────────────

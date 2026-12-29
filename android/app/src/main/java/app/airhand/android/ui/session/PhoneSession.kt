@@ -317,10 +317,12 @@ fun PhoneSession(
     // 特殊键下面是系统键盘；快捷键面板时它们在最下面
     val barBottom = if (shortcutPanel) 0.dp else imeBottom
     val navActions = listOf(SystemAction.BACK, SystemAction.HOME, SystemAction.RECENTS).filter { it in actions }
-    val navBar = if (navActions.isNotEmpty() && settings.navKeys && !inputBar) 48.dp else 0.dp
+    // Keep the video viewport stable when the keyboard replaces the navigation row.
+    val navSpace = if (navActions.isNotEmpty() && settings.navKeys) 48.dp else 0.dp
+    val navBar = if (inputBar) 0.dp else navSpace
     // 画面不跟着键盘缩小：键盘和特殊键挡着多高告诉 RemoteView，它把画面（放不下时是光标所在的地方）挪到键盘上面
     val density = LocalDensity.current
-    val imeInsetPx = if (inputBar) with(density) { (barBottom + keysBar).toPx() } else 0f
+    val imeInsetPx = if (inputBar) with(density) { (barBottom + keysBar - navSpace).toPx().coerceAtLeast(0f) } else 0f
     LaunchedEffect(imeInsetPx, landscape) { view.setKeyboardInset(imeInsetPx) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -328,7 +330,7 @@ fun PhoneSession(
             factory = { view },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = navBar),
+                .padding(bottom = navSpace),
         )
 
         val covered = SessionStatus(session, big = false, onExit = onExit)

@@ -259,10 +259,11 @@ final class RemoteSession {
     private func connectCommand(_ pairing: String?, _ failures: Int, _ automatic: Bool) -> JSON {
         // 重连沿用主线程上已确认的权限、扩展屏尺寸和防窥开关。
         let (settings, mode, privacy, audio, route, display) = DispatchQueue.main.sync {
-            (currentSettings(), self.mode, privacyWanted, audioOn && !background, app?.settings.route ?? .auto,
-             extensionSize == nil && currentDisplay >= 0 ? currentDisplay : nil)
+            let settings = currentSettings()
+            sentSettings = settings
+            return (settings, self.mode, privacyWanted, audioOn && !background, app?.settings.route ?? .auto,
+                    extensionSize == nil && currentDisplay >= 0 ? currentDisplay : nil)
         }
-        sentSettings = settings
         sentAudio = audio
         return Commands.connect(code: code, resume: resume, settings: settings, mode: mode, hostKey: hostKey, pairing: pairing,
                                 audio: audio, privacy: privacy, route: route, automatic: automatic, failures: failures,
@@ -586,20 +587,27 @@ final class RemoteSession {
 
     private func sendSettings() {
         let s = currentSettings()
-        sentSettings = s
-        command { Commands.settings($0, s) }
+        if sendCommand({ Commands.settings($0, s) }) { sentSettings = s }
     }
 
     // ───────────────────────────── 命令 ─────────────────────────────
 
     /// 给当前会话发命令。没连上时丢掉
     func command(_ make: @escaping (UInt32) -> JSON) {
+        _ = sendCommand(make)
+    }
+
+    private func sendCommand(_ make: (UInt32) -> JSON) -> Bool {
         let h = handle
         let s = sid
-        guard h != 0, s >= 0, !closed else { return }
+        guard h != 0, s >= 0, !closed else { return false }
         let cmd = make(UInt32(s))
         let r = Native.ctlCall(h, Json.string(cmd))
-        if r.contains("\"err\"") { Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)") }
+        if r.contains("\"err\"") {
+            Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)")
+            return false
+        }
+        return true
     }
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
