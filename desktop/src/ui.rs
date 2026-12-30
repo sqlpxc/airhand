@@ -192,18 +192,47 @@ pub fn gradient(angle: f32, from: Rgba, to: Rgba) -> Background {
     )
 }
 
-/// Let the compositor blur the desktop, not an image captured by Airhand.
-/// Override only this window's Root: the component theme still needs an
-/// opaque background for menus, inputs and dialogs.
+#[cfg(any(windows, test))]
+fn windows_glass_appearance(build: u32) -> WindowBackgroundAppearance {
+    // Before Windows 11 22H2, GPUI uses legacy Acrylic, which can stall
+    // window moves and resizes. An unknown build (0) also takes the safe path.
+    if build < 22621 {
+        WindowBackgroundAppearance::Opaque
+    } else {
+        WindowBackgroundAppearance::Blurred
+    }
+}
+
+pub fn glass_appearance() -> WindowBackgroundAppearance {
+    #[cfg(windows)]
+    {
+        windows_glass_appearance(airhand_host::sysinfo::windows_build())
+    }
+    #[cfg(not(windows))]
+    {
+        WindowBackgroundAppearance::Blurred
+    }
+}
+
 pub fn open_glass<V: Render>(
     mut options: WindowOptions,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<V>)>> {
-    options.window_background = WindowBackgroundAppearance::Blurred;
+    let appearance = glass_appearance();
+    options.window_background = appearance;
     let open = cx.open_window(options, move |w, cx| {
         let view = build(w, cx);
-        cx.new(|cx| base::Root::new(view, w, cx).bg(transparent_black()))
+        cx.new(|cx| {
+            let root = base::Root::new(view, w, cx);
+            // Only the window root should reveal the compositor's blur,
+            // not the component theme used by menus, inputs and dialogs.
+            if appearance == WindowBackgroundAppearance::Blurred {
+                root.bg(transparent_black())
+            } else {
+                root
+            }
+        })
     });
     cx.spawn(async move |cx| {
         let window = open.await?;
@@ -221,29 +250,38 @@ fn system_dark(appearance: WindowAppearance) -> bool {
     )
 }
 
-pub fn backdrop(w: &Window) -> Div {
+fn backdrop_colors(
+    appearance: WindowBackgroundAppearance,
+    system: WindowAppearance,
+) -> (Rgba, Rgba) {
+    let from = color(0xdce9fc, 0x142239);
+    let to = color(0xf2f5fb, 0x111725);
+    if appearance == WindowBackgroundAppearance::Opaque {
+        return (from, to);
+    }
     // Some compositors provide transparency without blur; a manually chosen
     // theme may also be the opposite of the system's acrylic tint.
     let tint = if cfg!(target_os = "linux") {
         0.88
-    } else if dark() != system_dark(w.appearance()) {
+    } else if dark() != system_dark(system) {
         0.74
     } else if dark() {
         0.58
     } else {
         0.48
     };
+    (from.opacity(tint), to.opacity(tint + 0.08))
+}
+
+pub fn backdrop(w: &Window) -> Div {
+    let (from, to) = backdrop_colors(glass_appearance(), w.appearance());
     column()
         .relative()
         .size_full()
         .overflow_hidden()
         .text_color(shade(TEXT))
         .text_size(px(14.))
-        .bg(gradient(
-            135.,
-            color(0xdce9fc, 0x142239).opacity(tint),
-            color(0xf2f5fb, 0x111725).opacity(tint + 0.08),
-        ))
+        .bg(gradient(135., from, to))
 }
 
 pub fn panel_surface() -> Div {
@@ -669,4 +707,44 @@ pub fn render_image(mut image: image::RgbaImage) -> Arc<RenderImage> {
         pixel.0.swap(0, 2);
     }
     Arc::new(RenderImage::new([image::Frame::new(image)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DARK, WindowAppearance, WindowBackgroundAppearance, backdrop_colors,
+        windows_glass_appearance,
+    };
+
+    #[test]
+    fn windows_glass_requires_system_backdrop_support() {
+        for build in [0, 17763, 19045, 22000, 22620] {
+            assert_eq!(
+                windows_glass_appearance(build),
+                WindowBackgroundAppearance::Opaque
+            );
+        }
+        for build in [22621, 26100] {
+            let appearance = windows_glass_appearance(build);
+            assert_eq!(appearance, WindowBackgroundAppearance::Blurred);
+            let (from, to) = backdrop_colors(appearance, WindowAppearance::Light);
+            assert!(from.a < 1. && to.a < 1.);
+        }
+    }
+
+    #[test]
+    fn legacy_windows_gradient_is_opaque_in_both_app_themes() {
+        let appearance = windows_glass_appearance(19045);
+        let previous = DARK.replace(false);
+        let light = backdrop_colors(appearance, WindowAppearance::Dark);
+        DARK.set(true);
+        let dark = backdrop_colors(appearance, WindowAppearance::Dark);
+        DARK.set(previous);
+
+        assert_ne!(light, dark);
+        for (from, to) in [light, dark] {
+            assert_ne!(from, to);
+            assert_eq!((from.a, to.a), (1., 1.));
+        }
+    }
 }

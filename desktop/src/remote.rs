@@ -307,7 +307,7 @@ impl Remote {
         self.stop_sharing();
         self.stop_screen();
         if self.connection.take().is_some() {
-            window.set_background_appearance(WindowBackgroundAppearance::Blurred);
+            window.set_background_appearance(glass_appearance());
         }
         let previous = self.launch.mode;
         self.access.reset(&mut self.launch.mode);

@@ -207,7 +207,7 @@ On Linux, `$XDG_CONFIG_HOME` defaults to `~/.config` and `$XDG_DATA_HOME` to `~/
 
 Open **Settings → Storage & data** to locate the folders, clear stale partial downloads, reset appearance or export a local diagnostic summary. **Export JSON** creates a plaintext device list containing private control codes, relay addresses and device preferences, **not** credentials, keys or trust records. Keep it private. **Import JSON** adds missing devices without replacing existing ones. You may need to pair again.
 
-The desktop console and pairing window use the system's blur effect where available. The web console background follows the light or dark theme. Remote video and terminals stay opaque.
+The desktop console and pairing window use the system's blur effect where available. On Windows 10 and Windows 11 21H2, they use an opaque gradient in the selected light or dark theme to avoid lag when dragging windows. The web console background follows the light or dark theme. Remote video and terminals stay opaque.
 
 **Share through multiple relays**: in **Settings → Connections & servers**, add a relay, then choose **Share this device** on each relay that should accept connections. Verify the address and fingerprint before confirming. Adding a relay does not enable hosting. All relays are peers and register, reconnect and pair independently. Only a fresh host configuration starts with the build-time relay enabled. You can disable or remove any entry, including the last one.
 
