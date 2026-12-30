@@ -416,9 +416,6 @@ impl Hub {
             .label(tr("管理共享", "Manage sharing"))
             .accessibility_label(tr("管理局域网共享", "Manage LAN sharing"))
             .on_click(cx.listener(|this, _, w, cx| {
-                if let Some(local) = &this.local {
-                    local.update(cx, |local, cx| local.show_sharing(cx));
-                }
                 this.navigate(Destination::Local, w, cx);
             }));
         panel_surface()

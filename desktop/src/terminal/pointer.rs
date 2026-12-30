@@ -336,13 +336,11 @@ mod tests {
     }
 
     fn handle(term: &Terminal, event: Event, at: Hit, mods: u8) -> Option<Command> {
-        term.viewport.pointer.borrow_mut().handle(
-            7,
-            &mut term.viewport.screen.borrow_mut(),
-            event,
-            at,
-            mods,
-        )
+        let viewport = &term.current().unwrap().viewport;
+        viewport
+            .pointer
+            .borrow_mut()
+            .handle(7, &mut viewport.screen.borrow_mut(), event, at, mods)
     }
 
     #[test]
@@ -390,14 +388,19 @@ mod tests {
             assert_eq!(handle(&term, Event::Move, SECOND, mods), None);
             assert_eq!(handle(&term, UP, SECOND, 0), None);
             assert_eq!(
-                term.viewport.screen.borrow().selection_text().as_deref(),
+                term.tabs[0]
+                    .viewport
+                    .screen
+                    .borrow()
+                    .selection_text()
+                    .as_deref(),
                 Some("A中")
             );
             assert_eq!(
                 term.key(7, &Keystroke::parse("ctrl-c").unwrap()),
-                input("\x03")
+                input("\x03").as_slice()
             );
-            assert_eq!(term.viewport.screen.borrow().selection_text(), None);
+            assert_eq!(term.tabs[0].viewport.screen.borrow().selection_text(), None);
             term.event(7, &output(TRACK, 16));
         }
     }
@@ -423,14 +426,35 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_tab_releases_the_old_pty_and_fences_background_listeners() {
+        let mut t = Terminal::new();
+        open(&mut t, 0, 0);
+        t.event(7, &output(TRACK, 16));
+        assert_eq!(handle(&t, DOWN, FIRST, 0), input("\x1b[<0;1;1M"));
+        assert!(matches!(t.key(7, &primary("shift-t")).as_slice(), [
+            Command::TerminalInput { term: 1, data, .. },
+            Command::TerminalOpen { term: 2, .. }
+        ] if data == "\x1b[<0;1;1m"));
+        t.event(7, &output("more", 4));
+        assert!(t.tabs[0].viewport.pointer.borrow().live.is_none());
+        t.key(7, &Keystroke::parse("ctrl-tab").unwrap());
+        assert_eq!(handle(&t, DOWN, FIRST, 0), input("\x1b[<0;1;1M"));
+        t.key(7, &Keystroke::parse("ctrl-tab").unwrap());
+        assert!(t.tabs[0].viewport.pointer.borrow().live.is_none());
+    }
+
+    #[test]
     fn confirmation_releases_drag_and_reopen_routes_pointer_to_the_new_shell() {
         let mut term = Terminal::new();
         open(&mut term, 0, 0);
         term.event(7, &output(TRACK, 16));
         assert_eq!(handle(&term, DOWN, FIRST, 0), input("\x1b[<0;1;1M"));
-        assert_eq!(term.key(7, &primary("shift-e")), input("\x1b[<0;1;1m"));
+        assert_eq!(
+            term.key(7, &primary("shift-e")),
+            input("\x1b[<0;1;1m").as_slice()
+        );
         assert!(handle(&term, Event::Wheel(1.), FIRST, 0).is_none());
-        let old = term.viewport.clone();
+        let old = term.tabs[0].viewport.clone();
         term.key(7, &primary("shift-enter"));
         term.key(7, &primary("shift-n"));
         term.event(
@@ -469,7 +493,7 @@ mod tests {
         term.event(7, &output(&"row\r\n".repeat(30), 150));
         let up = Event::Wheel(1.);
         assert_eq!(handle(&term, up, FIRST, 0), None);
-        assert_eq!(term.viewport.screen.borrow_mut().display(true).offset, 1);
+        assert_eq!(term.tabs[0].viewport.screen.borrow().history_offset(), 1);
         assert_eq!(handle(&term, Event::Wheel(-1.), FIRST, 0), None);
         term.event(7, &output(TRACK, 16));
         assert_eq!(handle(&term, DOWN, FIRST, 0), input("\x1b[<0;1;1M"));
@@ -478,7 +502,12 @@ mod tests {
         assert_eq!(handle(&term, DOWN, FIRST, 0), None);
         assert_eq!(handle(&term, UP, SECOND, 0), None);
         assert_eq!(
-            term.viewport.screen.borrow().selection_text().as_deref(),
+            term.tabs[0]
+                .viewport
+                .screen
+                .borrow()
+                .selection_text()
+                .as_deref(),
             Some("row")
         );
     }
@@ -540,7 +569,12 @@ mod tests {
         assert_eq!(handle(&term, DOWN, FIRST, 0), None);
         assert_eq!(handle(&term, UP, SECOND, 0), None);
         assert_eq!(
-            term.viewport.screen.borrow().selection_text().as_deref(),
+            term.tabs[0]
+                .viewport
+                .screen
+                .borrow()
+                .selection_text()
+                .as_deref(),
             Some("ok")
         );
     }

@@ -171,7 +171,7 @@ impl Target {
                 !local.rotating(relay.choice.namespace())
                     && latest.relay_view(relay.choice.namespace()).as_ref() == Some(relay)
             }
-            Self::Terminal(target) => target.current(&latest),
+            Self::Terminal(target) => local.area == Area::Terminals && target.current(&latest),
             Self::Connections { .. } => {
                 Self::of(action, &HostView::of(&latest)).as_ref() == Some(self)
             }
@@ -668,6 +668,29 @@ mod tests {
         let offline = HostView::of(&app);
         assert!(Target::of(&action, &offline).is_none());
         assert!(!access::same_codes(before.relay(B), offline.relay(B)));
+    }
+
+    #[test]
+    fn terminal_summary_counts_attached_and_background_per_source() {
+        let mut app = state();
+        for (number, relay, attached) in [
+            (1, A, true),
+            (2, A, false),
+            (3, B, false),
+            (4, NAMESPACE, true),
+        ] {
+            app.host.terminals.push(LocalTerm {
+                number,
+                relay: relay.into(),
+                name: "guest".into(),
+                attached,
+            });
+        }
+        let view = HostView::of(&app);
+        assert_eq!(super::terminals::counts(&view, A), (1, 1));
+        assert_eq!(super::terminals::counts(&view, B), (0, 1));
+        assert_eq!(super::terminals::counts(&view, NAMESPACE), (1, 0));
+        assert_eq!(super::terminals::counts(&view, "unknown"), (0, 0));
     }
 
     #[test]

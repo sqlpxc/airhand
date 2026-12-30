@@ -555,12 +555,20 @@ impl Remote {
                     term.copy_selection(cx);
                 } else if clipboard && key.key.eq_ignore_ascii_case("v") {
                     self.paste(sid, w, cx);
-                } else if let Some(command) = term.key(sid, key) {
-                    if matches!(command, Command::TerminalInput { .. }) {
+                } else {
+                    let commands = term.key(sid, key);
+                    // A local shortcut can also send a pointer release to the
+                    // old PTY. Only a real key press may arm auto-repeat.
+                    if matches!(commands.as_slice(), [Command::TerminalInput { term: id, .. }]
+                        if term.active_id() == Some(*id) && term.accepts_input(sid))
+                    {
                         self.keyboard.terminal_sent(key);
                         local = false;
                     }
-                    self.send(command);
+                    for command in commands {
+                        self.send(command);
+                    }
+                    self.edit_terminal_name(sid, w, cx);
                 }
                 cx.notify();
             }

@@ -65,6 +65,7 @@ fn native_tray_lifecycle() {
                         Event::Open,
                         Event::Navigate(Destination::Settings),
                         Event::Navigate(Destination::ManageRelays),
+                        Event::Navigate(Destination::LocalTerminals),
                         Event::Navigate(Destination::Local),
                         Event::Navigate(Destination::Components),
                     ] {
@@ -76,6 +77,14 @@ fn native_tray_lifecycle() {
                         // Reopen General and Components with and without host-only controls.
                         s.user_autostart = (round == 0).then_some(true);
                         s.host.virtual_display_gpu = (round == 0).then(String::new);
+                        // Next visit exercises both attached and background rows
+                        // without starting a PTY or asking for its output.
+                        s.host.terminals = vec![airhand_link::host::terminal::LocalTerm {
+                            number: 4,
+                            name: "Preview".into(),
+                            relay: airhand_link::lan::NAMESPACE.into(),
+                            attached: round == 0,
+                        }];
                         s.host.relays.reverse();
                         for relay in &mut s.host.relays {
                             relay.paired = round;

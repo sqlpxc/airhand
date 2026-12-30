@@ -37,6 +37,15 @@ impl Screen {
         self.term.selection = None;
     }
 
+    /// Let the UI enable Copy without materializing the selected text every frame.
+    pub fn has_selection(&self) -> bool {
+        self.selection_range().is_some()
+    }
+
+    pub fn history_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
     /// Normalize once for both highlighting and copying. Either half of a
     /// wide glyph selects it; padding before a wrapped glyph is not a glyph.
     pub(super) fn selection_range(&self) -> Option<SelectionRange> {

@@ -1,5 +1,5 @@
-//! One remote terminal per window. The session owns the transport: only start,
-//! event and explicit user input can produce commands. Painting never sends any.
+//! A window shares one transport, not one PTY. Every tab has its own parser,
+//! scrollback, input modes and replay cursor. Painting never sends commands.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -9,7 +9,7 @@ use crate::ui::tr;
 use airhand_link::controller::{
     AvailableTerminal, Command, MAX_TERMINAL_INPUT, SessionEvent, TerminalResume,
 };
-use airhand_proto::terminal::{TermError, TermSize};
+use airhand_proto::terminal::{MAX_TERMINALS, TermError, TermSize};
 use airhand_terminal::frame::{BG, CursorShape};
 use airhand_terminal::input::{ALT, CTRL, SHIFT};
 use airhand_terminal::{Action, Screen, Scroll};
@@ -21,34 +21,51 @@ use gpui_kit::{
 
 mod controls;
 mod pointer;
-pub(crate) use controls::Control;
+mod view;
+pub(crate) use controls::{Control, Op};
+pub(crate) use view::Session;
 
 const FIRST_TERM: u32 = 1;
 const DEFAULT_FONT: u8 = 15;
 
 enum Phase {
-    Idle,
-    Waiting(Instant),
-    Choosing(Vec<AvailableTerminal>),
     Opening(Instant),
     Open,
-    ConfirmEnd,
     Stopped,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Resume(usize),
+    End,
+    Safety,
+    Rename,
 }
 
 pub struct Terminal {
     sid: Option<u32>,
+    tabs: Vec<Tab>,
+    active: usize,
+    next_id: u32,
+    font_size: u8,
+    initial_size: TermSize,
+    waiting: Option<Instant>,
+    available: Vec<AvailableTerminal>,
+    panel: Option<Panel>,
+}
+
+struct Tab {
+    // The id addresses link events. Only the host's number is shown to users.
     term: u32,
+    number: Option<u32>,
+    name: String,
     phase: Phase,
-    choice_start: usize,
-    /// A disconnected Open without an acknowledgement may already have spawned a shell.
-    creating: bool,
     resume: Option<TerminalResume>,
     replay: u64,
-    font_size: u8,
     size: TermSize,
     viewport: Rc<Viewport>,
     notice: Option<String>,
+    unread: bool,
 }
 
 impl Default for Terminal {
@@ -59,46 +76,274 @@ impl Default for Terminal {
 
 impl Terminal {
     pub fn new() -> Self {
-        let size = TermSize::default();
         Self {
             sid: None,
-            term: FIRST_TERM,
-            phase: Phase::Idle,
-            choice_start: 0,
-            creating: false,
-            resume: None,
-            replay: 0,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: FIRST_TERM,
             font_size: DEFAULT_FONT,
-            size,
-            viewport: Rc::new(Viewport::new(size)),
-            notice: None,
+            initial_size: TermSize::default(),
+            waiting: None,
+            available: vec![],
+            panel: None,
         }
+    }
+
+    fn current(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    pub(crate) fn active_id(&self) -> Option<u32> {
+        self.current().map(|t| t.term)
     }
 
     pub fn start(&mut self, sid: u32) -> Vec<Command> {
         if self.sid == Some(sid) {
             return vec![];
         }
-        self.viewport.pointer.borrow_mut().bind(None);
         self.sid = Some(sid);
-        // Rebind the stopped screen for local scrolling and explicit reopen,
-        // but never start a shell just because the transport reconnected.
-        if matches!(self.phase, Phase::Stopped) {
+        self.panel = None;
+        self.available.clear();
+        self.waiting = Some(Instant::now());
+        // A known token can be resumed even if the host still sees the old
+        // transport. Never send another creation for an unacknowledged Open.
+        self.tabs
+            .iter_mut()
+            .filter_map(|tab| {
+                tab.viewport.pointer.borrow_mut().bind(None);
+                tab.resume.is_some().then(|| tab.open(sid))
+            })
+            .collect()
+    }
+
+    fn add(&mut self, sid: u32, choice: Option<AvailableTerminal>) -> Option<Command> {
+        if self.tabs.len() >= MAX_TERMINALS {
+            return None;
+        }
+        let term = self.next_id;
+        self.next_id = term.checked_add(1)?;
+        let size = self
+            .current()
+            .map(|t| t.viewport.measured.get())
+            .unwrap_or(self.initial_size);
+        let mut tab = Tab {
+            term,
+            number: choice.as_ref().map(|c| c.number),
+            name: String::new(),
+            phase: Phase::Opening(Instant::now()),
+            resume: choice.map(|c| TerminalResume {
+                token: c.token,
+                offset: 0,
+            }),
+            replay: 0,
+            size,
+            viewport: Rc::new(Viewport::new(size)),
+            notice: None,
+            unread: false,
+        };
+        let command = tab.open(sid);
+        self.tabs.push(tab);
+        Some(command)
+    }
+
+    fn bind_pointer(&self) {
+        if let Some(tab) = self.current() {
+            let live = self.sid.filter(|&sid| self.accepts_input(sid));
+            tab.viewport
+                .pointer
+                .borrow_mut()
+                .bind(live.map(|sid| (sid, tab.term)));
+        }
+    }
+
+    pub fn event(&mut self, sid: u32, event: &SessionEvent) -> Vec<Command> {
+        let mut commands = vec![];
+        if self.sid != Some(sid) {
+            return commands;
+        }
+        match event {
+            SessionEvent::TerminalAvailable { terminals } if self.waiting.take().is_some() => {
+                // The reconnect offer may still contain the tokens we just
+                // reclaimed. Never allow two tabs to attach to the same PTY.
+                for choice in terminals
+                    .iter()
+                    .take(airhand_link::host::terminal::MAX_HOST_TERMINALS)
+                {
+                    if !self
+                        .tabs
+                        .iter()
+                        .any(|t| t.resume.as_ref().is_some_and(|r| r.token == choice.token))
+                        && !self
+                            .available
+                            .iter()
+                            .any(|t| t.token == choice.token || t.number == choice.number)
+                    {
+                        self.available.push(choice.clone());
+                    }
+                }
+                if self.next_id == FIRST_TERM && self.available.len() <= 1 {
+                    let choice = self.available.pop();
+                    commands.extend(self.add(sid, choice));
+                } else if self.tabs.is_empty() {
+                    self.panel = Some(Panel::Resume(0));
+                }
+            }
+            SessionEvent::Closed { recovery, .. } => {
+                self.sid = None;
+                self.panel = None;
+                self.available.clear();
+                for tab in &self.tabs {
+                    tab.viewport.pointer.borrow_mut().bind(None);
+                }
+                // Never silently redirect typing to another PTY if the
+                // foreground creation was interrupted mid-handshake.
+                let active = self.active_id();
+                if self.tabs.len() > 1
+                    && self.tabs[self.active].resume.is_none()
+                    && matches!(self.tabs[self.active].phase, Phase::Opening(_))
+                {
+                    self.tabs[self.active].stop(
+                        tr(
+                            "连接中断，无法确认是否已创建终端。请检查「接回」列表。",
+                            "Connection lost before the terminal opened. Check the Resume list.",
+                        )
+                        .into(),
+                    );
+                }
+                self.tabs.retain(|tab| {
+                    matches!(tab.phase, Phase::Stopped)
+                        || (tab.resume.is_some()
+                            && !matches!(recovery, airhand_link::controller::policy::Retry::Stop))
+                });
+                self.active = self
+                    .tabs
+                    .iter()
+                    .position(|t| Some(t.term) == active)
+                    .unwrap_or_else(|| self.tabs.len().saturating_sub(1));
+                return commands;
+            }
+            SessionEvent::TerminalOpened { term, .. }
+            | SessionEvent::TerminalOutput { term, .. }
+            | SessionEvent::TerminalExited { term, .. }
+            | SessionEvent::TerminalFailed { term, .. } => {
+                if let Some(index) = self.tabs.iter().position(|t| t.term == *term) {
+                    let tab = &mut self.tabs[index];
+                    tab.event(sid, event, index == self.active, &mut commands);
+                    if index == self.active && !tab.ready() && self.panel == Some(Panel::End) {
+                        self.panel = None;
+                    }
+                }
+            }
+            _ => (),
+        }
+        self.bind_pointer();
+        // Only the visible canvas has a fresh measurement. Hidden PTYs keep
+        // their own geometry until selected, but drain and ACK output above.
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && !matches!(tab.phase, Phase::Opening(_))
+            && tab.resize()
+            && matches!(tab.phase, Phase::Open)
+        {
+            commands.push(Command::TerminalResize {
+                sid,
+                term: tab.term,
+                size: tab.size,
+            });
+        }
+        commands
+    }
+
+    pub(crate) fn accepts_input(&self, sid: u32) -> bool {
+        self.sid == Some(sid) && self.panel.is_none() && self.current().is_some_and(Tab::ready)
+    }
+
+    pub fn key(&mut self, sid: u32, key: &Keystroke) -> Vec<Command> {
+        if self.sid != Some(sid) {
             return vec![];
         }
-        self.notice = None;
-        if self.resume.is_some() {
-            return vec![self.open(sid)];
+        if let Some(control) = self.shortcut(key) {
+            return self.control(sid, control);
         }
-        // Like mobile, wait for the host's offer instead of leaking a new shell
-        // every time the user closes and reopens the terminal window.
-        self.phase = Phase::Waiting(Instant::now());
+        if key.modifiers.platform || self.panel.is_some() {
+            return vec![];
+        }
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return vec![];
+        };
+        if !matches!(tab.phase, Phase::Opening(_))
+            && modifiers(key.modifiers) == SHIFT
+            && let Some(scroll) = match key.key.as_str() {
+                "pageup" => Some(Scroll::PageUp),
+                "pagedown" => Some(Scroll::PageDown),
+                "home" => Some(Scroll::Top),
+                "end" => Some(Scroll::Bottom),
+                _ => None,
+            }
+            && !tab.viewport.screen.borrow().alternate_screen()
+        {
+            tab.viewport.screen.borrow_mut().scroll_history(scroll);
+            return vec![];
+        }
+        if tab.ready()
+            && let Some(action) = key_action(key)
+        {
+            return tab.input(sid, action).into_iter().collect();
+        }
         vec![]
+    }
+
+    pub fn paste(&mut self, sid: u32, text: &str) -> Option<Command> {
+        if !self.accepts_input(sid) || text.is_empty() {
+            return None;
+        }
+        let tab = self.tabs.get_mut(self.active)?;
+        if text.len() > MAX_TERMINAL_INPUT {
+            tab.paste_too_long();
+            return None;
+        }
+        tab.input(
+            sid,
+            Action::Paste {
+                text: text.into(),
+                enter: false,
+            },
+        )
+    }
+
+    pub fn copy_selection(&self, cx: &mut App) -> bool {
+        if self.panel.is_none()
+            && let Some(tab) = self.current()
+            && let Some(text) = tab.viewport.screen.borrow().selection_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            return true;
+        }
+        false
+    }
+
+    pub fn release_pointer(&self, sid: u32) -> Option<Command> {
+        if self.sid != Some(sid) {
+            return None;
+        }
+        let viewport = &self.current()?.viewport;
+        viewport
+            .pointer
+            .borrow_mut()
+            .release(sid, &mut viewport.screen.borrow_mut())
+    }
+}
+
+impl Tab {
+    fn ready(&self) -> bool {
+        matches!(self.phase, Phase::Open)
+            && self
+                .resume
+                .as_ref()
+                .is_some_and(|r| r.offset >= self.replay)
     }
 
     fn open(&mut self, sid: u32) -> Command {
         self.notice = None;
-        self.creating = self.resume.is_none();
         self.phase = Phase::Opening(Instant::now());
         self.resize();
         Command::TerminalOpen {
@@ -109,25 +354,12 @@ impl Terminal {
         }
     }
 
-    fn is_open(&self) -> bool {
-        matches!(self.phase, Phase::Open | Phase::ConfirmEnd)
-    }
-
     fn stop(&mut self, notice: String) {
         self.phase = Phase::Stopped;
-        self.creating = false;
         self.viewport.pointer.borrow_mut().bind(None);
         self.resume = None;
         self.replay = 0;
         self.notice = Some(notice);
-    }
-
-    fn bind_pointer(&self) {
-        let live = self.sid.filter(|&sid| self.accepts_input(sid));
-        self.viewport
-            .pointer
-            .borrow_mut()
-            .bind(live.map(|sid| (sid, self.term)));
     }
 
     fn resize(&mut self) -> bool {
@@ -143,34 +375,16 @@ impl Terminal {
         true
     }
 
-    pub fn event(&mut self, sid: u32, event: &SessionEvent) -> Vec<Command> {
-        let mut commands = vec![];
-        if self.sid != Some(sid) {
-            return commands;
-        }
+    fn event(&mut self, sid: u32, event: &SessionEvent, active: bool, commands: &mut Vec<Command>) {
         match event {
-            SessionEvent::TerminalAvailable { terminals }
-                if matches!(self.phase, Phase::Waiting(_)) =>
-            {
-                if self.creating || terminals.len() > 1 {
-                    self.choice_start = 0;
-                    self.phase = Phase::Choosing(terminals.clone());
-                } else {
-                    self.resume = terminals.first().map(|t| TerminalResume {
-                        token: t.token.clone(),
-                        offset: 0,
-                    });
-                    commands.push(self.open(sid));
-                }
-            }
             SessionEvent::TerminalOpened {
-                term,
                 token,
                 offset,
                 replay,
+                number,
                 ..
-            } if *term == self.term && matches!(self.phase, Phase::Opening(_)) => {
-                self.creating = false;
+            } if matches!(self.phase, Phase::Opening(_)) => {
+                self.number = Some(*number);
                 let expected = self.resume.as_ref().map_or(0, |r| r.offset);
                 // A gap can lose the end of an escape sequence or the command
                 // disabling mouse reporting. Don't carry stale modes across it.
@@ -193,8 +407,8 @@ impl Terminal {
                 self.replay = *replay;
                 self.phase = Phase::Open;
             }
-            SessionEvent::TerminalOutput { term, data, bytes }
-                if *term == self.term && self.is_open() =>
+            SessionEvent::TerminalOutput { data, bytes, .. }
+                if matches!(self.phase, Phase::Open) =>
             {
                 let update = self.viewport.screen.borrow_mut().update(data);
                 // Only parsed output is acknowledged. Lossy UTF-8 decoding may
@@ -207,6 +421,7 @@ impl Terminal {
                     offset: resume.offset,
                 });
                 if resume.offset > self.replay {
+                    self.unread |= !active && !data.is_empty();
                     if update.bell {
                         self.viewport.bell.set(Some(Instant::now()));
                     }
@@ -219,7 +434,7 @@ impl Terminal {
                     }
                 }
             }
-            SessionEvent::TerminalExited { term, code } if *term == self.term && self.is_open() => {
+            SessionEvent::TerminalExited { code, .. } if matches!(self.phase, Phase::Open) => {
                 self.stop(match code {
                     Some(code) => format!(
                         "{} {code}",
@@ -228,11 +443,9 @@ impl Terminal {
                     None => tr("终端已退出。", "Terminal exited.").into(),
                 });
             }
-            SessionEvent::TerminalFailed {
-                term,
-                error,
-                detail,
-            } if *term == self.term && matches!(self.phase, Phase::Opening(_)) => {
+            SessionEvent::TerminalFailed { error, detail, .. }
+                if matches!(self.phase, Phase::Opening(_)) =>
+            {
                 let message = match error {
                     TermError::NoUser => tr(
                         "对方设备上没有已登录的用户，无法打开终端。",
@@ -257,133 +470,32 @@ impl Terminal {
                 };
                 self.stop(match detail {
                     Some(d) if !d.is_empty() => {
-                        format!("{message} {}", d.chars().take(240).collect::<String>())
+                        let detail: String = d.chars().take(240).filter(|c| !c.is_control()
+                            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+                        format!("{message} {detail}")
                     }
                     _ => message.into(),
                 });
             }
-            SessionEvent::Closed { reason, recovery } => {
-                self.viewport.pointer.borrow_mut().bind(None);
-                self.sid = None;
-                if matches!(self.phase, Phase::Stopped) {
-                    return commands;
-                }
-                self.phase = Phase::Idle;
-                if matches!(recovery, airhand_link::controller::policy::Retry::Stop) {
-                    self.resume = None;
-                    self.viewport = Rc::new(Viewport::new(self.size));
-                }
-                self.notice = Some(format!(
-                    "{} {}",
-                    tr("终端连接已断开：", "Terminal disconnected:"),
-                    crate::ui::problem_message(reason)
-                ));
-            }
-            // Stats is our idle tick. Never start another shell just because
-            // the offer is delayed.
-            SessionEvent::Stats { .. }
-                if matches!(self.phase, Phase::Waiting(t) | Phase::Opening(t)
-                    if t.elapsed() >= Duration::from_secs(15)) =>
-            {
-                self.notice = Some(
-                    tr(
-                        "对方未响应终端请求，请检查远程终端设置。",
-                        "No response. Check the remote terminal settings.",
-                    )
-                    .into(),
-                );
-            }
             _ => (),
         }
-        // The previous frame's GPUI listeners can outlive a session event.
-        self.bind_pointer();
-        // The final screen can still be resized to read the last lines below
-        // the exit notice, but there is no longer a remote PTY to resize.
-        if matches!(self.phase, Phase::Stopped) {
-            self.resize();
-        } else if self.is_open() && self.resize() {
-            commands.push(Command::TerminalResize {
-                sid,
-                term: self.term,
-                size: self.size,
-            });
-        }
-        commands
     }
 
-    pub fn key(&mut self, sid: u32, key: &Keystroke) -> Option<Command> {
-        if self.sid != Some(sid) {
-            return None;
-        }
-        if let Some(control) = self.shortcut(key) {
-            return self.control(sid, control);
-        }
-        if key.modifiers.platform {
-            return None;
-        }
-        if matches!(self.phase, Phase::Open | Phase::Stopped)
-            && modifiers(key.modifiers) == SHIFT
-            && let Some(scroll) = match key.key.as_str() {
-                "pageup" => Some(Scroll::PageUp),
-                "pagedown" => Some(Scroll::PageDown),
-                "home" => Some(Scroll::Top),
-                "end" => Some(Scroll::Bottom),
-                _ => None,
-            }
-            && !self.viewport.screen.borrow().alternate_screen()
-        {
-            self.viewport.screen.borrow_mut().scroll_history(scroll);
-            return None;
-        }
-        if !self.accepts_input(sid) {
-            return None;
-        }
-        self.input(sid, key_action(key)?)
-    }
-
-    pub fn paste(&mut self, sid: u32, text: &str) -> Option<Command> {
-        if !self.accepts_input(sid) || text.is_empty() {
-            return None;
-        }
-        if text.len() > MAX_TERMINAL_INPUT {
-            self.notice = Some(
-                tr(
-                    "粘贴内容过长，请分段粘贴。",
-                    "Paste is too long. Paste smaller sections.",
-                )
-                .into(),
-            );
-            return None;
-        }
-        self.input(
-            sid,
-            Action::Paste {
-                text: text.into(),
-                enter: false,
-            },
-        )
-    }
-
-    pub(crate) fn accepts_input(&self, sid: u32) -> bool {
-        self.sid == Some(sid)
-            && matches!(self.phase, Phase::Open)
-            && self
-                .resume
-                .as_ref()
-                .is_some_and(|r| r.offset >= self.replay)
+    fn paste_too_long(&mut self) {
+        self.notice = Some(
+            tr(
+                "粘贴内容过长，请分段粘贴。",
+                "Paste is too long. Paste smaller sections.",
+            )
+            .into(),
+        );
     }
 
     fn input(&mut self, sid: u32, action: Action) -> Option<Command> {
         let data = self.viewport.screen.borrow_mut().action(action);
         // Bracketed paste adds delimiters to the user's text.
         if data.len() > MAX_TERMINAL_INPUT {
-            self.notice = Some(
-                tr(
-                    "粘贴内容过长，请分段粘贴。",
-                    "Paste is too long. Paste smaller sections.",
-                )
-                .into(),
-            );
+            self.paste_too_long();
             return None;
         }
         self.notice = None;
@@ -392,73 +504,6 @@ impl Terminal {
             term: self.term,
             data,
         })
-    }
-
-    pub fn copy_selection(&self, cx: &mut App) -> bool {
-        let Some(text) = self.viewport.screen.borrow().selection_text() else {
-            return false;
-        };
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        true
-    }
-
-    pub fn release_pointer(&self, sid: u32) -> Option<Command> {
-        if self.sid != Some(sid) {
-            return None;
-        }
-        self.viewport
-            .pointer
-            .borrow_mut()
-            .release(sid, &mut self.viewport.screen.borrow_mut())
-    }
-
-    pub(crate) fn view(
-        &self,
-        sid: u32,
-        send: impl Fn(Command) + 'static,
-        control: impl Fn(&Control, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
-        let viewport = self.viewport.clone();
-        let font_size = self.font_size;
-        let open = self.is_open();
-        let readable = self.sid == Some(sid) && (open || matches!(self.phase, Phase::Stopped));
-        let notice = match &self.phase {
-            Phase::Waiting(_) if self.notice.is_none() => {
-                Some(tr("正在获取可用终端…", "Looking for available terminals…").into())
-            }
-            Phase::Opening(_) if self.notice.is_none() => {
-                Some(tr("正在打开终端…", "Opening terminal…").into())
-            }
-            _ => self.notice.clone(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .w_full()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden()
-            .bg(rgb(BG))
-            .text_size(px(14.))
-            .text_color(rgb(0xaab8ff))
-            .child(self.controls(sid, control))
-            .children(notice.map(|text| div().px_3().pt_2().child(text)))
-            .child(
-                canvas(
-                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-                    move |bounds, hitbox, window, cx| {
-                        let grid = viewport.paint(bounds, open, font_size, window, cx);
-                        if readable {
-                            pointer::listen(viewport, grid, hitbox, sid, send, window);
-                        }
-                    },
-                )
-                .m_3()
-                .min_h_0()
-                .flex_1(),
-            )
-            .into_any_element()
     }
 }
 
@@ -546,13 +591,18 @@ impl Viewport {
         }
     }
 
-    fn measure(&self, area: Size<Pixels>, width: Pixels, height: Pixels) {
-        if area.width >= width * 2. && area.height >= height {
-            self.measured.set(TermSize {
-                cols: ((area.width / width) as u16).clamp(2, 500),
-                rows: ((area.height / height) as u16).clamp(1, 300),
-            });
-        }
+    fn grid_size(area: Size<Pixels>, width: Pixels, height: Pixels) -> Option<TermSize> {
+        (area.width >= width * 2. && area.height >= height).then(|| TermSize {
+            cols: ((area.width / width) as u16).clamp(2, 500),
+            rows: ((area.height / height) as u16).clamp(1, 300),
+        })
+    }
+
+    fn cell_width(mono: &gpui_kit::Font, font_size: Pixels, cx: &App) -> Pixels {
+        let text = cx.text_system();
+        text.ch_advance(text.resolve_font(mono), font_size)
+            .unwrap_or(font_size * 0.6)
+            .max(px(1.))
     }
 
     fn paint(
@@ -566,12 +616,10 @@ impl Viewport {
         let mono = font(Theme::global(cx).tokens.typography.mono);
         let h = line_height(font_size);
         let font_size = px(f32::from(font_size));
-        let text = cx.text_system();
-        let w = text
-            .ch_advance(text.resolve_font(&mono), font_size)
-            .unwrap_or(font_size * 0.6)
-            .max(px(1.));
-        self.measure(bounds.size, w, h);
+        let w = Self::cell_width(&mono, font_size, cx);
+        if let Some(size) = Self::grid_size(bounds.size, w, h) {
+            self.measured.set(size);
+        }
         let mut screen = self.screen.borrow_mut();
         let frame = screen.display(true);
         let grid = pointer::Grid {
@@ -769,13 +817,13 @@ mod tests {
         let mut term = Terminal::new();
         open(&mut term, 0, 0);
         term.event(7, &output("\x1b[?1h\x1b[?2004h\x07", 14));
-        assert!(term.viewport.bell.get().is_some());
+        assert!(term.tabs[0].viewport.bell.get().is_some());
         let input = |data: &str| {
-            Some(Command::TerminalInput {
+            [Command::TerminalInput {
                 sid: 7,
                 term: TERM,
                 data: data.into(),
-            })
+            }]
         };
         for (key, expected) in [
             ("up", "\x1bOA"),
@@ -798,7 +846,10 @@ mod tests {
                 input(expected)
             );
         }
-        assert_eq!(term.paste(7, "a\nb\x1b"), input("\x1b[200~a\rb\x1b[201~"));
+        assert_eq!(
+            term.paste(7, "a\nb\x1b").as_slice(),
+            input("\x1b[200~a\rb\x1b[201~")
+        );
         assert!(term.paste(7, &"x".repeat(MAX_TERMINAL_INPUT)).is_none());
         term.event(
             7,
@@ -807,19 +858,19 @@ mod tests {
                 code: Some(42),
             },
         );
-        assert!(term.notice.as_deref().unwrap().contains("42"));
-        assert!(term.key(7, &Keystroke::parse("enter").unwrap()).is_none());
+        assert!(term.tabs[0].notice.as_deref().unwrap().contains("42"));
+        assert!(term.key(7, &Keystroke::parse("enter").unwrap()).is_empty());
         assert!(term.paste(7, "text").is_none());
         assert!(term.event(7, &output("late", 4)).is_empty());
         assert!(term.start(8).is_empty());
-        assert!(matches!(term.phase, Phase::Stopped));
+        assert!(matches!(term.tabs[0].phase, Phase::Stopped));
     }
 
     #[test]
     fn shift_navigation_browses_history_but_does_not_steal_tui_keys() {
         let mut term = Terminal::new();
         open(&mut term, 0, 0);
-        let rows = term.size.rows as usize;
+        let rows = term.tabs[0].size.rows as usize;
         term.event(7, &output(&"line\r\n".repeat(rows * 3), 432));
         let key = |s| Keystroke::parse(s).unwrap();
         for (name, offset) in [
@@ -828,20 +879,20 @@ mod tests {
             ("shift-pagedown", rows + 1),
             ("shift-end", 0),
         ] {
-            assert!(term.key(7, &key(name)).is_none());
+            assert!(term.key(7, &key(name)).is_empty());
             assert_eq!(
-                term.viewport.screen.borrow_mut().display(true).offset,
+                term.tabs[0].viewport.screen.borrow().history_offset(),
                 offset
             );
         }
         term.event(7, &output("\x1b[?1049h", 8));
         assert_eq!(
             term.key(7, &key("shift-pageup")),
-            Some(Command::TerminalInput {
+            [Command::TerminalInput {
                 sid: 7,
                 term: TERM,
                 data: "\x1b[5;2~".into()
-            })
+            }]
         );
     }
 
@@ -850,7 +901,7 @@ mod tests {
         let mut term = Terminal::new();
         open(&mut term, 0, 0);
         let size = TermSize { cols: 95, rows: 32 };
-        term.viewport.measured.set(size);
+        term.tabs[0].viewport.measured.set(size);
         let event = SessionEvent::TerminalAvailable { terminals: vec![] };
         assert_eq!(
             term.event(7, &event),
@@ -861,7 +912,7 @@ mod tests {
             }]
         );
         assert!(term.event(7, &event).is_empty());
-        let mut screen = term.viewport.screen.borrow_mut();
+        let mut screen = term.tabs[0].viewport.screen.borrow_mut();
         let frame = screen.display(true);
         assert_eq!((frame.cols, frame.rows), (95, 32));
     }
@@ -881,10 +932,10 @@ mod tests {
         );
         term.start(8);
         assert!(term.event(8, &empty).is_empty());
-        assert!(matches!(term.phase, Phase::Choosing(_)));
+        assert!(matches!(term.panel, Some(Panel::Resume(0))));
         assert!(matches!(
-            term.key(8, &Keystroke::parse("n").unwrap()),
-            Some(Command::TerminalOpen { .. })
+            term.key(8, &Keystroke::parse("n").unwrap()).as_slice(),
+            [Command::TerminalOpen { term: 2, .. }]
         ));
     }
 
@@ -892,7 +943,7 @@ mod tests {
     fn a_late_offer_does_not_spawn_an_extra_shell() {
         let mut term = Terminal::new();
         term.start(7);
-        term.phase = Phase::Waiting(Instant::now() - Duration::from_secs(20));
+        term.waiting = Some(Instant::now() - Duration::from_secs(20));
         let tick = SessionEvent::Stats {
             fps: 0.,
             kbps: 0.,
@@ -915,7 +966,8 @@ mod tests {
             },
         };
         assert!(term.event(7, &tick).is_empty());
-        assert!(term.notice.is_some());
+        assert!(term.waiting.is_some());
+        assert!(term.key(7, &primary("shift-t")).is_empty());
         let offer = SessionEvent::TerminalAvailable {
             terminals: vec![AvailableTerminal {
                 number: 4,
@@ -926,7 +978,7 @@ mod tests {
             term.event(7, &offer).as_slice(),
             [Command::TerminalOpen { resume: Some(r), .. }] if r.token == "ab".repeat(16)
         ));
-        assert!(term.notice.is_none());
+        assert!(term.waiting.is_none());
     }
 
     #[test]
@@ -946,8 +998,8 @@ mod tests {
         );
         term.key(7, &Keystroke::parse("pagedown").unwrap());
         assert!(matches!(
-            term.key(7, &Keystroke::parse("1").unwrap()),
-            Some(Command::TerminalOpen { resume: Some(r), .. }) if r.token == format!("{:032x}", 9)
+            term.key(7, &Keystroke::parse("1").unwrap()).as_slice(),
+            [Command::TerminalOpen { resume: Some(r), .. }] if r.token == format!("{:032x}", 9)
         ));
     }
 
@@ -965,10 +1017,10 @@ mod tests {
         assert!(term.event(7, &offer).is_empty());
         assert!(term.start(7).is_empty());
         assert!(term.event(7, &offer).is_empty());
-        assert!(term.key(7, &Keystroke::parse("3").unwrap()).is_none());
+        assert!(term.key(7, &Keystroke::parse("3").unwrap()).is_empty());
         assert!(matches!(
-            term.key(7, &Keystroke::parse("2").unwrap()),
-            Some(Command::TerminalOpen { resume: Some(r), .. })
+            term.key(7, &Keystroke::parse("2").unwrap()).as_slice(),
+            [Command::TerminalOpen { resume: Some(r), .. }]
                 if r.token == format!("{:032x}", 2) && r.offset == 0
         ));
         term.event(
@@ -979,7 +1031,7 @@ mod tests {
                 detail: Some("missing shell".into()),
             },
         );
-        let notice = term.notice.as_deref().unwrap();
+        let notice = term.tabs[0].notice.as_deref().unwrap();
         assert!(notice.contains(tr("启动", "start")) && notice.contains("missing shell"));
         assert!(term.paste(7, "text").is_none());
     }

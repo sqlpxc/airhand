@@ -43,6 +43,7 @@ pub(crate) fn lan_status(server: Option<&ServerState>) -> (u32, &'static str) {
 enum Area {
     #[default]
     Sharing,
+    Terminals,
     Permissions,
 }
 
@@ -58,6 +59,7 @@ pub struct Local {
     reveal: Option<(String, Task<()>)>,
     copied: Option<(String, access::Code, Task<()>)>,
     reader: Option<terminals::Reader>,
+    reader_revision: u64,
     #[cfg(windows)]
     display: windows::Display,
 }
@@ -96,6 +98,7 @@ impl Local {
                 reveal: None,
                 copied: None,
                 reader: None,
+                reader_revision: 0,
                 #[cfg(windows)]
                 display: Default::default(),
             }
@@ -107,12 +110,23 @@ impl Local {
         self.reveal = None;
         self.copied = None;
         self.reader = None;
+        self.reader_revision = self.reader_revision.wrapping_add(1);
     }
 
-    pub(crate) fn show_sharing(&mut self, cx: &mut Context<Self>) {
-        self.conceal();
-        self.area = Area::Sharing;
-        cx.notify();
+    fn select_area(&mut self, area: Area, cx: &mut Context<Self>) {
+        if self.area != area && self.state.runtime == HostRuntime::Running {
+            self.conceal();
+            self.area = area;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open(&mut self, target: Destination, cx: &mut Context<Self>) {
+        let area = match target {
+            Destination::LocalTerminals => Area::Terminals,
+            _ => Area::Sharing,
+        };
+        self.select_area(area, cx);
     }
 
     fn sync(&mut self, mut next: HostView, cx: &mut Context<Self>) {
@@ -151,7 +165,7 @@ impl Local {
             if let Some(reader) = &self.reader
                 && !reader.current(&next)
             {
-                self.reader = None;
+                self.conceal();
             }
         }
         self.progress
@@ -312,42 +326,75 @@ impl Render for Local {
             return page.child(self.service(cx));
         }
         let access = self.access(cx);
-        let mut tools = row().flex_wrap();
-        if access.is_some() || h.privacy_settings.is_some() {
-            let mut tabs = capsule();
-            for (area, title) in [
-                (Area::Sharing, tr("共享与配对", "Sharing & pairing")),
-                (Area::Permissions, tr("访问与隐私", "Access & privacy")),
-            ] {
-                tabs = tabs.child(
-                    segment(title, title, self.area == area).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if this.area != area {
-                                this.conceal();
-                                this.area = area;
-                                cx.notify();
-                            }
-                        },
-                    )),
-                );
-            }
-            tools = tools.justify_between().child(tabs);
-        } else {
+        let permissions = access.is_some() || h.privacy_settings.is_some();
+        if self.area == Area::Permissions && !permissions {
             self.area = Area::Sharing;
-            tools = tools.justify_end();
         }
-        page = page.child(
-            tools.child(
-                Button::new("manage-host-relays")
-                    .small()
-                    .icon(icon("server", 16.))
-                    .label(tr("管理服务器", "Manage relays"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Destination::ManageRelays))),
-            ),
-        );
+        let mut tabs = capsule().max_w_full().flex_wrap();
+        for (area, title) in [
+            (Area::Sharing, tr("共享与配对", "Sharing & pairing")),
+            (Area::Terminals, tr("本机终端", "Local terminals")),
+            (Area::Permissions, tr("访问与隐私", "Access & privacy")),
+        ] {
+            if area == Area::Permissions && !permissions {
+                continue;
+            }
+            let label = if area == Area::Terminals && !h.terminals.is_empty() {
+                format!("{title} · {}", h.terminals.len())
+            } else {
+                title.to_owned()
+            };
+            tabs = tabs.child(
+                segment(title, label, self.area == area)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_area(area, cx))),
+            );
+        }
+        page = page.child(row().flex_wrap().justify_between().child(tabs).when(
+            self.area == Area::Sharing,
+            |tools| {
+                tools.child(
+                    Button::new("manage-host-relays")
+                        .small()
+                        .icon(icon("server", 16.))
+                        .label(tr("管理服务器", "Manage relays"))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Destination::ManageRelays))),
+                )
+            },
+        ));
         // Never hide incoming sessions or a host warning behind a tab.
-        if !h.controllers.is_empty() || !h.terminals.is_empty() {
+        if self.area == Area::Terminals && !h.controllers.is_empty() {
+            let count = h.controllers.len();
+            page = page.child(
+                row()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(row().child(dot(GREEN)).child(note(airhand_host::tr!(
+                        "本机当前有 {count} 个远程连接",
+                        "{count} active connections to this device"
+                    ))))
+                    .child(
+                        Button::new("show-connections")
+                            .small()
+                            .ghost()
+                            .label(tr("查看连接与安全码", "Connections & safety codes"))
+                            .icon(icon("chevron-right", 15.))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.select_area(Area::Sharing, cx)),
+                            ),
+                    ),
+            );
+        } else if self.area != Area::Terminals
+            && (!h.controllers.is_empty() || !h.terminals.is_empty())
+        {
             page = page.child(self.connections(cx));
+        }
+        if self.area == Area::Terminals {
+            // Keep general desktop warnings visible, but don't make people
+            // scroll past screen-capture settings to find a running shell.
+            page = page.child(appear(
+                self.terminals(cx),
+                ("local-area", self.area as usize),
+            ));
         }
         for relay in &h.relays {
             if let ServerState::Disconnected { reason } = &relay.server {
@@ -372,6 +419,7 @@ impl Render for Local {
                 )));
         }
         let body = match self.area {
+            Area::Terminals => return page,
             Area::Permissions => {
                 let pane = column().gap_4().children(access);
                 #[cfg(any(windows, target_os = "macos"))]

@@ -85,38 +85,110 @@ impl Reader {
     }
 }
 
+pub(super) fn counts(view: &HostView, server: &str) -> (usize, usize) {
+    let terms = view.terminals.iter().filter(|t| t.relay == server);
+    let attached = terms.clone().filter(|t| t.attached).count();
+    (attached, terms.count() - attached)
+}
+
 impl Local {
-    pub(super) fn terminals(&self, server: &str, cx: &mut Context<Self>) -> Div {
-        let mut card = column().gap_3().child(section_title(
-            "terminal",
-            tr("本机终端", "Remote terminals"),
-        ));
-        for terminal in self.state.terminals.iter().filter(|t| t.relay == server) {
+    pub(super) fn terminals(&self, cx: &mut Context<Self>) -> Div {
+        let host = &self.state;
+        let access = match (host.view_only, host.remote_terminal) {
+            (Some(true), _) => tr(
+                "本机仅允许观看，无法打开远程终端。",
+                "This device is view-only. Remote terminals are unavailable.",
+            ),
+            (_, Some(false)) => tr(
+                "远程终端已关闭。可在「访问与隐私」中开启。",
+                "Remote terminals are off. Enable them in Access & privacy.",
+            ),
+            _ => tr(
+                "这里显示其他设备通过 Airhand 在本机打开的终端，包括断开后仍在运行的任务。",
+                "Terminals opened on this computer by other Airhand devices appear here, even after they disconnect.",
+            ),
+        };
+        let mut card = panel_surface()
+            .p_5()
+            .gap_3()
+            .child(
+                row()
+                    .flex_wrap()
+                    .justify_between()
+                    .child(section_title(
+                        "square-terminal",
+                        tr("本机终端", "Local terminals"),
+                    ))
+                    .when(
+                        host.remote_terminal.is_some() || host.view_only.is_some(),
+                        |v| {
+                            v.child(
+                                Button::new("terminal-access")
+                                    .small()
+                                    .ghost()
+                                    .icon(icon("sliders-horizontal", 15.))
+                                    .label(tr("权限设置", "Permissions"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.select_area(Area::Permissions, cx)
+                                    })),
+                            )
+                        },
+                    ),
+            )
+            .child(note(access));
+        if host.terminals.is_empty() {
+            return card.child(column().gap_2().items_center().rounded_lg().px_4().py_6().bg(wash())
+                .child(icon("terminal", 26.).text_color(shade(MUTED)))
+                .child(div().font_weight(FontWeight::MEDIUM).child(tr(
+                    "暂无运行中的终端", "No terminals running",
+                )))
+                .child(note(tr(
+                    "要操作其他电脑，请在「我的设备」或「快速连接」中选择「终端」。",
+                    "To work on another computer, choose Terminal in My devices or Quick connect.",
+                )).text_center()));
+        }
+        let revision = self.reader_revision;
+        for terminal in &host.terminals {
             let number = terminal.number;
             let id = number as usize;
             let target = Target::of(&self.state, number);
-            let opened = self
-                .reader
-                .as_ref()
-                .filter(|reader| Some(&reader.target) == target.as_ref());
+            let opened = self.reader.as_ref().filter(|reader| {
+                Some(&reader.target) == target.as_ref()
+                    && reader.target.current(&self.shell.hub.borrow())
+            });
             let status = if terminal.attached {
                 tr("已连接", "Connected")
             } else {
-                tr("已断开，仍在运行", "Disconnected · still running")
+                tr("后台运行", "Background")
             };
             card = card
                 .child(
                     row()
                         .gap_3()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(shade(LINE))
                         .child(
                             column()
                                 .flex_1()
                                 .min_w_0()
                                 .gap_1()
-                                .child(div().truncate().child(format!(
-                                    "#{number}  ·  {}",
-                                    access::device_name(&terminal.name)
-                                )))
+                                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(
+                                    format!(
+                                        "#{number}  ·  {}",
+                                        access::device_name(&terminal.name)
+                                    ),
+                                ))
+                                .child(
+                                    note(access::endpoint_name(&terminal.relay).to_owned())
+                                        .truncate(),
+                                ),
+                        )
+                        .child(
+                            row()
+                                .flex_none()
+                                .gap_1()
+                                .child(dot(if terminal.attached { GREEN } else { ORANGE }))
                                 .child(note(status)),
                         )
                         .child(
@@ -126,14 +198,21 @@ impl Local {
                                 .label(if opened.is_some() {
                                     tr("关闭查看", "Close view")
                                 } else {
-                                    tr("查看", "View")
+                                    tr("只读查看", "View output")
                                 })
                                 .aria_expanded(opened.is_some())
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     let Some(target) = &target else { return };
-                                    if !target.current(&this.shell.hub.borrow()) {
+                                    // A previous frame must not restart the read after
+                                    // leaving this page or hiding the whole hub.
+                                    if this.area != Area::Terminals
+                                        || this.reader_revision != revision
+                                        || !window.is_window_active()
+                                        || !target.current(&this.shell.hub.borrow())
+                                    {
                                         return;
                                     }
+                                    this.reader_revision = this.reader_revision.wrapping_add(1);
                                     if this.reader.take().is_none_or(|r| r.target != *target) {
                                         this.reader = Some(Reader::open(
                                             target.clone(),

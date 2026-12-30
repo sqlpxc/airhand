@@ -20,7 +20,7 @@ use crate::controller::{Connection, Controller};
 use crate::input::{self, Keyboard};
 use crate::launch::{self, ConnectionMode, SessionLaunch};
 use crate::playback::{Media, SessionUpdate, Surface};
-use crate::terminal::Terminal;
+use crate::terminal::{self, Terminal};
 use crate::ui::*;
 use crate::video_quality;
 use crate::workspace::{self, Workspace};
@@ -95,6 +95,7 @@ pub struct Remote {
     tiles: Tiles,
     pan: pan::Pan,
     terminal: Option<Terminal>,
+    terminal_name: Option<Entity<InputState>>,
     keyboard: Keyboard,
     cursor: cursor::Cursor,
     mouse: mouse::Mouse,
@@ -151,6 +152,9 @@ impl Remote {
                 this.access.cancel_confirmation();
                 if let Some(terminal) = &mut this.terminal {
                     terminal.cancel_confirmation();
+                    if this.terminal_name.take().is_some() {
+                        window.focus(&this.focus, cx);
+                    }
                 }
                 this.stop_annotation();
                 this.release();
@@ -164,6 +168,9 @@ impl Remote {
         .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
             this.drag_client = drag::Client::new(window);
+            if let Some(term) = &mut this.terminal {
+                term.measure_window(window, cx);
+            }
             this.schedule_stream_fit(window, cx);
         })
         .detach();
@@ -218,6 +225,7 @@ impl Remote {
             annotation: Default::default(),
             display: Default::default(),
             terminal: (launch.mode == ConnectionMode::Terminal).then(Terminal::new),
+            terminal_name: None,
             access: Default::default(),
             view_only: launch.mode == ConnectionMode::Watch,
             mouse: mouse::Mouse::new(launch.session.mouse),
@@ -320,6 +328,7 @@ impl Remote {
         self.apps = Default::default();
         self.key_editor = Default::default();
         self.dock.reset(window);
+        self.terminal_name = None;
         self.fit_stream = Default::default();
     }
 
@@ -481,6 +490,7 @@ impl Remote {
         self.refresh_visibility(None);
         window.focus(&self.focus, cx);
         if let Some(term) = &mut self.terminal {
+            term.measure_window(window, cx);
             for command in term.start(sid) {
                 self.send(command)
             }
@@ -904,6 +914,89 @@ impl Remote {
         cx.notify();
     }
 
+    fn terminal_action(
+        &mut self,
+        sid: u32,
+        action: terminal::Control,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use terminal::Op;
+        if self.sid() != Some(sid) || !w.is_window_active() {
+            return;
+        }
+        let Some(term) = self
+            .terminal
+            .as_mut()
+            .filter(|t| t.current_action(sid, action))
+        else {
+            return;
+        };
+        match action.op {
+            Op::Disconnect => {
+                self.close_media(w);
+                w.remove_window();
+                return;
+            }
+            Op::Fullscreen => {
+                self.launch.session.auto_fullscreen = false;
+                w.toggle_fullscreen();
+            }
+            _ if self.view_only => return,
+            Op::Copy => {
+                term.copy_selection(cx);
+            }
+            Op::Paste => self.paste(sid, w, cx),
+            Op::SaveName => {
+                if let Some(input) = &self.terminal_name {
+                    term.save_name(&input.read(cx).value());
+                }
+            }
+            _ => {
+                // A key held across a mouse-driven tab switch must not repeat
+                // into another shell. The terminal releases its own drag.
+                self.keyboard.release();
+                for command in term.control(sid, action) {
+                    self.send(command);
+                }
+            }
+        }
+        if !self.edit_terminal_name(sid, w, cx) {
+            w.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    // Use a real input so IME composition and editing shortcuts stay local.
+    fn edit_terminal_name(&mut self, sid: u32, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(term) = self.terminal.as_ref() else {
+            return false;
+        };
+        let Some(name) = term.editing_name() else {
+            self.terminal_name = None;
+            return false;
+        };
+        if self.terminal_name.is_none() {
+            let save = term.action(terminal::Op::SaveName);
+            let input = cx.new(|cx| {
+                InputState::new(w, cx)
+                    .placeholder(tr("留空恢复默认名称", "Leave blank to reset"))
+                    .default_value(name.to_owned())
+                    .validate(|s, _| s.chars().count() <= 32)
+            });
+            cx.subscribe_in(&input, w, move |this, _, e: &FieldEvent, w, cx| {
+                if matches!(e, FieldEvent::PressEnter { .. }) {
+                    this.terminal_action(sid, save, w, cx);
+                }
+            })
+            .detach();
+            input.update(cx, |field, cx| field.select_all(w, cx));
+            self.terminal_name = Some(input);
+        }
+        cx.focus_view(self.terminal_name.as_ref().unwrap(), w);
+        true
+    }
+
     fn prompt(&self, w: &Window, cx: &mut Context<Self>) -> Div {
         let target = &self.launch.device;
         let local = target.is_lan();
@@ -1057,27 +1150,30 @@ impl Remote {
 
 impl Render for Remote {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(sid) = self.sid() else {
+        let Some(connection) = &self.connection else {
             return self.prompt(window, cx);
         };
+        let sid = connection.info.sid;
         let content = if let Some(term) = &self.terminal {
             let controller = self.controller.clone();
             term.view(
-                sid,
+                terminal::Session {
+                    sid,
+                    width: window.viewport_size().width.as_f32(),
+                    fullscreen: window.is_fullscreen(),
+                    device: self.launch.device.title(),
+                    name_editor: self.terminal_name.as_ref(),
+                    safety: &connection.info.safety,
+                    link: self.dock.stats.map(|stats| (stats.path, stats.rtt_ms)),
+                    notice: self.has_notice().then(|| self.notice_row(cx)),
+                },
                 move |command| {
                     let _ = controller.service.command(command);
                 },
-                cx.listener(move |this, action: &crate::terminal::Control, w, cx| {
-                    if this.sid() != Some(sid) || this.view_only || !w.is_window_active() {
-                        return;
-                    }
-                    if let Some(cmd) = this.terminal.as_mut().and_then(|t| t.control(sid, *action))
-                    {
-                        this.send(cmd);
-                    }
-                    w.focus(&this.focus, cx);
-                    cx.notify();
+                cx.listener(move |this, action: &terminal::Control, w, cx| {
+                    this.terminal_action(sid, *action, w, cx)
                 }),
+                cx,
             )
         } else if self.apps.choices.is_some() {
             self.applications(cx)
@@ -1091,9 +1187,20 @@ impl Render for Remote {
             .min_w_0()
             .min_h_0()
             .child(self.session_content(content));
-        let (bar, popup) = self.toolbar(sid, window, cx);
+        let (bar, popup) = if self.terminal.is_some() {
+            (None, None)
+        } else {
+            let (bar, popup) = self.toolbar(sid, window, cx);
+            (Some(bar), popup)
+        };
         self.refresh_cursor(window, cx);
-        let caption = session_caption(window, self.launch.title());
+        let caption = session_caption(window, self.launch.title()).map(|bar| {
+            bar.when(self.terminal.is_some(), |bar| {
+                bar.bg(rgb(0x151923))
+                    .text_color(rgb(0xe3e8f4))
+                    .border_color(rgb(0x292f3d))
+            })
+        });
         // DirectComposition clips the pixels but GPUI hit-tests the full
         // native surface. A panned picture can extend behind the caption, so
         // keep its drag region and window controls on the overlay as well.
@@ -1142,6 +1249,15 @@ impl Render for Remote {
             .text_size(px(14.))
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                if this.terminal_name.is_some()
+                    && matches!(e.keystroke.key.as_str(), "escape" | "esc")
+                    && let (Some(term), Some(sid)) = (&this.terminal, this.sid())
+                {
+                    this.terminal_action(sid, term.action(terminal::Op::Cancel), w, cx);
+                    this.keyboard.consume(&e.keystroke);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.key_editor.recording() && w.is_window_active() {
                     if !e.is_held && this.record_key(&e.keystroke, w, cx) {
                         this.keyboard.consume(&e.keystroke);
@@ -1174,7 +1290,7 @@ impl Render for Remote {
             .child(body)
             // Deferred draws live on the transparent GPUI layer above native
             // composition surfaces. Their layout stays in this same window.
-            .child(deferred(bar))
+            .children(bar.map(deferred))
             .children(popup.map(deferred))
     }
 }

@@ -405,6 +405,7 @@ impl Local {
         for server in servers {
             let controllers = host.controllers.iter().filter(|c| c.relay == *server);
             let count = controllers.clone().count();
+            let (attached, background) = terminals::counts(host, server);
             card = card.child(
                 row()
                     .justify_between()
@@ -418,15 +419,19 @@ impl Local {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(endpoint_name(server).to_owned()),
                             )
-                            .child(note(format!(
-                                "{}  ·  {count}",
-                                tr("当前连接", "Active connections")
-                            ))),
+                            .when(count > 0, |v| {
+                                v.child(note(format!(
+                                    "{}  ·  {count}",
+                                    tr("当前连接", "Active connections")
+                                )))
+                            }),
                     )
                     .child(
                         self.button(
                             id("disconnect-relay", server),
-                            if server == NAMESPACE {
+                            if count == 0 {
+                                tr("结束此来源的终端…", "End terminals here…")
+                            } else if server == NAMESPACE {
                                 tr("断开局域网连接", "Disconnect LAN devices")
                             } else {
                                 tr("断开此服务器上的连接", "Disconnect on this relay")
@@ -443,8 +448,34 @@ impl Local {
             for device in controllers {
                 card = card.child(controller_row(device, cx));
             }
-            if host.terminals.iter().any(|t| t.relay == *server) {
-                card = card.child(self.terminals(server, cx));
+            if attached + background > 0 {
+                card = card.child(
+                    row()
+                        .flex_wrap()
+                        .justify_between()
+                        .rounded_lg()
+                        .px_3()
+                        .py_2()
+                        .bg(wash())
+                        .child(
+                            row()
+                                .child(dot(if background > 0 { ORANGE } else { GREEN }))
+                                .child(note(airhand_host::tr!(
+                                    "终端：{attached} 个已连接 · {background} 个后台运行",
+                                    "Terminals: {attached} connected · {background} in background"
+                                ))),
+                        )
+                        .child(
+                            Button::new(id("manage-terminals", server))
+                                .small()
+                                .ghost()
+                                .icon(icon("terminal", 15.))
+                                .label(tr("管理终端", "Manage terminals"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.select_area(Area::Terminals, cx)
+                                })),
+                        ),
+                );
             }
         }
         card.when(

@@ -32,8 +32,8 @@ fn mode_hint(mode: ConnectionMode) -> &'static str {
             "Watch and listen without sending input.",
         ),
         ConnectionMode::Terminal => tr(
-            "打开远程命令行，不传输桌面画面。",
-            "Open a remote shell without streaming the desktop.",
+            "打开远程命令行。可在同一窗口新建多个终端标签，断开后程序继续运行。",
+            "Open remote shells in tabs, without streaming video. Programs keep running when you disconnect.",
         ),
         ConnectionMode::Application => tr(
             "选择对方 Windows 设备上的一个应用窗口。",

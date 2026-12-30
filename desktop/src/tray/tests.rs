@@ -47,6 +47,41 @@ fn lan_is_online_without_a_relay_and_never_exposes_addresses_or_pairing_on_hover
 }
 
 #[test]
+fn background_shells_have_a_non_destructive_route_from_the_tray() {
+    let mut st = state();
+    st.host
+        .terminals
+        .push(airhand_link::host::terminal::LocalTerm {
+            number: 42,
+            name: "private-device".into(),
+            relay: "a.example:443".into(),
+            attached: false,
+        });
+    let model = Model::host(&st);
+    assert!(!model.tooltip.contains("private-device"));
+    assert!(matches!(
+        events(&model).as_slice(),
+        [
+            Event::Open,
+            Event::Navigate(Destination::Local),
+            Event::Navigate(Destination::LocalTerminals),
+            Event::Action(Action::KickAll)
+        ]
+    ));
+    st.service = Some(ServiceStatus {
+        connected: false,
+        running: false,
+        elsewhere: false,
+        autostart: false,
+    });
+    assert!(
+        !events(&Model::host(&st))
+            .iter()
+            .any(|event| { matches!(event, Event::Navigate(Destination::LocalTerminals)) })
+    );
+}
+
+#[test]
 fn only_a_live_host_can_offer_its_code_and_controllers() {
     let mut st = state();
     let server = "a.example:443";

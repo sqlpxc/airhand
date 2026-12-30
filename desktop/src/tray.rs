@@ -201,6 +201,13 @@ impl Model {
             tr!("本机…", "This device…"),
             Event::Navigate(Destination::Local),
         ));
+        if running && !st.host.terminals.is_empty() {
+            let count = st.host.terminals.len();
+            rows.push(Button(
+                tr!("本机终端 · {count}…", "Local terminals · {count}…"),
+                Event::Navigate(Destination::LocalTerminals),
+            ));
+        }
         if let Some(lan) = st.shared_lan() {
             let label = match lan.server {
                 ServerState::Connected if lan.pairing_locked => {

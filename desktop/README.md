@@ -33,7 +33,7 @@ sudo apt install build-essential cmake pkg-config nasm perl libfontconfig-dev li
 - **剪贴板**：「更多 → 单次粘贴」只把本机剪贴板里的文字输入到远端，不改变同步开关。新远控窗口取得控制权限和画面后默认同步新复制的文字、图片和文件。在「更多 → 同步剪贴板」直接开关，同一窗口重连保留选择。切到资源管理器等其他应用时仍会同步，文件在粘贴时按需传输；Linux 需 FUSE，macOS 在工具栏选择「接收文件到…」。切到另一 Airhand 窗口、改为仅观看或断线时停止同步。
 - **鼠标**：默认「自动」，点击画面后才允许按需锁定。「桌面」始终使用本地指针，不锁定；「游戏」锁定鼠标，由对方显示光标。按 Esc 或切换窗口即释放，切回不会自行锁定。详见[鼠标](../docs/usage.zh-CN.md#鼠标)。
 - **键盘**：在工具栏的「键盘 → 自定义快捷键与映射」中添加全局或单设备规则。触发键留空即可创建纯按钮，最多固定两项到宽屏横向工具栏。映射保存在控制端 `preferences/keymaps.json`，不会随设备 JSON 导入。Windows 端在可操作桌面获得焦点时自动转发 Win+R、Alt+Tab 等系统快捷键。按 Esc 暂停系统快捷键转发，再点画面恢复。窗口失焦时自动松开按键、解除鼠标锁定并停止手柄转发。
-- **[终端](../docs/usage.zh-CN.md#远程终端)**：字号可调。断开保留程序；选择「结束终端」并确认才会终止程序。退出后可以在原窗口新建终端。
+- **[终端](../docs/usage.zh-CN.md#远程终端)**：点「＋ 新建终端」在同一窗口打开最多 8 个标签，双击标签改名，Ctrl+Tab 切换。断开会保留全部程序；「结束终端」只停止当前标签中的程序。在「共享本机 → 本机终端」可只读查看和管理其他设备在本机打开的终端。
 - **声音**：点击工具栏的扬声器切换本机播放。远控时，若对方支持，可在「更多 → 外设与输出」中单独开启「静音对方扬声器」。
 - **[Airhand Screen → OBS](../docs/usage.zh-CN.md#airhand-screen-输出到-obs)**：Windows / Linux 原生控制端可在「更多 → 外设与输出」中手动开启，再在本机 OBS 中选择 **Airhand Screen** 视频采集设备。仅输出第 0 路画面，不合并多屏。需在控制端安装 USB/IP 驱动，使用时可能从 GPU 回读画面。
 - **外设转发**：只在可交互的会话中手动开启。手柄最多四个，分别用 XInput、GameController 和 SDL2 采集。默认麦克风通过 Opus 转发；Windows 摄像头仅在对方实际使用虚拟摄像头时打开本机第一台摄像头（720p JPEG）。对方需要相应驱动和权限。窗口失去激活或收起工具时停止外设转发。仅观看不发送键鼠、剪贴板和外设数据。
@@ -152,7 +152,7 @@ Open sessions can still save device details when the main window is closed. Set 
 - **Clipboard**: **More → Paste once** types local clipboard text into the remote app without changing the sync setting. **More → Sync clipboard** is on by default in new control windows and remembers your choice on reconnect.
 - Click the FPS / latency area for **Network & performance**, including a 30-second RTT history, media rate, probe results and expandable frame details.
 - **Gamepads**: explicitly forward up to four pads using XInput, GameController or SDL2 from the active desktop session.
-- **[Terminal](../docs/usage.md#remote-terminal)**: adjust the font size, disconnect to leave programs running, or confirm **End terminal** to stop them. Start another shell in the same window after exit.
+- **[Terminal](../docs/usage.md#remote-terminal)**: use **+ New terminal** for up to eight tabs per window. Double-click to rename a tab; Ctrl+Tab switches tabs. Disconnect keeps all programs running; **End terminal** stops only the current shell. Manage incoming terminals and view their output under **Share this device → Local terminals**.
 - **Sound**: click the toolbar speaker to toggle local playback. When controlling a supported host, use **More → Devices & output → Mute host speakers** to silence its speakers independently.
 - **[Airhand Screen → OBS](../docs/usage.md#airhand-screen-for-obs)**: on a Windows or Linux controller, enable this manually under **More → Devices & output**, then select **Airhand Screen** in local OBS. Only stream 0 is exposed via local USB/IP. A driver is required and the output may cause GPU readback while in use.
 

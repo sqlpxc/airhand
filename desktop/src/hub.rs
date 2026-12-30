@@ -39,6 +39,7 @@ use settings::{Settings, Tab};
 pub enum Destination {
     Quick,
     Local,
+    LocalTerminals,
     ManageRelays,
     Settings,
     #[cfg(windows)]
@@ -305,10 +306,16 @@ impl Hub {
             Destination::Settings => self.select(Page::Settings(Tab::General), w, cx),
             #[cfg(windows)]
             Destination::Components => self.select(Page::Settings(Tab::Components), w, cx),
-            Destination::Local if self.local.is_some() => self.select(Page::Local, w, cx),
-            Destination::Local => {
-                self.select(Page::Settings(Tab::General), w, cx);
-                self.notice = Some(tr("本机共享不可用。", "Local sharing is unavailable.").into());
+            Destination::Local | Destination::LocalTerminals => {
+                if let Some(local) = &self.local {
+                    // Pairing/QR shortcuts must not reopen the last terminal viewer.
+                    local.update(cx, |local, cx| local.open(target, cx));
+                    self.select(Page::Local, w, cx);
+                } else {
+                    self.select(Page::Settings(Tab::General), w, cx);
+                    self.notice =
+                        Some(tr("本机共享不可用。", "Local sharing is unavailable.").into());
+                }
             }
         }
     }
