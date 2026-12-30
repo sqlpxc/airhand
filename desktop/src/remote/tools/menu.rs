@@ -74,6 +74,41 @@ pub(in crate::remote) fn command(
         )
 }
 
+pub(super) fn unavailable(
+    cx: &App,
+    id: &'static str,
+    glyph: &'static str,
+    name: &'static str,
+    reason: &'static str,
+) -> Button {
+    button(id, false, cx)
+        .disabled(true)
+        .accessibility_label(format!("{name} · {reason}"))
+        .min_w_0()
+        .w_full()
+        .h(px(34.))
+        .px(px(8.))
+        .child(
+            row()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .text_color(shade(MUTED))
+                .child(icon(glyph, 16.))
+                .child(div().min_w_0().truncate().text_size(px(13.)).child(name))
+                .child(
+                    div()
+                        .flex_none()
+                        .rounded(px(5.))
+                        .px(px(5.))
+                        .text_size(px(11.))
+                        .line_height(px(18.))
+                        .bg(shade(MUTED).opacity(0.10))
+                        .child(reason),
+                ),
+        )
+}
+
 pub(in crate::remote) fn link(
     cx: &App,
     id: &'static str,

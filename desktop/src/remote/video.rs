@@ -152,6 +152,12 @@ impl Remote {
         let scale = window.scale_factor();
         let native = self.launch.device.view_style == Some(airhand_profile::ViewStyle::Native);
         let moved = self.pan_frame(viewport, window);
+        if let Some(surface) = &self.surfaces[0]
+            && surface.set_local_overlay(self.annotation.active())
+            && let Some(sid) = self.sid()
+        {
+            self.send(Command::Keyframe { sid, stream: 0 });
+        }
         let pictures = self.surfaces.each_ref().map(|surface| {
             let pic = surface.as_ref()?.picture.as_ref()?;
             Some([pic.width, pic.height])
@@ -222,6 +228,9 @@ impl Remote {
                 tr("正在等待画面…", "Waiting for video…")
             });
         }
+        // Above the picture, inside the clipped input plane and below the
+        // toolbar. On Windows this plane is deferred over DirectComposition.
+        el = el.children(self.annotation_preview());
         self.check_mouse(window);
         // A stationary pointer still moves across the host while panning.
         // Keep remote hover and held-button drags in sync with the new view.
@@ -259,7 +268,7 @@ impl Remote {
                 this.refresh_cursor(w, cx);
                 if w.is_window_active()
                     && !this.locked()
-                    && !this.annotate_pointer(event.position, None)
+                    && !this.annotate_pointer(event.position, None, cx)
                     && let Some(position) = hit_test(&this.tiles, event.position)
                 {
                     this.input(vec![position]);
@@ -279,6 +288,7 @@ impl Remote {
                     cx.stop_propagation();
                     return;
                 }
+                w.focus(&this.focus, cx);
                 if event.button == MouseButton::Left
                     && hit_test(&this.tiles, event.position).is_some()
                 {
@@ -286,10 +296,9 @@ impl Remote {
                     this.check_keyboard(w, cx);
                     cx.notify();
                 }
-                w.focus(&this.focus, cx);
                 if this.annotation.active() {
                     if w.is_window_active() && event.button == MouseButton::Left {
-                        this.annotate_pointer(event.position, Some(true));
+                        this.annotate_pointer(event.position, Some(true), cx);
                     }
                     return;
                 }
@@ -335,7 +344,7 @@ impl Remote {
     fn mouse_up(&mut self, event: &MouseUpEvent, w: &Window, cx: &mut Context<Self>) {
         if self.annotation.active() {
             if event.button == MouseButton::Left {
-                self.annotate_pointer(event.position, Some(false));
+                self.annotate_pointer(event.position, Some(false), cx);
             }
             return;
         }

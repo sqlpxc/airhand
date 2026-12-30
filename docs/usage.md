@@ -374,7 +374,7 @@ Quick connect also uses the matching saved device when you enter its code or LAN
 - **Sync clipboard** (on by default): requires a control grant and a live picture. Use **More** to turn it off for this session. View-only sessions never read or write the clipboard.
 - **System shortcuts** (Windows controller): **Off**, **Fullscreen** only or **Focused** (default, including windowed mode). Each display window uses its own fullscreen state. A temporary change under **Keys** does not affect mappings or manual shortcut buttons.
   - While the keyboard button shows **Active**, the remote receives `Alt+Tab`, `Alt+Shift+Tab`, `Alt+F4`, `Alt+Space`, `Win+D/E/R/I/V/Tab/Space`, `Win+Arrow`, `Win+Shift+Left/Right` and `Win+Ctrl+Left/Right`. With Ctrl / ⌘ swapped, `Win+Left/Right` sends `Ctrl+Left/Right` to a Mac. `Win+L` and `Ctrl+Alt+Del` stay local.
-  - Esc pauses forwarding; click the picture to resume. Opening a menu or leaving the window releases capture. If **Local** appears, reselect a mode in the keyboard panel to retry. Selecting a mode closes the panel and returns to the picture.
+  - Esc pauses forwarding; click the picture to resume. Opening a menu or leaving the window releases capture. In **Focused** mode, clicking back into the remote picture from your local desktop restores capture. If **Local** appears, reselect a mode in the keyboard panel to retry. Selecting a mode closes the panel and returns to the picture.
 - **macOS controller**: System shortcuts are **Off** by default. Select **Fullscreen** or **Focused** to ask macOS to yield symbolic shortcuts such as ⌘ Space to the remote picture. This is a system group, not the Windows list. Universal Access shortcuts stay local; macOS or application menus may reserve other combinations. If needed, open **Accessibility** from the keyboard panel, grant Airhand access and reselect the mode. Esc pauses capture; click the picture to resume. Manual shortcut buttons need no local Accessibility permission.
 - **Linux controller**: System shortcuts default to **Off**. **Fullscreen** or **Focused** requests keyboard capture on X11 or shortcut inhibition for this window on native Wayland. Your desktop may ask permission or retain some keys. **Waiting** is not a grant. If unavailable, use the buttons or select the mode again to retry. Esc pauses capture; click the picture to resume. XWayland cannot take over the compositor's shortcuts.
 - In a separate display window, the keyboard icon pauses or resumes capture in that window only. Change the session policy in the main window.
@@ -389,6 +389,7 @@ Quick connect also uses the matching saved device when you enter its code or LAN
 - **Keys → Custom shortcuts & mappings**: while controlling a desktop, select **Global** or **This device** and click **Add**. Record or type the keys, e.g. `F8` as the trigger and `Ctrl+Shift+Esc` as the target. Type combinations intercepted by the OS manually. Leave the trigger blank for a button only. Each list supports up to 24 entries. Reorder, edit, disable or pin up to two favorites on a wide horizontal toolbar. Editing an inherited list creates a device override. **Restore global shortcuts** removes that override. Mappings only apply to focused remote control views. Esc and F11 are reserved and cannot be triggers.
 - **Network & performance**: click the FPS / latency area (or waveform icon in narrow windows) to see the last 30 seconds of RTT, jitter, incoming media rate and available direct / relay probes. Impaired frames include frames delayed by retransmission or skipped on decode, not the packet loss rate. Expand **Frame details & clock sync** for per-stream timings and counts. Unavailable readings show `—`.
 - **More** holds clipboard, device forwarding, OBS output, annotation and other available tools. Close ordinary panels with ×, Esc or a click outside; the dismissing click stays local. Closing **More** or switching windows releases held keys, unlocks the mouse and stops gamepad forwarding. When annotating or forwarding a device, use the stop controls instead.
+- **More → Devices & output** shows why a gamepad, microphone or camera is temporarily unavailable. Follow the instructions on the **remote computer**. When the host reports that the device is available again, turn forwarding back on, or select **Retry** where offered. Forwarding never restarts automatically. View-only sessions and unsupported hosts do not show these controls.
 - **Windows controllers**: while capture is active, the focused desktop or separate display window forwards Win+D/E/R/Tab, Alt+Tab, Alt+Shift+Tab, Alt+F4 and Alt+Space. To switch local windows, press Esc to pause forwarding before using Alt+Tab. Click the remote picture or refocus it to resume. Forwarding stops on focus loss, in view-only mode or on disconnect. Win alone, Win+L and Ctrl+Alt+Delete stay local.
 - For a Windows lock screen requiring Ctrl+Alt+Delete, use the keyboard panel's shortcut rather than pressing the local system keys. This requires an [all-users host](#windows-installation) and an active USB HID keyboard (usbip-win2). Software input and privacy mode blocking local input cannot send it.
 - **Network route** in **Settings → Connections & servers → Default network route** is saved on the controller for new connections and reconnects, without interrupting current sessions. **Automatic** (default) compares latency and favors direct when close. **Prefer direct** uses a stable direct path for video and audio even when the relay is faster, falling back if it drops. **Relay only** skips candidate exchange and hole punching entirely. Even on direct, the relay carries a copy of control messages.
@@ -448,7 +449,7 @@ This processing runs locally without changing stream resolution or using more ba
 
 ### Screen annotations
 
-In a supported **single-display control** session in the native desktop app, open **More → Annotate screen**. Marks are sent on release. Losing focus ends annotation. Switch from stitched mode to one display first.
+In a supported **single-display control** session in the native desktop app, open **More → Annotate screen**. You see a local preview as you drag. Only the completed stroke is sent when you release the mouse. Losing focus ends annotation. Switch from stitched mode to one display first.
 
 From the web console, connect to a Windows, macOS or Linux (X11) desktop. Click the pencil **Annotate screen** beside **Quality**. Choose the pen, line, arrow, rectangle or ellipse and drag on the picture. You see a local preview as you drag. Release to show the mark on the host's screen. For arrows, drag from the tail to the point you want to highlight.
 
@@ -578,14 +579,14 @@ Available with Windows 11 (build 20348 or later), macOS and Linux hosts, not in 
 On a native **Windows or Linux controller**, you can send the remote picture to OBS on **this computer**:
 
 1. Check the local USB/IP driver: [usbip-win2](#windows-installation) on Windows, or `vhci-hcd` and `uvcvideo` with USB/IP attach permissions on Linux.
-2. In a **Control** or **View only** session, wait for the picture. Open **More**, click **Airhand Screen → OBS**, then confirm **Start output**.
+2. In a **Control** or **View only** session, wait for the picture. Choose **More → Devices & output → Output to OBS**, then confirm **Start output**.
 3. In OBS, add a video capture device and select **Airhand Screen**. When done, choose **Stop output** in Airhand or disconnect.
 
 This local USB/IP device provides **only the first video stream (stream 0)**, not a stitched view. While in use it may require reading frames back from the GPU. **Other local apps with camera access can also read the picture**, even when Airhand is in the background. To send a local webcam in the opposite direction, use [Airhand Camera](#usb-video).
 
 ### USB video
 
-On a Windows controller, choose **More → Forward camera** in a live control session. In the web console, use the camera button in a secure browser context with WebCodecs. Allow camera access if prompted. On the host, choose **Airhand Camera** in the app that needs video.
+On a Windows controller, choose **More → Devices & output → Forward camera** in a live control session. In the web console, use the camera button in a secure browser context with WebCodecs. Allow camera access if prompted. On the host, choose **Airhand Camera** in the app that needs video.
 
 The Windows controller opens the first camera only while the remote app reads the virtual device. Forwarding is off by default and stops when the session loses focus or disconnects. Other applications with camera access on the host may also read the device. Enable the microphone separately for sound.
 
@@ -593,7 +594,7 @@ Install the driver **on the host**: usbip-win2 for Windows, or `vhci-hcd`, `uvcv
 
 ### Microphone
 
-On desktop choose **More → Forward mic** to send the default recording device to a remote meeting or voice app. It is off by default and stops when the native window loses focus. In the web console, use the microphone button. Allow access when the operating system or browser asks.
+On desktop click the **microphone** next to the speaker to open **More**, then choose **Devices & output → Forward mic** to send your default recording device to a remote meeting or voice app. The panel shows when a driver is missing or the microphone is in use. Forwarding is off by default. Click the toolbar microphone again to stop, or switch away from the session window. In the web console, use the microphone button. Allow access when the operating system or browser asks.
 
 On [Android phones and tablets](android.md#remote-screen) and [iPhone or iPad](ios.md#remote-screen), open **Media → Audio** in the session menu and allow microphone access when prompted. Backgrounding the app, switching to view only or losing the connection turns forwarding off. Mobile hosts cannot receive a forwarded microphone.
 
@@ -645,7 +646,7 @@ Gamepads connected to the computer or phone you control from (Xbox, PlayStation,
   sudo udevadm control --reload && sudo udevadm trigger --name-match=uinput
   ```
 - **macOS, Android and iOS hosts** can't take gamepads (macOS has no way for an app to plug in a virtual gamepad)
-- **Native desktop controllers**: choose **More → Forward gamepad**. Windows uses XInput, macOS uses GameController and Linux uses SDL2. Esc or losing focus stops forwarding
+- **Native desktop controllers**: choose **More → Devices & output → Forward gamepad**. Windows uses XInput, macOS uses GameController and Linux uses SDL2. Esc or losing focus stops forwarding
 - **Web console**: press a gamepad button first so the browser can detect it. The toolbar lists devices and forwards them to the active tab
 - **Android**: menu → **Keyboard & input** → **Gamepads**. On a TV, gamepads are sent too (play the computer's games on the TV); press **Select + Start** on the gamepad to open the menu, where the gamepad navigates as usual
 - **iPhone / iPad**: menu → **Gamepads**

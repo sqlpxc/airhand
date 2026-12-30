@@ -51,7 +51,16 @@ impl Keyboard {
     }
 
     pub fn lost_shortcuts(&mut self) {
-        self.forwarding = Forwarding::Unavailable;
+        // The native window can resign focus before GPUI reports the blur.
+        // Retire that lease just like release() would. Only an actual failure
+        // (including a compositor denial) should require a policy change.
+        self.forwarding = match &self.forwarding {
+            #[cfg(windows)]
+            Forwarding::Active(lock) if !lock.failed() => Forwarding::Ready,
+            #[cfg(target_os = "macos")]
+            Forwarding::Active(_) => Forwarding::Ready,
+            _ => Forwarding::Unavailable,
+        };
     }
 
     pub fn ready_for_shortcuts(&self) -> bool {

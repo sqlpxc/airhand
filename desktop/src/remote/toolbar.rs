@@ -911,6 +911,9 @@ impl Remote {
                 },
             )));
         }
+        if let Some(mic) = self.mic_button(sid, cx) {
+            bar.push(mic);
+        }
         if self.in_control_mode()
             && let Some(state @ (PrivacyState::On | PrivacyState::Off | PrivacyState::ScreenOnly)) =
                 self.privacy

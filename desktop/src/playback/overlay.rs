@@ -15,11 +15,16 @@ pub(super) struct Glass {
 impl Surface {
     pub fn overlay(&mut self, mut cutouts: Cutouts, stream: u8, media: &Media) -> [&[u8]; 2] {
         let masks = cutouts.samples();
+        let image = self.picture.as_ref().and_then(|pic| pic.image.as_ref());
+        let covered = self.placed.is_some() && self.presenter.is_some() && image.is_some();
         if let Some(([_, _, w, h], top)) = self.placed
-            && top > 0
+            && (covered || top > 0)
         {
+            // Keep the native child placed but fully clipped while GPUI has
+            // the picture. Don't reveal stale pixels when annotation ends:
+            // restore the ordinary cutouts on the next native frame.
             cutouts.caption = Some(Overlay {
-                rect: [0, 0, w, top],
+                rect: [0, 0, w, if covered { h } else { top }],
                 view: [w, h],
                 radius: 0,
                 grid: [0; 2],
@@ -46,7 +51,7 @@ impl Surface {
             }
             self.glass.cutouts = cutouts;
             if let Some(presenter) = &mut self.presenter {
-                let notify = masks.iter().any(Option::is_some).then(|| {
+                let notify = (!covered && masks.iter().any(Option::is_some)).then(|| {
                     let tx = media.tx.tx.clone();
                     let slot = self.pending.clone();
                     Arc::new(move |mask, colors| {
@@ -66,7 +71,17 @@ impl Surface {
                 self.glass
                     .sampler
                     .set(stream, notify.clone().map(|notify| (masks, notify)));
-                if let Err(error) = presenter.overlay(cutouts, notify) {
+                // Metal uses even-odd clipping. Keep the sample positions
+                // above, but never punch overlapping holes in the child.
+                let native = if covered {
+                    Cutouts {
+                        caption: cutouts.caption,
+                        ..Default::default()
+                    }
+                } else {
+                    cutouts
+                };
+                if let Err(error) = presenter.overlay(native, notify) {
                     // A failed cutout must not put video over live controls.
                     tracing::warn!("native video overlay unavailable: {error:#}");
                     presenter.hide();
@@ -74,7 +89,7 @@ impl Surface {
                 }
             }
         }
-        if let Some(image) = self.picture.as_ref().and_then(|pic| pic.image.as_ref()) {
+        if let Some(image) = image {
             for (i, mask) in masks.into_iter().enumerate() {
                 if let Some(mask) = mask
                     && self.glass.sampled[i].is_none_or(|at| at.elapsed().as_millis() >= 120)

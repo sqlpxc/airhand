@@ -166,25 +166,31 @@ impl Remote {
         if self.can_output_screen() {
             let state = self.screen_state();
             let title = match state {
-                None => "Airhand Screen → OBS",
-                Some(CameraState::Streaming) => tr("停止输出 · 读取中", "Stop output · streaming"),
-                Some(CameraState::Ready) => tr("停止输出 · 已就绪", "Stop output · ready"),
+                None => tr("输出到 OBS", "Output to OBS"),
+                Some(CameraState::Streaming) => tr("停止输出 · 读取中", "Stop · streaming"),
+                Some(CameraState::Ready) => tr("停止输出 · 已就绪", "Stop · ready"),
                 _ => tr("停止输出", "Stop output"),
             };
             return Some(
-                tools::command(cx, "screen-output", "monitor-up", title, state.is_some()).on_click(
-                    cx.listener(move |this, _, w, cx| {
-                        if this.sid() != Some(sid) || !w.is_window_active() {
-                            return;
-                        }
-                        if state.is_some() {
-                            this.stop_screen();
-                        } else if this.screen_state().is_none() {
-                            this.confirm_output(sid, w, cx);
-                        }
-                        cx.notify();
-                    }),
-                ),
+                tools::help(
+                    tools::command(cx, "screen-output", "monitor-up", title, state.is_some()),
+                    tr(
+                        "用本机 Airhand Screen 输出第 1 路画面",
+                        "Output stream 1 locally via Airhand Screen",
+                    ),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if this.sid() != Some(sid) || !w.is_window_active() {
+                        return;
+                    }
+                    if state.is_some() {
+                        this.stop_screen();
+                    } else if this.screen_state().is_none() {
+                        this.confirm_output(sid, w, cx);
+                    }
+                    cx.notify();
+                })),
             );
         }
         None

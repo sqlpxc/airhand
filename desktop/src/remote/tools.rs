@@ -11,7 +11,9 @@ use raw_window_handle::HasWindowHandle;
 #[cfg(windows)]
 use {airhand_player::camera::Camera, airhand_proto::session::CameraState};
 
+mod devices;
 mod menu;
+use devices::{Device, Offer};
 pub(super) use menu::{button, caption, command, divider, grid, link, section_label, setting};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -59,20 +61,19 @@ impl SessionCopy {
 pub(super) struct Tools {
     #[cfg(target_os = "macos")]
     receiving: bool,
-    mic_available: bool,
-    // Independent reports may arrive in any order or change after the
-    // other computer installs the driver. Never infer this from local USB.
-    usb_missing: [bool; 3],
+    // Only the authenticated host advertises these. Never infer support
+    // from the controller's platform, attached devices or local USB driver.
+    mic_offer: Option<Offer>,
     microphone: Option<Microphone>,
     mic_generation: u32,
-    pads_available: bool,
+    gamepad_offer: Option<Offer>,
     pub gamepads: Option<Gamepads>,
     #[cfg(not(windows))]
     gaming_task: Option<Task<()>>,
     #[cfg(target_os = "linux")]
     gaming_display: crate::gaming::Display,
     #[cfg(windows)]
-    camera_available: bool,
+    camera_offer: Option<Offer>,
     #[cfg(windows)]
     camera_enabled: bool,
     #[cfg(windows)]
@@ -141,85 +142,18 @@ impl Remote {
     ) -> Div {
         let interactive = self.interactive();
         let mut actions = Vec::new();
+        let mut hints = Vec::new();
         if interactive && self.in_control_mode() {
-            actions.extend(self.gamepad_button(sid, stop_only, cx));
-            if self.tools.mic_available && (!stop_only || self.tools.microphone.is_some()) {
-                let on = self.tools.microphone.is_some();
-                actions.push(
-                    help(
-                        command(
-                            cx,
-                            "mic",
-                            "mic",
-                            if on {
-                                tr("关闭麦克风", "Stop mic")
-                            } else {
-                                tr("转发麦克风", "Forward mic")
-                            },
-                            on,
-                        )
-                        .toggled(on),
-                        tr(
-                            "默认麦克风，失焦自动关闭",
-                            "Default mic · stops on focus loss",
-                        ),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        w.focus(&this.focus, cx);
-                        if this.tools.microphone.is_some() {
-                            this.stop_mic();
-                        } else if this.sid() == Some(sid)
-                            && this.tools.mic_available
-                            && this.interactive()
-                            && w.is_window_active()
-                        {
-                            this.start_mic(sid);
-                        }
-                        cx.notify();
-                    })),
-                );
-            }
-            #[cfg(windows)]
-            if self.tools.camera_available && (!stop_only || self.tools.camera_enabled) {
-                let title = match (self.tools.camera_enabled, self.tools.camera.is_some()) {
-                    (false, _) => tr("转发摄像头", "Forward camera"),
-                    (true, false) => tr("摄像头待用", "Camera armed"),
-                    (true, true) => tr("关闭摄像头", "Stop camera"),
+            for &device in Device::ALL {
+                let Some(action) = self.tools.action(device, stop_only, self.platform) else {
+                    continue;
                 };
-                actions.push(
-                    help(
-                        command(cx, "camera", "video", title, self.tools.camera_enabled)
-                            .toggled(self.tools.camera_enabled),
-                        tr(
-                            "首个摄像头按需启用，失焦关闭",
-                            "First camera on demand. Stops on focus loss.",
-                        ),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        w.focus(&this.focus, cx);
-                        if this.tools.camera_enabled {
-                            this.stop_camera();
-                        } else if this.sid() == Some(sid)
-                            && this.tools.camera_available
-                            && this.interactive()
-                            && w.is_window_active()
-                        {
-                            let generation = this.tools.camera_generation.wrapping_add(1).max(1);
-                            if this
-                                .controller
-                                .service
-                                .command(Command::Camera { sid, generation })
-                                .is_ok()
-                            {
-                                this.tools.camera_generation = generation;
-                                this.tools.camera_enabled = true;
-                            }
-                        }
-                        cx.notify();
-                    })),
-                );
+                actions.push(self.device_button(sid, action, cx));
+                if let Some(hint) = action.hint(self.platform)
+                    && !hints.contains(&hint)
+                {
+                    hints.push(hint);
+                }
             }
         }
         if stop_only {
@@ -349,6 +283,28 @@ impl Remote {
             );
         }
         panel = menu::group(panel, tr("外设与输出", "Devices & output"), actions);
+        // Disabled buttons don't receive hover events. Keep fixes visible
+        // next to the affected controls and show a shared driver hint once.
+        if !hints.is_empty() {
+            panel = panel.child(
+                row()
+                    .w_full()
+                    .flex_none()
+                    .items_start()
+                    .rounded(px(8.))
+                    .bg(shade(BLUE).opacity(0.06))
+                    .px_2()
+                    .py(px(6.))
+                    .child(icon("info", 15.).text_color(shade(BLUE)).mt(px(1.)))
+                    .child(
+                        column()
+                            .min_w_0()
+                            .flex_1()
+                            .gap_1()
+                            .children(hints.into_iter().map(caption)),
+                    ),
+            );
+        }
         if self.view_only {
             return panel;
         }
@@ -357,24 +313,15 @@ impl Remote {
             .into_iter()
             .chain(self.annotation_button(sid, cx))
             .collect();
-        menu::group(panel, tr("屏幕工具", "Screen tools"), screens)
-            .when(!interactive, |p| {
-                p.child(caption(tr(
+        menu::group(panel, tr("屏幕工具", "Screen tools"), screens).when(!interactive, |p| {
+            p.child(
+                caption(tr(
                     "等待画面后即可使用输入和共享工具",
                     "Input and sharing require a live picture.",
-                )).px_2())
-            })
-            .when(
-                self.platform == Some(Platform::Windows)
-                    && self.in_control_mode()
-                    && self.tools.usb_missing.contains(&true),
-                |p| {
-                    p.child(caption(tr(
-                        "外设转发需在对方电脑的「设置 → 组件」安装 usbip-win2。",
-                        "For device forwarding, install usbip-win2 on the remote PC under Settings → Components.",
-                    )).px_2().py_1())
-                },
+                ))
+                .px_2(),
             )
+        })
     }
 
     fn clipboard_ready(&self) -> bool {
@@ -575,6 +522,40 @@ impl Remote {
         self.stop_camera();
     }
 
+    pub(super) fn mic_button(&self, sid: u32, cx: &Context<Self>) -> Option<Button> {
+        if !self.in_control_mode() || !self.interactive() {
+            return None;
+        }
+        let on = self.tools.microphone.is_some();
+        let title = self.tools.mic_offer?.mic_title(on);
+        let generation = self.tools.mic_generation;
+        Some(
+            toolbar::glass::action(cx, "mic-toolbar", if on { "mic" } else { "mic-off" }, title)
+                .when(on, |b| toolbar::glass::selected(b, cx))
+                .toggled(on)
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    if this.sid() != Some(sid)
+                        || this.tools.mic_generation != generation
+                        || !w.is_window_active()
+                        || !this.in_control_mode()
+                    {
+                        return;
+                    }
+                    w.focus(&this.focus, cx);
+                    if on {
+                        // Never turn a queued Stop click into a new capture after blur.
+                        this.stop_mic();
+                    } else if this.tools.mic_offer.is_some() && this.interactive() {
+                        // Open, don't toggle: closing More would also stop any other
+                        // shared devices. Only the explicit menu action starts audio.
+                        this.switch_panel(w);
+                        this.dock.panel = Some(Panel::More);
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
     fn start_mic(&mut self, sid: u32) {
         let Some(media) = self.media.upgrade() else {
             return;
@@ -602,9 +583,11 @@ impl Remote {
     }
 
     fn stop_mic(&mut self) {
-        if self.tools.microphone.take().is_some()
-            && let Some(sid) = self.sid()
-        {
+        if self.tools.microphone.take().is_none() {
+            return;
+        }
+        self.tools.mic_generation = self.tools.mic_generation.wrapping_add(1);
+        if let Some(sid) = self.sid() {
             self.send(Command::Mic {
                 sid,
                 enabled: false,
@@ -613,18 +596,20 @@ impl Remote {
     }
 
     pub(super) fn mic_status(&mut self, state: MicState) {
-        self.tools.usb_missing[0] = state == MicState::NoDriver;
-        self.tools.mic_available = state == MicState::Ready
-            || (self.tools.microphone.is_some() && state == MicState::Preparing);
-        if !self.tools.mic_available && self.tools.microphone.is_some() {
+        self.tools.mic_offer = Offer::mic(state);
+        if !matches!(state, MicState::Ready | MicState::Preparing)
+            && self.tools.microphone.is_some()
+        {
             self.stop_mic();
-            self.notice = Some(
-                tr(
-                    "对方麦克风不可用，已停止转发",
-                    "Microphone forwarding stopped. Remote input unavailable.",
-                )
-                .into(),
-            );
+            if self.dock.panel != Some(Panel::More) || self.tools.mic_offer.is_none() {
+                self.notice = Some(
+                    tr(
+                        "对方麦克风不可用，已停止转发",
+                        "Host microphone unavailable. Forwarding stopped.",
+                    )
+                    .into(),
+                );
+            }
         }
     }
 
@@ -640,19 +625,21 @@ impl Remote {
                 }
                 self.notice = Some(
                     tr(
-                        "麦克风不可用，请检查录音设备和权限",
-                        "Check microphone access and the recording device.",
+                        "请检查本机麦克风和录音权限后重试。",
+                        "Check the microphone and recording permissions on this computer, then retry.",
                     )
                     .into(),
                 );
             }
             #[cfg(windows)]
-            CaptureDevice::Camera if generation == self.tools.camera_generation => {
+            CaptureDevice::Camera
+                if self.tools.camera_enabled && generation == self.tools.camera_generation =>
+            {
                 self.stop_camera();
                 self.notice = Some(
                     tr(
-                        "摄像头不可用，请检查视频设备和权限",
-                        "Check camera access and the video device.",
+                        "请检查本机摄像头和使用权限后重试。",
+                        "Check the camera and its permissions on this computer, then retry.",
                     )
                     .into(),
                 );
@@ -660,6 +647,21 @@ impl Remote {
             _ => return,
         }
         tracing::warn!(?device, "peripheral stopped: {error}");
+    }
+
+    #[cfg(windows)]
+    fn start_camera(&mut self, sid: u32) {
+        let generation = self.tools.camera_generation.wrapping_add(1).max(1);
+        if self
+            .controller
+            .service
+            .command(Command::Camera { sid, generation })
+            .is_ok()
+        {
+            self.tools.camera_generation = generation;
+            self.tools.camera_enabled = true;
+            self.tools.camera_offer = Some(Offer::Ready);
+        }
     }
 
     #[cfg(windows)]
@@ -675,9 +677,8 @@ impl Remote {
     #[cfg(windows)]
     pub(super) fn camera_status(&mut self, generation: u32, state: CameraState) {
         if generation == 0 {
-            self.tools.usb_missing[1] = state == CameraState::NoDriver;
-            self.tools.camera_available = state == CameraState::Available;
-            if !self.tools.camera_available {
+            self.tools.camera_offer = Offer::camera(state, generation);
+            if self.tools.camera_offer != Some(Offer::Ready) {
                 self.stop_camera();
             }
             return;
@@ -704,76 +705,33 @@ impl Remote {
             CameraState::Ready => self.tools.camera = None,
             _ => {
                 self.stop_camera();
-                self.notice = Some(
-                    tr(
-                        "对方虚拟摄像头未就绪，已停止转发",
-                        "Camera forwarding stopped. Remote virtual camera not ready.",
-                    )
-                    .into(),
-                );
+                self.tools.camera_offer = Offer::camera(state, generation);
+                if self.dock.panel != Some(Panel::More) || self.tools.camera_offer.is_none() {
+                    self.notice = Some(
+                        tr(
+                            "摄像头转发已停止，请在「更多」中检查。",
+                            "Camera forwarding stopped. Check More.",
+                        )
+                        .into(),
+                    );
+                }
             }
         }
     }
 
     pub(super) fn gamepad_status(&mut self, state: GamepadSupport) {
-        self.tools.usb_missing[2] = state == GamepadSupport::NoDriver;
-        self.tools.pads_available = matches!(state, GamepadSupport::Ready | GamepadSupport::Failed);
-        if state != GamepadSupport::Ready && self.tools.gamepads.take().is_some() {
-            self.notice = Some(
-                tr(
-                    "对方未能连接手柄，请检查驱动",
-                    "Gamepad connection failed. Check the remote driver.",
-                )
-                .into(),
-            );
+        self.tools.gamepad_offer = Offer::gamepad(state);
+        if state != GamepadSupport::Ready
+            && self.tools.gamepads.take().is_some()
+            && (self.dock.panel != Some(Panel::More) || self.tools.gamepad_offer.is_none())
+        {
+            self.notice = Some(tr("手柄转发已停止", "Gamepad forwarding stopped.").into());
         }
     }
 
-    fn gamepad_button(&self, sid: u32, stop_only: bool, cx: &mut Context<Self>) -> Option<Button> {
-        if self.tools.pads_available && (!stop_only || self.tools.gamepads.is_some()) {
-            let pads = self.tools.gamepads.is_some();
-            return Some(
-                help(
-                    command(
-                        cx,
-                        "gamepad",
-                        "gamepad-2",
-                        if pads {
-                            tr("停用手柄", "Stop gamepad")
-                        } else {
-                            tr("转发手柄", "Forward gamepad")
-                        },
-                        pads,
-                    )
-                    .toggled(pads),
-                    tr(
-                        "手柄和振动，失焦或 Esc 停用",
-                        "Gamepad & rumble · Esc or blur stops",
-                    ),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if this.sid() != Some(sid) {
-                        return;
-                    }
-                    w.focus(&this.focus, cx);
-                    // A Stop click queued before focus loss must not become
-                    // a fresh grant just because blur already dropped it.
-                    if pads {
-                        this.tools.gamepads = None;
-                    } else {
-                        this.start_input(w, GameInput::Pads, cx);
-                    }
-                    cx.notify();
-                })),
-            );
-        }
-        None
-    }
-
-    fn can_game(&self, window: &Window) -> bool {
+    fn can_capture_input(&self, window: &Window) -> bool {
         self.interactive()
-            && self.launch.mode == ConnectionMode::Control
+            && self.access.control_ready(self.launch.mode)
             && !self.settings.video_paused
             && self.tiles.iter().any(Option::is_some)
             && window.is_window_active()
@@ -782,14 +740,15 @@ impl Remote {
     }
 
     pub(super) fn can_lock(&self, window: &Window) -> bool {
-        self.access.desktop_control(self.launch.mode, self.platform) && self.can_game(window)
+        self.access.desktop_control(self.launch.mode, self.platform)
+            && self.can_capture_input(window)
     }
 
     pub(super) fn check_mouse(&mut self, w: &Window) {
         let permitted = if self.mouse.capturing() {
             self.can_lock(w)
         } else {
-            self.tools.gamepads.is_none() || self.can_game(w)
+            self.tools.gamepads.is_none() || self.can_capture_input(w)
         };
         if !permitted
             || self.mouse.lock.as_ref().is_some_and(|m| {
@@ -804,7 +763,9 @@ impl Remote {
     pub(super) fn start_input(&mut self, w: &Window, kind: GameInput, cx: &mut Context<Self>) {
         let pads = kind == GameInput::Pads;
         if (pads
-            && (!self.can_game(w) || !self.tools.pads_available || self.tools.gamepads.is_some()))
+            && (!self.can_capture_input(w)
+                || !self.tools.gamepad_offer.is_some_and(Offer::can_start)
+                || self.tools.gamepads.is_some()))
             || (!pads && (!self.can_lock(w) || self.mouse.lock.is_some()))
         {
             return;

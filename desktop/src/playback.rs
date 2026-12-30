@@ -10,6 +10,7 @@ use airhand_proto::media::{Kind, VideoHeader};
 use airhand_proto::session::Codec;
 use async_channel::{Receiver, Sender, TrySendError};
 use gpui_kit::{RenderImage, Window};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -151,11 +152,15 @@ pub struct Picture {
 /// A notification owns the slot, not a full frame. Replacing a decoder also
 /// replaces its slot, even when a new monitor reuses the same stream number.
 #[derive(Default)]
-pub struct PictureSlot(Mutex<Option<Picture>>);
+pub struct PictureSlot {
+    latest: Mutex<Option<Picture>>,
+    // Only needed when an opaque native child would cover a GPUI overlay.
+    local_overlay: AtomicBool,
+}
 
 impl PictureSlot {
     fn post(self: &Arc<Self>, tx: &Updates, stream: u8, picture: Picture) -> bool {
-        let mut slot = self.0.lock().unwrap();
+        let mut slot = self.latest.lock().unwrap();
         if slot.replace(picture).is_none()
             && tx
                 .post(SessionUpdate::PictureReady(stream, self.clone()))
@@ -171,7 +176,7 @@ impl PictureSlot {
         if !Arc::ptr_eq(self, notification) {
             return None;
         }
-        self.0.lock().unwrap().take()
+        self.latest.lock().unwrap().take()
     }
 }
 
@@ -380,6 +385,23 @@ impl Surface {
         Arc::ptr_eq(&self.pending, slot)
     }
 
+    /// Metal, X11 and legacy HWND children sit *above* GPUI. Use the
+    /// existing image fallback for the duration of annotation on those
+    /// presenters only. A static desktop needs one frame on entry.
+    pub fn set_local_overlay(&self, active: bool) -> bool {
+        #[cfg(windows)]
+        if self.layer.is_some() {
+            return false;
+        }
+        // Includes the Wayland underlay, which is already below GPUI.
+        if self.presenter.is_none() || self.pending.local_overlay.load(Ordering::Relaxed) == active
+        {
+            return false;
+        }
+        self.pending.local_overlay.store(active, Ordering::Relaxed);
+        active && self.picture.as_ref().is_some_and(|p| p.image.is_none())
+    }
+
     #[cfg(any(windows, target_os = "linux"))]
     pub fn assignment(&self) -> Arc<PictureSlot> {
         self.pending.clone()
@@ -403,12 +425,13 @@ impl Surface {
         let last_native_size = std::cell::Cell::new(None);
         move |frame| {
             let (width, height) = (frame.width, frame.height);
-            #[cfg(not(windows))]
-            if sink.is_some() {
-                sampler.offer(&frame);
-            }
             let result = match &sink {
-                Some(sink) => sink.submit(frame),
+                Some(_) if pending.local_overlay.load(Ordering::Relaxed) => Err(frame),
+                Some(sink) => {
+                    #[cfg(not(windows))]
+                    sampler.offer(&frame);
+                    sink.submit(frame)
+                }
                 #[cfg(target_os = "linux")]
                 None if wayland.is_some() => wayland.as_ref().unwrap().submit(frame),
                 None => Err(frame),

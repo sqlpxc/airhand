@@ -757,7 +757,10 @@ impl Render for Popout {
         }
         if self.input.keyboard.locked() && !self.input.keyboard.lock_active() {
             self.input.keyboard.lost_shortcuts();
-            cx.defer_in(w, |this, _, cx| this.release(cx));
+            cx.defer_in(w, |this, _, cx| {
+                this.release(cx);
+                cx.notify();
+            });
         } else if active && self.shortcut_target.allows(w.is_fullscreen()) {
             self.input.keyboard.ensure_shortcuts(w, cx, |this, w, cx| {
                 this.send(Event::Shortcuts, w, cx);

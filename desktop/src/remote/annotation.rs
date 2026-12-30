@@ -1,7 +1,8 @@
-//! A gesture is one undoable host overlay. Keep only its points locally:
-//! the normal video stream shows the result, including on native presenters.
+//! Preview the current gesture locally. Only the completed stroke goes to
+//! the host, which owns undo history and shows committed marks in the video.
 use super::*;
 use airhand_proto::session::Annotation;
+use std::borrow::Cow;
 
 const RED: u32 = 0xff4254;
 const MAX_POINTS: usize = 2048;
@@ -126,23 +127,29 @@ impl Board {
             self.points.push((x, y));
         }
         if pressed == Some(false) {
-            return self.finish();
+            let stroke = self.stroke();
+            self.points.clear();
+            return stroke;
         }
         None
     }
 
-    fn finish(&mut self) -> Option<Annotation> {
+    // Expand shapes in display pixels the same way for preview and submission.
+    // In particular, don't append the arrow wings to the live gesture.
+    fn stroke(&self) -> Option<Annotation> {
+        let &(x, y) = self.points.first()?;
         let Target { width, height, .. } = self.target;
         let scale = f64::from(width.min(height)) / 1080.;
         let weight = if self.thick { 2. } else { 1. };
         let width_px = ((4. * scale).round().max(2.) * weight).min(32.);
-        let mut points = std::mem::take(&mut self.points);
-        let &(x, y) = points.first()?;
+        // Long pen gestures need only the normalized output, not a copy of
+        // every raw sample for every frame.
+        let mut points = Cow::Borrowed(self.points.as_slice());
         if self.tool == Tool::Pen {
             // Some host renderers skip a zero-length segment.
             if points.len() == 1 {
                 let step = if x < f64::from(width) / 2. { 1. } else { -1. };
-                points.push((x + step, y));
+                points.to_mut().push((x + step, y));
             }
         } else {
             let &(u, v) = points.get(1)?;
@@ -152,9 +159,11 @@ impl Board {
                 return None;
             }
             match self.tool {
-                Tool::Rectangle => points = vec![(x, y), (u, y), (u, v), (x, v), (x, y)],
+                Tool::Rectangle => {
+                    points = Cow::Owned(vec![(x, y), (u, y), (u, v), (x, v), (x, y)]);
+                }
                 Tool::Ellipse => {
-                    points = (0..96)
+                    let mut ellipse: Vec<_> = (0..96)
                         .map(|i| {
                             let angle = f64::from(i) * std::f64::consts::PI / 48.;
                             (
@@ -163,7 +172,8 @@ impl Board {
                             )
                         })
                         .collect();
-                    points.push(points[0]);
+                    ellipse.push(ellipse[0]);
+                    points = Cow::Owned(ellipse);
                 }
                 Tool::Arrow => {
                     let f = (5. * width_px / length).min(0.45);
@@ -173,7 +183,7 @@ impl Board {
                             v - (dy - side * dx * 0.55) * f,
                         )
                     };
-                    points.extend([wing(1.), (u, v), wing(-1.)]);
+                    points.to_mut().extend([wing(1.), (u, v), wing(-1.)]);
                 }
                 Tool::Line | Tool::Pen => {}
             }
@@ -186,11 +196,34 @@ impl Board {
             color: self.color,
             width: width_px as u8,
             points: points
-                .into_iter()
-                .map(|(x, y)| (unit(x, width), unit(y, height)))
+                .iter()
+                .map(|&(x, y)| (unit(x, width), unit(y, height)))
                 .collect(),
         })
     }
+}
+
+fn preview_point(tile: VideoRect, (x, y): (u16, u16)) -> Point<Pixels> {
+    let unit = |v| f32::from(v) / f32::from(u16::MAX);
+    point(
+        px(tile.left + unit(x) * tile.width),
+        px(tile.top + unit(y) * tile.height),
+    )
+}
+
+fn preview_path(tile: VideoRect, points: &[(u16, u16)], line_width: f32) -> Option<Path> {
+    let (&start, rest) = points.split_first()?;
+    let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+        line_width,
+        line_cap: LineCap::Round,
+        line_join: LineJoin::Round,
+        ..Default::default()
+    }));
+    path.move_to(preview_point(tile, start));
+    for &p in rest {
+        path.line_to(preview_point(tile, p));
+    }
+    path.build().ok()
 }
 
 fn privacy_blocks_marks(privacy: Option<PrivacyState>, requested: bool) -> bool {
@@ -256,11 +289,68 @@ impl Remote {
         }
     }
 
-    pub(super) fn annotate_pointer(&mut self, pos: Point<Pixels>, pressed: Option<bool>) -> bool {
+    pub(super) fn annotation_preview(&self) -> Option<AnyElement> {
+        let board = self.annotation.board.as_ref()?;
+        let target = self.annotation_target()?;
+        if target != board.target {
+            return None;
+        }
+        let tile = self.tiles[0]?;
+        let Annotation::Stroke {
+            color,
+            width,
+            points,
+            ..
+        } = board.stroke()?
+        else {
+            return None;
+        };
+        let scale = (tile.width / target.width as f32).min(tile.height / target.height as f32);
+        Some(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, _| {
+                    // Project against the full (possibly panned) tile, then
+                    // clip the ink to it and the video viewport.
+                    let mask = ContentMask {
+                        bounds: Bounds::new(
+                            point(px(tile.left), px(tile.top)),
+                            size(px(tile.width), px(tile.height)),
+                        ),
+                    };
+                    window.with_content_mask(Some(mask), |window| {
+                        // Match the host's dark outline on light backgrounds.
+                        let ink = (f32::from(width) * scale).max(1.);
+                        for (line_width, tint) in [(ink + 2. * scale, 0x242424), (ink, color)] {
+                            if let Some(path) = preview_path(tile, &points, line_width) {
+                                window.paint_path(path, rgb(tint));
+                            }
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+            .into_any_element(),
+        )
+    }
+
+    pub(super) fn annotate_pointer(
+        &mut self,
+        pos: Point<Pixels>,
+        pressed: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let target = self.annotation_target();
         let Some(board) = &mut self.annotation.board else {
             return false;
         };
+        if board.points.is_empty() && pressed != Some(true) {
+            return true;
+        }
+        // Native playback and a static desktop can both go without GPUI
+        // frames. Invalidate on move and also when removing the preview.
+        cx.notify();
         if Some(board.target) != target {
             board.points.clear();
         } else if let Some(tile) = self.tiles[0]
@@ -460,7 +550,7 @@ impl Remote {
             .child(
                 tools::line()
                     .justify_between()
-                    .child(tools::section_label(tr("松开鼠标后显示标注", "Release to draw")).pl_2())
+                    .child(tools::section_label(tr("松开鼠标后发送标注", "Release to send")).pl_2())
                     .child(control(
                         tools::help(
                             tools::toggle(cx, "ink-end", tr("结束标注", "End annotation"), false)
@@ -498,6 +588,64 @@ mod tests {
 
     fn pos(x: f32, y: f32) -> Point<Pixels> {
         point(px(x), px(y))
+    }
+
+    #[test]
+    fn preview_tracks_the_drag_without_consuming_or_submitting_it() {
+        for tool in [
+            Tool::Pen,
+            Tool::Line,
+            Tool::Arrow,
+            Tool::Rectangle,
+            Tool::Ellipse,
+        ] {
+            let mut board = Board::new(SCREEN);
+            board.tool = tool;
+            board.thick = true;
+            board.color = 0x38baff;
+            assert!(board.sample(TILE, pos(110., 50.), Some(true)).is_none());
+            assert!(board.sample(TILE, pos(250., 150.), None).is_none());
+            let first = board.stroke().unwrap();
+            let last = pos(550., 190.);
+            assert!(board.sample(TILE, last, None).is_none());
+            let preview = board.stroke().unwrap();
+            assert_ne!(first, preview);
+            let Annotation::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } = &preview
+            else {
+                panic!()
+            };
+            assert_eq!((*color, *width), (0x38baff, 8));
+            assert!(preview_path(TILE, points, 4.).is_some());
+            assert_eq!(board.sample(TILE, last, Some(false)), Some(preview));
+            assert!(board.stroke().is_none());
+        }
+    }
+
+    #[test]
+    fn preview_uses_the_whole_tile_even_when_partially_offscreen() {
+        let mut board = Board::new(SCREEN);
+        let start = pos(520., 90.);
+        board.sample(TILE, start, Some(true));
+        board.sample(TILE, pos(-1., 650.), None);
+        let Some(Annotation::Stroke { points, .. }) = board.stroke() else {
+            panic!()
+        };
+        let p = preview_point(TILE, points[0]);
+        assert!((p.x - start.x).abs() < px(0.01) && (p.y - start.y).abs() < px(0.01));
+        let panned = VideoRect {
+            left: -180.,
+            top: -85.,
+            ..TILE
+        };
+        assert_eq!(preview_point(panned, points[1]), pos(-180., 455.));
+        board.points.clear();
+        assert!(board.stroke().is_none());
+        assert!(board.sample(TILE, start, Some(false)).is_none());
     }
 
     #[test]

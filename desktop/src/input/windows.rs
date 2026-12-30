@@ -97,6 +97,7 @@ fn current() -> Option<Rc<Capture>> {
 struct Capture {
     hwnd: HWND,
     hook: Cell<Option<HHOOK>>,
+    failed: Cell<bool>,
     held: Cell<u16>,
     pending: RefCell<Vec<Shortcut>>,
     wake: async_channel::Sender<()>,
@@ -134,6 +135,7 @@ impl Keyboard {
         let capture = Rc::new(Capture {
             hwnd,
             hook: Cell::new(None),
+            failed: Cell::new(false),
             held: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             wake,
@@ -149,11 +151,13 @@ impl Keyboard {
         };
         capture.hook.set(Some(hook));
         ACTIVE.with_borrow_mut(|slot| *slot = Rc::downgrade(&capture));
-        if !unsafe { SetWindowSubclass(hwnd, Some(window_proc), 0, 0) }.as_bool()
-            || !capture.active()
-        {
+        if !unsafe { SetWindowSubclass(hwnd, Some(window_proc), 0, 0) }.as_bool() {
             capture.stop();
             self.forwarding = Forwarding::Unavailable;
+            return;
+        }
+        if !capture.active() {
+            capture.stop();
             return;
         }
         self.forwarding = Forwarding::Active(Lock {
@@ -170,6 +174,10 @@ impl Keyboard {
 }
 
 impl Lock {
+    pub(super) fn failed(&self) -> bool {
+        self.capture.failed.get()
+    }
+
     pub(super) fn take(&self) -> Vec<Shortcut> {
         if self.capture.active() {
             self.capture.pending.take()
@@ -234,6 +242,7 @@ impl Capture {
             return false;
         }
         if self.pending.borrow().len() >= 8 || self.wake.is_closed() {
+            self.failed.set(true);
             self.stop();
             return false;
         }
@@ -324,16 +333,57 @@ mod tests {
         }
     }
 
-    #[test]
-    fn independent_arrow_taps_stay_owned_until_up_even_after_win_is_released() {
-        let (wake, _rx) = async_channel::bounded(1);
-        let capture = Capture {
+    fn capture(wake: async_channel::Sender<()>) -> Capture {
+        Capture {
             hwnd: HWND::default(),
             hook: Cell::new(None),
+            failed: Cell::new(false),
             held: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             wake,
+        }
+    }
+
+    #[test]
+    fn native_focus_loss_before_gpui_blur_allows_the_next_capture() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let mut keyboard = Keyboard {
+            forwarding: Forwarding::Active(Lock {
+                capture: Rc::new(capture(wake)),
+                _listener: Task::ready(()),
+            }),
+            ..Default::default()
         };
+        assert!(keyboard.locked() && !keyboard.lock_active());
+        keyboard.lost_shortcuts();
+        keyboard.release();
+        keyboard.resume_shortcuts();
+        assert!(keyboard.ready_for_shortcuts());
+    }
+
+    #[test]
+    fn delivery_failure_does_not_retry_on_focus() {
+        let (wake, rx) = async_channel::bounded(1);
+        let capture = Rc::new(capture(wake));
+        drop(rx);
+        assert!(!capture.intercept(VK_R, true, |vk| vk == VK_LWIN));
+        let mut keyboard = Keyboard {
+            forwarding: Forwarding::Active(Lock {
+                capture,
+                _listener: Task::ready(()),
+            }),
+            ..Default::default()
+        };
+        keyboard.lost_shortcuts();
+        keyboard.release();
+        keyboard.resume_shortcuts();
+        assert!(keyboard.shortcuts_unavailable());
+    }
+
+    #[test]
+    fn independent_arrow_taps_stay_owned_until_up_even_after_win_is_released() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let capture = capture(wake);
         for key in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN] {
             assert!(capture.intercept(key, true, |k| k == VK_RWIN));
             assert!(capture.intercept(key, true, |_| false));
@@ -353,13 +403,7 @@ mod tests {
     #[test]
     fn owned_press_taps_once_and_unowned_repeats_stay_local() {
         let (wake, _rx) = async_channel::bounded(1);
-        let capture = Capture {
-            hwnd: HWND::default(),
-            hook: Cell::new(None),
-            held: Cell::new(0),
-            pending: RefCell::new(Vec::new()),
-            wake,
-        };
+        let capture = capture(wake);
         let win = |vk| vk == VK_LWIN;
         assert!(!capture.intercept(VK_R, true, |vk| vk == VK_R || win(vk)));
         assert!(!capture.intercept(VK_R, false, win));
