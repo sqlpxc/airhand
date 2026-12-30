@@ -11,6 +11,8 @@ use super::{EncodedFrame, GpuFrame, VideoEncoder, annexb_nal_types, software::Op
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod gpu;
+#[cfg(target_os = "macos")]
+mod macos;
 
 pub(super) fn open(
     size: (u32, u32),
@@ -31,23 +33,30 @@ pub(super) fn open(
     let _ = gpu;
     // Keep the native video encoder even without the D3D11/NVENC backend.
     // Don't open a hardware session until Hybrid actually selects motion.
-    if allow_hw && !decoders.is_empty() {
+    let hardware = if allow_hw && !decoders.is_empty() {
         let available = super::available_codecs();
-        if let Some(v) = decoders.iter().find(|&v| match v {
+        decoders.iter().find(|&v| match v {
             Video::H264 => super::has_hardware(Codec::H264),
             _ => available.contains(&codec(v)),
-        }) {
-            let enc = RivEncoder::portable(size, fps, kbps, Some(v), true)?;
-            #[cfg(target_os = "macos")]
-            let enc = {
-                let mut enc = enc;
-                enc.native = gpu.is_some_and(|frame| frame.size() == size);
-                enc
-            };
-            return Ok(Box::new(enc));
+        })
+    } else {
+        None
+    };
+    let enc = match hardware {
+        Some(v) => RivEncoder::portable(size, fps, kbps, Some(v), true)?,
+        None => RivEncoder::new(size, fps, kbps, decoders)?,
+    };
+    #[cfg(target_os = "macos")]
+    let enc = {
+        let mut enc = enc;
+        if (enc.info.hardware || enc.session.video().is_none())
+            && gpu.is_some_and(|frame| frame.size() == size)
+        {
+            enc.native = Some(Default::default());
         }
-    }
-    Ok(Box::new(RivEncoder::new(size, fps, kbps, decoders)?))
+        enc
+    };
+    Ok(Box::new(enc))
 }
 
 fn codec(v: Video) -> Codec {
@@ -102,9 +111,7 @@ struct RivEncoder {
     kbps: u32,
     video: Option<Box<dyn VideoEncoder>>,
     #[cfg(target_os = "macos")]
-    native: bool,
-    #[cfg(target_os = "macos")]
-    uv: Vec<u8>,
+    native: Option<macos::Native>,
 }
 
 impl RivEncoder {
@@ -161,25 +168,17 @@ impl RivEncoder {
             kbps,
             video: None,
             #[cfg(target_os = "macos")]
-            native: false,
-            #[cfg(target_os = "macos")]
-            uv: Vec::new(),
+            native: None,
         })
     }
 
-    fn submit(
-        &mut self,
-        bgra: &[u8],
-        gpu: Option<&GpuFrame>,
-        force_key: bool,
-    ) -> Result<Option<EncodedFrame>> {
+    fn submit(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
         let packet = self.sender.submit_framed(
             &self.rgb,
             self.output.budget(self.kbps, self.session),
             force_key,
             &mut VideoBackend {
                 bgra,
-                gpu,
                 hardware: self.info.hardware,
                 crop: &mut self.crop,
                 session: self.session,
@@ -207,18 +206,17 @@ impl VideoEncoder for RivEncoder {
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
         let (w, h) = (self.info.width, self.info.height);
         yuvutils_rs::bgra_to_rgb(bgra, w * 4, &mut self.rgb, w * 3, w, h)?;
-        self.submit(bgra, None, force_key)
+        self.submit(bgra, force_key)
     }
 
     #[cfg(target_os = "macos")]
     fn takes_gpu(&self) -> bool {
-        self.native
+        self.native.is_some()
     }
 
     #[cfg(target_os = "macos")]
     fn encode_gpu(&mut self, frame: &GpuFrame, force_key: bool) -> Result<Option<EncodedFrame>> {
-        frame.read_rgb(&mut self.rgb, &mut self.uv)?;
-        self.submit(&[], Some(frame), force_key)
+        self.submit_native(frame, force_key)
     }
 }
 
@@ -226,7 +224,6 @@ impl VideoEncoder for RivEncoder {
 // 才建编码器、转 YUV；更换裁剪尺寸时从 IDR 开始，不允许跳帧或延迟输出。
 struct VideoBackend<'a> {
     bgra: &'a [u8],
-    gpu: Option<&'a GpuFrame>,
     hardware: bool,
     crop: &'a mut Vec<u8>,
     session: Session,
@@ -243,23 +240,21 @@ impl riv_hybrid::VideoEncoder for VideoBackend<'_> {
         self.encode_region(rgb, Region::full(self.session.size()), key)
     }
 
-    fn encode_region(&mut self, rgb: &[u8], rect: Region, key: bool) -> io::Result<AccessUnit> {
+    fn encode_region(&mut self, _rgb: &[u8], rect: Region, key: bool) -> io::Result<AccessUnit> {
         let (w, h) = (
             (rect.right - rect.left) as u32,
             (rect.bottom - rect.top) as u32,
         );
         let size = self.session.size();
-        let share = (100 * rect.pixels() / (size.width() * size.height()) + 25).clamp(35, 100);
-        let kbps = (self.kbps * share as u32 / 100).max(64);
+        let kbps = region_kbps(self.kbps, size, rect);
         let full = rect == Region::full(size);
-        let gpu = self.gpu.filter(|_| full);
         let layer = self.session.video().ok_or(io::ErrorKind::Unsupported)?;
         let enc = match &mut *self.encoder {
             Some(enc) if (enc.info().width, enc.info().height) == (w, h) => enc,
             slot => {
                 let fps = self.session.fps() as u8;
                 slot.insert(if self.hardware {
-                    super::hardware_encoder(codec(layer), (w, h), fps, kbps, gpu)
+                    super::hardware_encoder(codec(layer), (w, h), fps, kbps, None)
                         .map_err(io::Error::other)?
                 } else {
                     Box::new(OpenH264Encoder::new(w, h, fps, kbps).map_err(io::Error::other)?)
@@ -267,46 +262,40 @@ impl riv_hybrid::VideoEncoder for VideoBackend<'_> {
             }
         };
         enc.set_bitrate(kbps);
-        let frame = if let Some(frame) = gpu {
-            // Pass ScreenCaptureKit's original NV12 buffer straight to VT.
-            enc.encode_gpu(frame, key)
-        } else if full {
+        let frame = if full {
             enc.encode(self.bgra, key)
         } else {
             self.crop.resize(rect.pixels() * 4, 0);
             for (y, dst) in (rect.top..rect.bottom).zip(self.crop.chunks_exact_mut(w as usize * 4))
             {
                 let start = y * size.width() + rect.left;
-                if self.bgra.is_empty() {
-                    yuvutils_rs::rgb_to_bgra(
-                        &rgb[start * 3..][..w as usize * 3],
-                        w * 3,
-                        dst,
-                        w * 4,
-                        w,
-                        1,
-                    )
-                    .map_err(io::Error::other)?;
-                } else {
-                    dst.copy_from_slice(&self.bgra[start * 4..][..w as usize * 4]);
-                }
+                dst.copy_from_slice(&self.bgra[start * 4..][..w as usize * 4]);
             }
             enc.encode(self.crop, key)
         }
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("missing RIV video picture"))?;
-        let independent = frame.key
-            && match layer {
-                Video::H264 => annexb_nal_types(&frame.data, false).any(|n| n == 5),
-                Video::Hevc => annexb_nal_types(&frame.data, true).any(|n| (16..=21).contains(&n)),
-                // The platform AV1 encoder already validates the sequence header and frame.
-                Video::Av1 => true,
-            };
-        Ok(AccessUnit {
-            bytes: frame.data,
-            key: independent,
-        })
+        .map_err(io::Error::other)?;
+        access_unit(layer, frame)
     }
+}
+
+fn region_kbps(kbps: u32, size: Size, rect: Region) -> u32 {
+    let share = (100 * rect.pixels() / (size.width() * size.height()) + 25).clamp(35, 100);
+    (kbps * share as u32 / 100).max(64)
+}
+
+fn access_unit(layer: Video, frame: Option<EncodedFrame>) -> io::Result<AccessUnit> {
+    let frame = frame.ok_or_else(|| io::Error::other("missing RIV video picture"))?;
+    let independent = frame.key
+        && match layer {
+            Video::H264 => annexb_nal_types(&frame.data, false).any(|n| n == 5),
+            Video::Hevc => annexb_nal_types(&frame.data, true).any(|n| (16..=21).contains(&n)),
+            // The platform AV1 encoder already validates the sequence header and frame.
+            Video::Av1 => true,
+        };
+    Ok(AccessUnit {
+        bytes: frame.data,
+        key: independent,
+    })
 }
 
 #[cfg(test)]
@@ -314,6 +303,98 @@ mod tests {
     use super::*;
     use openh264::formats::YUVSource;
     use riv_hybrid::{HEADER, Mode, Partition, SurfaceReceiver};
+
+    /// Real VT sessions with synthetic, preallocated SCK-format IOSurfaces.
+    /// No screen recording permission, desktop pixels or network required.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires VideoToolbox HEVC; run with --profile perf --nocapture"]
+    fn mac_riv_motion_bench() -> Result<()> {
+        use super::super::vt::VtEncoder;
+        use std::time::{Duration, Instant};
+
+        crate::runtime::capture::raise_priority();
+        for (w, h, kbps) in [(1920, 1080, 8000), (2560, 1600, 12000), (3840, 2160, 20000)] {
+            let mut vt = VtEncoder::new(Codec::H265, w, h, 60, kbps, None)?;
+            for scene in ["full", "letterbox", "window", "window+edit"] {
+                let window = matches!(scene, "window" | "window+edit");
+                let mut bgra = vec![0; (w * h * 4) as usize];
+                let mut frames = vec![vt.synthetic(&bgra)?];
+                for i in 0..12 {
+                    for (p, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let (x, y) = (p as u32 % w, p as u32 / w);
+                        let moving = match scene {
+                            "full" => true,
+                            "letterbox" => (h / 8..h * 7 / 8).contains(&y),
+                            _ => (w / 4..w * 3 / 4).contains(&x) && (h / 4..h * 3 / 4).contains(&y),
+                        };
+                        if moving {
+                            *pixel = [
+                                (x + i * 3) as u8,
+                                (y + i * 5) as u8,
+                                ((x ^ y) + i * 7) as u8,
+                                255,
+                            ];
+                        } else if scene == "window+edit" && y < 32 && x < 192 {
+                            *pixel = if x < 16 + i * 12 { [255; 4] } else { [0; 4] };
+                        }
+                    }
+                    frames.push(vt.synthetic(&bgra)?);
+                }
+                let mut enc = open((w, h), 60, kbps, Some(&frames[0]), VideoSet::HEVC, true)?;
+                assert!(enc.takes_gpu());
+                let key = enc.encode_gpu(&frames[0], true)?.unwrap();
+                let session = Session::parse(&key.data[..HEADER])?;
+                // Amortize neither startup nor missed captures. Once warm,
+                // sample the latest frame from a fixed 60 Hz timeline.
+                for frame in &frames[1..=6] {
+                    assert!(enc.encode_gpu(frame, false)?.is_some());
+                    std::thread::sleep(Duration::from_millis(16));
+                }
+                let mut times = Vec::new();
+                let mut bytes = 0;
+                let period = Duration::from_secs_f64(1.0 / 60.0);
+                let epoch = Instant::now();
+                let mut tick = 0;
+                const TICKS: u32 = 180;
+                while tick < TICKS {
+                    std::thread::sleep(
+                        (epoch + period * tick).saturating_duration_since(Instant::now()),
+                    );
+                    tick = tick.max((epoch.elapsed().as_nanos() / period.as_nanos()) as u32);
+                    if tick >= TICKS {
+                        break;
+                    }
+                    let i = 1 + (tick as usize + 6) % 12;
+                    let start = Instant::now();
+                    let packet = enc.encode_gpu(&frames[i], false)?;
+                    let elapsed = start.elapsed();
+                    if let Some(packet) = packet {
+                        let actual = session.inspect(&packet.data)?.mode;
+                        assert!(
+                            matches!(actual, Mode::Spatial(_)) && window
+                                || actual == Mode::Video(Video::Hevc) && !window
+                        );
+                        times.push(elapsed.as_secs_f64() * 1000.);
+                        bytes += packet.data.len();
+                    }
+                    tick += 1;
+                }
+                let seconds = epoch.elapsed().max(period * TICKS).as_secs_f64();
+                times.sort_by(f64::total_cmp);
+                println!(
+                    "{w}x{h} {scene} {:.1} fps ({}/{TICKS}) P50={:.2} P95={:.2} ms, >16.67ms={}/{} bytes={bytes}",
+                    times.len() as f64 / seconds,
+                    times.len(),
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100],
+                    times.iter().filter(|&&t| t > 1000. / 60.).count(),
+                    times.len()
+                );
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires a platform hardware encoder; synthetic input only"]

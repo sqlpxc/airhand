@@ -56,6 +56,13 @@ impl GpuFrame {
     }
 
     pub(crate) fn overlay_colors(&self, overlay: crate::overlay::Overlay) -> Option<Vec<u8>> {
+        self.sample(|pixel| overlay.sample(self.width, self.height, pixel))
+    }
+
+    pub(crate) fn sample<T>(
+        &self,
+        read: impl FnOnce(&dyn Fn(u32, u32) -> [u8; 3]) -> T,
+    ) -> Option<T> {
         // SAFETY: a retained, immutable VT output; ReadLock balances the lock.
         if unsafe { CVPixelBufferLockBaseAddress(self.buffer.as_ptr(), READ_ONLY) } != 0 {
             return None;
@@ -69,7 +76,7 @@ impl GpuFrame {
             _ => (0.2126, 0.0722),
         };
         let full = self.full_range != 0;
-        Some(overlay.sample(self.width, self.height, |x, y| {
+        Some(read(&|x, y| {
             let (x, y) = (x as usize, y as usize);
             let luminance = luma.row(y)[x] as f32;
             let uv = chroma.row(y / 2);

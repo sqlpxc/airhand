@@ -157,6 +157,11 @@ pub struct VtEncoder {
 }
 
 impl VtEncoder {
+    #[cfg(test)]
+    pub(super) fn synthetic(&mut self, bgra: &[u8]) -> Result<GpuFrame> {
+        Ok(GpuFrame::synthetic(self.pixel_buffer(bgra)?))
+    }
+
     /// `gpu`：采集给的是系统缩放好的画面（[`GpuFrame`]），尺寸和编码尺寸一样时直接编码它们
     pub fn new(
         codec: Codec,
@@ -165,6 +170,29 @@ impl VtEncoder {
         fps: u8,
         kbps: u32,
         gpu: Option<&GpuFrame>,
+    ) -> Result<Self> {
+        Self::open(codec, (w, h), fps, kbps, gpu, codec == Codec::H264)
+    }
+
+    /// RIV 的每条视频记录必须有完整画面。视频会议的低延迟码控会主动丢帧，
+    /// 导致重建会话、重发 IDR，在大分辨率下反而更慢。仍用实时模式、禁用 B 帧。
+    pub(super) fn for_riv(
+        codec: Codec,
+        size: (u32, u32),
+        fps: u8,
+        kbps: u32,
+        frame: &GpuFrame,
+    ) -> Result<Self> {
+        Self::open(codec, size, fps, kbps, Some(frame), false)
+    }
+
+    fn open(
+        codec: Codec,
+        (w, h): (u32, u32),
+        fps: u8,
+        kbps: u32,
+        gpu: Option<&GpuFrame>,
+        mut low_latency: bool,
     ) -> Result<Self> {
         if matches!(codec, Codec::AV1 | Codec::AV1High | Codec::Riv) {
             bail!("VideoToolbox can't encode {codec:?}");
@@ -186,7 +214,6 @@ impl VtEncoder {
         };
         // 低延迟码率控制（为视频会议设计：没有缓冲、码率更平稳）。不支持的格式退回普通的实时模式
         let mut session = None;
-        let mut low_latency = codec == Codec::H264;
         for attempt in [low_latency, false] {
             let spec = hardware_spec(attempt);
             let mut ptr: *mut VTCompressionSession = std::ptr::null_mut();
@@ -297,12 +324,11 @@ impl VtEncoder {
         check_property_status(self.info.codec, key, status)
     }
 
-    /// 从编码器的缓冲池取一个 NV12 缓冲，把 BGRA 转换进去。
-    ///
-    /// 宽度没有对齐时（例如 1662、1590）CoreVideo 会在每行末尾补字节，而 yuvutils 0.8 的 NV12 只接受紧密排列的
-    /// UV 平面（Y 平面没有这个限制）：UV 先转换进紧密排列的缓冲区，再逐行复制进去。
-    /// 不这样的话每帧都转换失败，连续失败三次后会话改用软件编码。
-    fn pixel_buffer(&mut self, bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>> {
+    /// 从编码器的缓冲池取一个 NV12 缓冲，直接写入两平面。
+    fn fill_buffer(
+        &mut self,
+        fill: impl FnOnce(&mut [u8], usize, &mut [u8], usize, &mut Vec<u8>) -> Result<()>,
+    ) -> Result<CFRetained<CVPixelBuffer>> {
         let (w, h) = (self.info.width, self.info.height);
         let pool = unsafe { self.session.pixel_buffer_pool() }
             .ok_or_else(|| anyhow!("the encoder has no pixel buffer pool"))?;
@@ -325,7 +351,7 @@ impl VtEncoder {
             let uv_rows = CVPixelBufferGetHeightOfPlane(&pb, 1);
             let y_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 0) as *mut u8;
             let uv_ptr = CVPixelBufferGetBaseAddressOfPlane(&pb, 1) as *mut u8;
-            if y_ptr.is_null() || uv_ptr.is_null() || y_rows < h as usize {
+            if y_ptr.is_null() || uv_ptr.is_null() || y_rows < h as usize || y_stride < w as usize {
                 bail!("unexpected pixel buffer layout");
             }
             // UV 平面每行的有效字节数和行数（4:2:0，U、V 交错）
@@ -339,7 +365,19 @@ impl VtEncoder {
                     std::slice::from_raw_parts_mut(uv_ptr, uv_stride * uv_rows),
                 )
             };
-            let packed = uv_stride == uv_row && uv_rows == uv_h;
+            fill(y, y_stride, uv, uv_stride, scratch)
+        })();
+        unsafe { CVPixelBufferUnlockBaseAddress(&pb, flags) };
+        r.map(|()| pb)
+    }
+
+    /// 宽度没有对齐时（例如 1662、1590）CoreVideo 会在每行末尾补字节，而 yuvutils 0.8 的 NV12 只接受紧密排列的
+    /// UV 平面（Y 平面没有这个限制）：UV 先转换进紧密排列的缓冲区，再逐行复制进去。
+    fn pixel_buffer(&mut self, bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>> {
+        let (w, h) = (self.info.width, self.info.height);
+        self.fill_buffer(|y, y_stride, uv, uv_stride, scratch| {
+            let (uv_row, uv_h) = ((w as usize).div_ceil(2) * 2, (h as usize).div_ceil(2));
+            let packed = uv_stride == uv_row && uv.len() == uv_row * uv_h;
             if !packed {
                 scratch.resize(uv_row * uv_h, 0);
             }
@@ -370,9 +408,45 @@ impl VtEncoder {
                 }
             }
             Ok(())
-        })();
-        unsafe { CVPixelBufferUnlockBaseAddress(&pb, flags) };
-        r.map(|()| pb)
+        })
+    }
+
+    /// RIV 窗口与色度网格对齐。只复制窗口内的 NV12，不做 NV12 → RGB → BGRA → NV12。
+    pub(super) fn encode_region(
+        &mut self,
+        frame: &GpuFrame,
+        p: Option<crate::runtime::capture::Nv12<'_>>,
+        r: riv_hybrid::Region,
+        key: bool,
+    ) -> Result<Option<EncodedFrame>> {
+        let (w, h) = (self.info.width as usize, self.info.height as usize);
+        let (fw, fh) = frame.size();
+        if r.right > fw as usize
+            || r.bottom > fh as usize
+            || r.right.checked_sub(r.left) != Some(w)
+            || r.bottom.checked_sub(r.top) != Some(h)
+            || (r.left | r.top | w | h) & 1 != 0
+        {
+            bail!("invalid NV12 crop");
+        }
+        if (fw as usize, fh as usize) == (w, h) {
+            return self.encode_gpu(frame, key);
+        }
+        let p = p.ok_or_else(|| anyhow!("missing RIV crop source"))?;
+        let pb = self.fill_buffer(|y, ys, uv, us, _| {
+            for ((src, stride), dst, pitch, scale) in [(p.y, y, ys, 1), (p.uv, uv, us, 2)] {
+                let start = r.top / scale * stride + r.left;
+                for (from, to) in src[start..]
+                    .chunks(stride)
+                    .zip(dst.chunks_mut(pitch))
+                    .take(h / scale)
+                {
+                    to[..w].copy_from_slice(&from[..w]);
+                }
+            }
+            Ok(())
+        })?;
+        self.submit(&pb, key)
     }
 }
 

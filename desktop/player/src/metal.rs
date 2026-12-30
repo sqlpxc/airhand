@@ -1,9 +1,14 @@
 //! AppKit owns layout; a single Metal worker consumes the latest decoded frame.
 
-use crate::{Frame, Pixels, macos::GpuFrame, redisplay::Inbox};
+use crate::{
+    Frame, Pixels,
+    macos::GpuFrame,
+    redisplay::Inbox,
+    riv::{Desktop, Overlay, Revision},
+};
 use anyhow::{Context, Result};
 use std::ffi::c_void;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,16 +22,41 @@ unsafe extern "C" {
     fn ah_player_metal_draw(
         surface: *mut c_void,
         generation: u64,
-        width: u32,
-        height: u32,
-        rgba: *const u8,
-    ) -> bool;
-    fn ah_player_metal_draw_nv12(
-        surface: *mut c_void,
-        generation: u64,
-        image: *const GpuFrame,
+        base: *const Layer,
+        window: *const Layer,
+        patches: *const [u32; 4],
+        count: usize,
     ) -> bool;
     fn ah_player_metal_close(surface: *mut c_void);
+}
+
+// AHLayer in metal.m. Only the render thread borrows the frame's storage.
+#[repr(C)]
+struct Layer {
+    rect: [u32; 4],
+    rgba: *const u8,
+    nv12: *const GpuFrame,
+}
+
+fn valid_desktop(d: &Desktop, w: u32, h: u32) -> bool {
+    if (w as usize, h as usize) != (d.size.width(), d.size.height())
+        || d.background.len() != (w * h * 4) as usize
+    {
+        return false;
+    }
+    let Some((r, window)) = &d.video else {
+        return true;
+    };
+    if r.left >= r.right || r.top >= r.bottom || r.right > w as usize || r.bottom > h as usize {
+        return false;
+    }
+    match window {
+        Overlay::Surface(image) => {
+            image.size() == ((r.right - r.left) as u32, (r.bottom - r.top) as u32)
+        }
+        Overlay::Rgba(bytes) => bytes.len() == r.pixels() * 4,
+        Overlay::Full => false,
+    }
 }
 
 /// A decoder-side handle. Clones never retain the view or the Metal resources.
@@ -45,6 +75,7 @@ impl Sink {
         let valid = match &frame.pixels {
             Pixels::Cpu(bytes) => bytes.len() == (width * height * 4) as usize,
             Pixels::Gpu(image) => image.size() == (width, height),
+            Pixels::Desktop(d) => valid_desktop(d, width, height),
         };
         if !valid {
             return Err(frame);
@@ -143,6 +174,89 @@ struct Worker {
     inbox: Arc<Inbox>,
 }
 
+#[derive(Default)]
+struct Upload {
+    // Unlike the mailbox, this tracks what actually reached the texture.
+    // Never keep a second RGBA canvas alive just for cache identity.
+    revision: Option<Arc<Revision>>,
+    patches: Vec<[u32; 4]>,
+}
+
+impl Upload {
+    fn draw(&mut self, surface: NonNull<c_void>, generation: u64, frame: &Frame) -> bool {
+        let full = [0, 0, frame.width, frame.height];
+        let mut base = Layer {
+            rect: full,
+            rgba: ptr::null(),
+            nv12: ptr::null(),
+        };
+        let mut window = None;
+        self.patches.clear();
+        match &frame.pixels {
+            Pixels::Gpu(image) => base.nv12 = image,
+            Pixels::Cpu(bytes) => {
+                base.rgba = bytes.as_ptr();
+                self.patches.push(full);
+            }
+            Pixels::Desktop(d) => {
+                base.rgba = d.background.as_ptr();
+                match self
+                    .revision
+                    .as_ref()
+                    .and_then(|cached| d.revision.patches(cached))
+                {
+                    None => self.patches.push(full),
+                    Some(regions) => self.patches.extend(regions.iter().map(|r| {
+                        [
+                            r.left as u32,
+                            r.top as u32,
+                            (r.right - r.left) as u32,
+                            (r.bottom - r.top) as u32,
+                        ]
+                    })),
+                }
+                if let Some((r, overlay)) = &d.video {
+                    let (rgba, nv12) = match overlay {
+                        Overlay::Surface(image) => (ptr::null(), ptr::from_ref(image)),
+                        Overlay::Rgba(bytes) => (bytes.as_ptr(), ptr::null()),
+                        Overlay::Full => return false,
+                    };
+                    window = Some(Layer {
+                        rect: [
+                            r.left as u32,
+                            r.top as u32,
+                            (r.right - r.left) as u32,
+                            (r.bottom - r.top) as u32,
+                        ],
+                        rgba,
+                        nv12,
+                    });
+                }
+            }
+        };
+        // SAFETY: submit validated both layers. The bridge checks patch
+        // bounds and waits for completion before releasing the Metal views.
+        let drawn = unsafe {
+            ah_player_metal_draw(
+                surface.as_ptr(),
+                generation,
+                &base,
+                window.as_ref().map_or(ptr::null(), ptr::from_ref),
+                self.patches.as_ptr(),
+                self.patches.len(),
+            )
+        };
+        if drawn {
+            match &frame.pixels {
+                Pixels::Desktop(d) => self.revision = Some(d.revision.clone()),
+                Pixels::Cpu(_) => self.revision = None,
+                Pixels::Gpu(_) => {} // NV12 does not replace the upload texture.
+            }
+        }
+        drawn
+    }
+}
+
 // SAFETY: Only this worker uses the queue, pipelines and texture cache. The
 // bridge confines NSView and layer-tree changes to the main thread.
 unsafe impl Send for Worker {}
@@ -156,27 +270,14 @@ impl Worker {
             return;
         }
         self.inbox.ready();
+        let mut upload = Upload::default();
         while let Some((generation, mut picture)) = self.inbox.recv() {
             if !picture.active() {
                 continue;
             }
             let frame = &mut picture.frame;
             let start = Instant::now();
-            // SAFETY: submit validated the dimensions. The bridge waits for
-            // GPU completion before returning, so both the pixel buffer and
-            // its CVMetalTexture views stay alive until the last GPU read.
-            let drawn = unsafe {
-                match &frame.pixels {
-                    Pixels::Gpu(image) => ah_player_metal_draw_nv12(surface, generation, image),
-                    Pixels::Cpu(bytes) => ah_player_metal_draw(
-                        surface,
-                        generation,
-                        frame.width,
-                        frame.height,
-                        bytes.as_ptr(),
-                    ),
-                }
-            };
+            let drawn = upload.draw(self.surface, generation, frame);
             let end = Instant::now();
             if !drawn {
                 self.inbox.close();

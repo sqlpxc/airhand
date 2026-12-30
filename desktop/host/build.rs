@@ -36,9 +36,11 @@ fn main() {
             let curtain = "src/runtime/virtual_display/curtain.m";
             let annotation = "src/runtime/annotation/macos.m";
             let force_quit = "src/runtime/input/force_quit.m";
+            let riv = "src/runtime/encoder/riv/snapshot.m";
             println!("cargo:rerun-if-changed={curtain}");
             println!("cargo:rerun-if-changed={annotation}");
             println!("cargo:rerun-if-changed={force_quit}");
+            println!("cargo:rerun-if-changed={riv}");
             cc::Build::new()
                 .std("gnu11")
                 .flag("-fobjc-arc")
@@ -46,6 +48,7 @@ fn main() {
                 .file(curtain)
                 .file(annotation)
                 .file(force_quit)
+                .file(riv)
                 .compile("airhand_curtain");
             awdl_helper();
             for framework in [

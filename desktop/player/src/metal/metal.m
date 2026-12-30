@@ -21,7 +21,7 @@
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> rgbaPipeline, nv12Pipeline;
     CVMetalTextureCacheRef cache;
-    id<MTLTexture> upload;
+    id<MTLTexture> upload, windowUpload;
     uint64_t revealed;
 }
 @end
@@ -172,9 +172,62 @@ bool ah_player_metal_prepare(void *ptr, const uint8_t *shader, size_t len) {
     }
 }
 
-// Synchronous on the dedicated render thread, never on the decoder or AppKit.
-static bool render(AHPlayerMetalSurface *s, uint64_t generation, id<MTLTexture> first,
-                   id<MTLTexture> chroma, const float *color, const float *crop) {
+typedef struct {
+    uint32_t x, y, width, height;
+} AHRect;
+
+// Layout shared with Layer in metal.rs. Exactly one source is present.
+typedef struct {
+    AHRect rect;
+    const uint8_t *rgba;
+    const AHPlayerImage *nv12;
+} AHLayer;
+
+static bool within(AHRect r, AHRect canvas) {
+    return r.width && r.height && r.x < canvas.width && r.y < canvas.height &&
+           r.width <= canvas.width - r.x && r.height <= canvas.height - r.y;
+}
+
+// The desktop is always uncomposited. A repeated window frame, a reveal
+// and a resize can all reuse it without restoring pixels under the overlay.
+static bool upload(AHPlayerMetalSurface *s, const AHLayer *layer, bool window,
+                   const AHRect *patches, size_t count) {
+    const AHRect r = layer->rect;
+    id<MTLTexture> __strong *slot = window ? &s->windowUpload : &s->upload;
+    AHRect full = {0, 0, r.width, r.height};
+    if ((*slot).width != r.width || (*slot).height != r.height) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+            width:r.width height:r.height mipmapped:NO];
+        // Intel Macs cannot use shared textures, even on integrated GPUs.
+        d.storageMode = MTLStorageModeManaged;
+        if (@available(macOS 11.0, *)) {
+            if ([s->queue.device supportsFamily:MTLGPUFamilyApple7])
+                d.storageMode = MTLStorageModeShared;
+        }
+        d.usage = MTLTextureUsageShaderRead;
+        *slot = [s->queue.device newTextureWithDescriptor:d];
+        if (!*slot) return false;
+        patches = &full;
+        count = 1;
+    }
+    if (window) {
+        patches = &full;
+        count = 1;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        AHRect p = patches[i];
+        if (!within(p, r)) return false;
+        const uint8_t *src = layer->rgba + 4 * ((size_t)p.y * r.width + p.x);
+        [*slot replaceRegion:MTLRegionMake2D(p.x, p.y, p.width, p.height)
+                 mipmapLevel:0 withBytes:src bytesPerRow:r.width * 4];
+    }
+    return true;
+}
+
+// Draw the optional desktop and the foreground in the same render pass.
+static bool render(AHPlayerMetalSurface *s, uint64_t generation, const AHLayer *base,
+                   const AHLayer *window, id<MTLTexture> first, id<MTLTexture> chroma) {
     id<CAMetalDrawable> drawable = [s->layer nextDrawable];
     id<MTLCommandBuffer> commands = [s->queue commandBuffer];
     if (!drawable || !commands) return false;
@@ -184,12 +237,27 @@ static bool render(AHPlayerMetalSurface *s, uint64_t generation, id<MTLTexture> 
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (!encoder) return false;
+    if (window) {
+        [encoder setRenderPipelineState:s->rgbaPipeline];
+        [encoder setFragmentTexture:s->upload atIndex:0];
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        const AHRect r = window->rect;
+        const double sx = (double)drawable.texture.width / base->rect.width;
+        const double sy = (double)drawable.texture.height / base->rect.height;
+        [encoder setViewport:(MTLViewport){r.x * sx, r.y * sy, r.width * sx, r.height * sy, 0, 1}];
+    }
     [encoder setRenderPipelineState:chroma ? s->nv12Pipeline : s->rgbaPipeline];
     [encoder setFragmentTexture:first atIndex:0];
     if (chroma) {
+        const AHPlayerImage *image = (window ? window : base)->nv12;
+        float kr = 0.2126f, kb = 0.0722f; // BT.709
+        if (image->matrix == 601) { kr = 0.299f; kb = 0.114f; }
+        if (image->matrix == 2020) { kr = 0.2627f; kb = 0.0593f; }
+        const float color[] = {kr, kb, image->fullRange ? 255.f : 219.f, image->fullRange ? 255.f : 224.f};
+        const float crop[] = {image->x, image->y, image->width, image->height};
         [encoder setFragmentTexture:chroma atIndex:1];
-        [encoder setFragmentBytes:color length:4 * sizeof(float) atIndex:0];
-        [encoder setFragmentBytes:crop length:4 * sizeof(float) atIndex:1];
+        [encoder setFragmentBytes:color length:sizeof(color) atIndex:0];
+        [encoder setFragmentBytes:crop length:sizeof(crop) atIndex:1];
     }
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [encoder endEncoding];
@@ -208,9 +276,16 @@ static bool render(AHPlayerMetalSurface *s, uint64_t generation, id<MTLTexture> 
     return true;
 }
 
-bool ah_player_metal_draw_nv12(void *ptr, uint64_t generation, const AHPlayerImage *image) {
+bool ah_player_metal_draw(void *ptr, uint64_t generation, const AHLayer *base,
+                          const AHLayer *window, const AHRect *patches, size_t count) {
     @autoreleasepool {
         AHPlayerMetalSurface *s = (__bridge AHPlayerMetalSurface *)ptr;
+        if (window && (!base->rgba || !within(window->rect, base->rect))) return false;
+        if (base->rgba && !upload(s, base, false, patches, count)) return false;
+        if (window && window->rgba && !upload(s, window, true, NULL, 0)) return false;
+        const AHPlayerImage *image = (window ? window : base)->nv12;
+        if (!image)
+            return render(s, generation, base, window, window ? s->windowUpload : s->upload, nil);
         CVPixelBufferRef buffer = image->buffer;
         const MTLPixelFormat formats[] = {MTLPixelFormatR8Unorm, MTLPixelFormatRG8Unorm};
         CVMetalTextureRef views[2] = {NULL, NULL};
@@ -221,41 +296,10 @@ bool ah_player_metal_draw_nv12(void *ptr, uint64_t generation, const AHPlayerIma
         }
         id<MTLTexture> y = views[0] ? CVMetalTextureGetTexture(views[0]) : nil;
         id<MTLTexture> uv = views[1] ? CVMetalTextureGetTexture(views[1]) : nil;
-        float kr = 0.2126f, kb = 0.0722f; // BT.709
-        if (image->matrix == 601) { kr = 0.299f; kb = 0.114f; }
-        if (image->matrix == 2020) { kr = 0.2627f; kb = 0.0593f; }
-        const float color[] = {kr, kb, image->fullRange ? 255.f : 219.f, image->fullRange ? 255.f : 224.f};
-        const float crop[] = {image->x, image->y, image->width, image->height};
-        bool ok = y && uv && render(s, generation, y, uv, color, crop);
+        bool ok = y && uv && render(s, generation, base, window, y, uv);
         if (views[0]) CFRelease(views[0]);
         if (views[1]) CFRelease(views[1]);
         return ok;
-    }
-}
-
-// Only used for frames which started in CPU memory (e.g. OpenH264).
-bool ah_player_metal_draw(void *ptr, uint64_t generation, uint32_t width, uint32_t height,
-                          const uint8_t *rgba) {
-    @autoreleasepool {
-        AHPlayerMetalSurface *s = (__bridge AHPlayerMetalSurface *)ptr;
-        if (s->upload.width != width || s->upload.height != height) {
-            MTLTextureDescriptor *d = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                width:width height:height mipmapped:NO];
-            // replaceRegion requires CPU-accessible storage. Intel Macs cannot
-            // use shared textures, even on integrated GPUs.
-            d.storageMode = MTLStorageModeManaged;
-            if (@available(macOS 11.0, *)) {
-                if ([s->queue.device supportsFamily:MTLGPUFamilyApple7])
-                    d.storageMode = MTLStorageModeShared;
-            }
-            d.usage = MTLTextureUsageShaderRead;
-            s->upload = [s->queue.device newTextureWithDescriptor:d];
-            if (!s->upload) return false;
-        }
-        [s->upload replaceRegion:MTLRegionMake2D(0, 0, width, height)
-                     mipmapLevel:0 withBytes:rgba bytesPerRow:width * 4];
-        return render(s, generation, s->upload, nil, NULL, NULL);
     }
 }
 
@@ -275,6 +319,7 @@ void ah_player_metal_close(void *ptr) {
         detach();
     } else {
         s->upload = nil;
+        s->windowUpload = nil;
         if (s->cache) {
             CFRelease(s->cache);
             s->cache = NULL;

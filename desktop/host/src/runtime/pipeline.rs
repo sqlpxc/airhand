@@ -301,6 +301,9 @@ fn run(
     let mut cursor_pending = false;
     let mut last_frame: Option<Arc<Frame>> = None;
     let mut pacer = Pacer::new(settings.fps);
+    // Match the player's opt-in trace by (stream, seq). The capture slot
+    // advances independently: a gap here is not network packet loss.
+    let trace_frames = std::env::var_os("AIRHAND_FRAME_TRACE").as_deref() == Some("1".as_ref());
     // 码率估计属于会话（换显示器重建管线时接着用），画质设置里的码率是上限
     ctrl.flow
         .set_target(settings.bitrate_kbps, settings.adaptive);
@@ -456,6 +459,7 @@ fn run(
             std::thread::sleep(wait);
         }
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
+        let window_start = trace_frames.then(Instant::now);
         while !ctrl
             .flow
             .wait_window(settings.fps, &ctrl.stop.flag, Duration::from_millis(50))
@@ -545,8 +549,10 @@ fn run(
                 continue;
             }
         }
+        let encode_start = trace_frames.then(Instant::now);
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {
+                let encoded = trace_frames.then(Instant::now);
                 if ctrl.stop.cancelled() {
                     break;
                 }
@@ -592,8 +598,27 @@ fn run(
                     ctrl.flow.discard(seq);
                     break;
                 }
+                if let (Some(window), Some(begin), Some(end)) =
+                    (window_start, encode_start, encoded)
+                {
+                    info!(
+                        target: "airhand_frames", stream, seq, frame_seq, fresh, size,
+                        capture_us = header.capture_us, gpu = e.uses_gpu(),
+                        window_us = started.duration_since(window).as_micros() as u64,
+                        encode_us = end.duration_since(begin).as_micros() as u64,
+                        handoff_us = end.elapsed().as_micros() as u64,
+                        "host frame"
+                    );
+                }
             }
             Ok(None) => {
+                if let Some(begin) = encode_start {
+                    info!(
+                        target: "airhand_frames", stream, frame_seq, fresh,
+                        encode_us = begin.elapsed().as_micros() as u64,
+                        "host frame without packet"
+                    );
+                }
                 if force {
                     ctrl.force_key.store(true, Ordering::Release);
                 }

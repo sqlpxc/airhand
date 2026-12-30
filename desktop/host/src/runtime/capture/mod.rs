@@ -52,6 +52,8 @@ pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
 pub(crate) use dxgi::{Rotation, adapter_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
+#[cfg(target_os = "macos")]
+pub(crate) use sck::Nv12;
 
 /// 这个平台的画面不放在 GPU 上
 #[cfg(not(any(windows, target_os = "macos")))]

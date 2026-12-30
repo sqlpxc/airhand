@@ -96,7 +96,7 @@ Windows 的[设置 → 组件](../docs/usage.zh-CN.md#本机组件)按需管理 
 **GPU 零拷贝在这里特指解码图像不经过 CPU 读回、RGBA 转换和重新上传**，不是指省掉网络包拷贝、GPU 色彩转换或桌面合成。
 
 - Windows：Media Foundation 的 DXVA 纹理和 D3D11 翻转交换链共享设备。呈现线程保留样本租约，按纹理数组切片、裁切和色彩空间直接 `VideoProcessorBlt` 到后缓冲。RIV 的无损底图由 CPU 解码，更新时上传；视频窗口复用缓存的底图，在 GPU 合成。`AIRHAND_VIDEO_READBACK=1` 可强制使用 CPU 可读帧排障，不等于关闭硬件解码。
-- macOS：VideoToolbox 保留 NV12 `CVPixelBuffer`，用 `CVMetalTextureCache` 直接采样两平面。初始布局、窗口式 RIV 合成或 Metal 不可用时可走内存路径。
+- macOS：VideoToolbox 保留 NV12 `CVPixelBuffer`，用 `CVMetalTextureCache` 直接采样两平面。Metal 缓存 RIV 的无损底图，在同一次绘制中叠加视频窗口。只要没有漏掉底图更新，就只上传变化区域。初始布局或 Metal 不可用时可走内存路径。
 - Linux：GStreamer 优先硬件解码。原生 X11 上支持 GLMemory 时可走 `glcolorconvert` 和嵌入式 GL 视频表面。原生 Wayland 下，适应窗口的单屏远控或观看优先用 GPUI 下方的独立视频子表面。解码器和合成器都支持线性 NV12 时尝试 DMA-BUF；普通内存帧通过共享内存提交。硬件解码不等同于 GPU 直显。不支持时回退到 GPUI 图像，可设 `AIRHAND_VIDEO_READBACK=1` 强制使用回退路径。
 - H.264 可回退 OpenH264；AV1 Main 可回退 libaom，AV1 High 使用 libaom 软件解码。软件解码和 RIV 的无损桌面不是 GPU 零拷贝路径。性能数据及复现方法见 [Windows 播放基准](../docs/native-playback.md)。
 
@@ -105,6 +105,8 @@ Windows 默认使用 GPUI Fast 的 DirectComposition 图层，在视频上方绘
 桌面支持中英文、跟随系统/明暗主题、减少动态效果与工具栏偏好。网页仍使用 React / WebCodecs，手机仍使用 Compose / SwiftUI。Linux 的 `patches/notify-rust` 只实现 GPUI 所需的桌面通知接口，走已有的 GIO 会话总线；托盘另用 StatusNotifierItem。
 
 点击工具栏的帧率 / 延迟区域查看「网络与性能」：最近 30 秒 RTT、抖动、媒体接收速率、受损帧比例和路径探测结果。展开「帧统计与对时」可按流查看平均 / P95，区分收帧、实际原生提交、GPUI 交付、GL 入队和丢弃。跨机器采集时间用已校准的 Pong 估计，不是物理显示延迟；离线、缺少采集时间或时钟不可信时显示 `—`。仅需本地日志时可设置 `RUST_LOG=airhand_performance=debug`；逐帧诊断另需 `AIRHAND_FRAME_TRACE=1` 和 `RUST_LOG=airhand_frames=info`，不发送遥测。
+
+排查帧率时，可按 `stream` 和 `seq` 对照被控端的 `host frame` 与控制端的 `present`。被控端的 `frame_seq` 是采集槽序号，跳号表示取了更新的画面。`window_us` 是编码前等待发送窗口及取帧的耗时，`encode_us` 是编码耗时，`handoff_us` 包括编码后等待发送空间、打包和入队，不代表网络传输时间。`host frame without packet` 表示没有生成数据包，例如 RIV 判定画面不变。
 
 ## 验证
 
@@ -115,6 +117,12 @@ cargo test --locked --manifest-path desktop/Cargo.toml --workspace --exclude air
 cargo test --locked --manifest-path desktop/Cargo.toml -p airhand-host --lib
 cargo test --locked --manifest-path desktop/Cargo.toml -p airhand-updater --features runtime
 cargo test --locked -p airhand-terminal -p airhand-mobile
+```
+
+macOS 上可用以下命令测试 RIV 硬编。基准以 60 Hz 提供合成 NV12 画面，编码跟不上时只取最新帧，分别报告全屏、带黑边视频、视频窗口和窗口旁同时编辑时的出帧率、单帧耗时 P50 / P95。需要 Metal 和 HEVC 硬编，不读取真实桌面，不计采集、网络和播放时间。实际会话中 60 fps 是上限，静止画面不重复发帧。
+
+```sh
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-host --lib mac_riv_motion_bench -- --ignored --nocapture --test-threads=1
 ```
 
 启动独立的本机测试中转后，在仓库根目录运行共享的模拟被控端，无需采集真实桌面：

@@ -130,6 +130,39 @@ impl crate::Frame {
             }
             crate::Pixels::Cpu(_) => None,
             crate::Pixels::Gpu(frame) => frame.overlay_colors(overlay),
+            #[cfg(target_os = "macos")]
+            crate::Pixels::Desktop(d) => {
+                use crate::riv::Overlay as Window;
+                if (w as usize, h as usize) != (d.size.width(), d.size.height()) {
+                    return None;
+                }
+                let rgb = |rgba: &[u8], stride: u32, x: u32, y: u32| {
+                    let i = ((y * stride + x) * 4) as usize;
+                    [rgba[i], rgba[i + 1], rgba[i + 2]]
+                };
+                let desktop = |x, y| rgb(&d.background, w, x, y);
+                let Some((r, window)) = &d.video else {
+                    return Some(overlay.sample(w, h, desktop));
+                };
+                let sample = |pixel: &dyn Fn(u32, u32) -> [u8; 3]| {
+                    overlay.sample(w, h, |x, y| {
+                        if (r.left..r.right).contains(&(x as usize))
+                            && (r.top..r.bottom).contains(&(y as usize))
+                        {
+                            pixel(x - r.left as u32, y - r.top as u32)
+                        } else {
+                            desktop(x, y)
+                        }
+                    })
+                };
+                match window {
+                    Window::Rgba(bytes) => {
+                        Some(sample(&|x, y| rgb(bytes, (r.right - r.left) as u32, x, y)))
+                    }
+                    Window::Surface(frame) => frame.sample(sample),
+                    Window::Full => None,
+                }
+            }
             // Never map a decoder surface just for decorative blur.
             #[cfg(target_os = "linux")]
             crate::Pixels::Dma(_) => None,

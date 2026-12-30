@@ -24,6 +24,17 @@ pub(crate) fn video_mask(supported: impl Fn(Codec) -> bool) -> u8 {
         .fold(0, |mask, v| mask | VideoSet::only(v).bits())
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn mac_video_mask(hardware: impl Fn(Codec) -> bool) -> u8 {
+    let hevc = hardware(Codec::H265);
+    let av1 = hardware(Codec::AV1) || !(hevc || hardware(Codec::H264));
+    video_mask(|codec| match codec {
+        Codec::AV1 => av1,
+        Codec::H265 => hevc,
+        _ => true,
+    })
+}
+
 pub(crate) struct Decoder {
     gpu: bool,
     stream: Option<Stream>,
@@ -37,7 +48,11 @@ struct Stream {
     receiver: SurfaceReceiver<Overlay>,
     video: Option<StreamDecoder>,
     background: Option<(riv_hybrid::ScreenId, Arc<Vec<u8>>)>,
-    #[cfg(windows)]
+    // Metal keeps the latest picture for redisplay. Retain exactly one
+    // predecessor so the decoder can alternate canvases without deep copies.
+    #[cfg(target_os = "macos")]
+    spare: Option<Arc<Vec<u8>>>,
+    #[cfg(any(windows, target_os = "macos"))]
     revision: Option<Arc<Revision>>,
 }
 
@@ -45,20 +60,20 @@ struct Stream {
 pub(crate) enum Overlay {
     Full,
     Rgba(Arc<Vec<u8>>),
-    #[cfg(windows)]
-    Surface(crate::windows::GpuFrame),
+    #[cfg(any(windows, target_os = "macos"))]
+    Surface(crate::platform::GpuFrame),
 }
 
 // A transport refresh can reuse a session ID and tick. Use a fresh identity
 // for each changed snapshot, not the address of the reusable RGBA buffer.
 // A weak predecessor keeps neither old pixels nor a chain of revisions alive.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) struct Revision {
     base: std::sync::Weak<Self>,
     regions: Box<[riv_hybrid::Region]>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Revision {
     /// None means the destination missed a change and needs the full image.
     pub(crate) fn patches(self: &Arc<Self>, cached: &Arc<Self>) -> Option<&[riv_hybrid::Region]> {
@@ -72,15 +87,17 @@ impl Revision {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone)]
 pub(crate) struct Desktop {
+    #[cfg(target_os = "macos")]
+    pub(crate) size: Size,
     pub(crate) background: Arc<Vec<u8>>,
     pub(crate) revision: Arc<Revision>,
     pub(crate) video: Option<(riv_hybrid::Region, Overlay)>,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Desktop {
     pub(crate) fn into_rgba(self, width: u32) -> Result<Vec<u8>> {
         let mut rgba = Arc::unwrap_or_clone(self.background);
@@ -173,7 +190,9 @@ impl Decoder {
                 receiver: SurfaceReceiver::new(session),
                 video: None,
                 background: None,
-                #[cfg(windows)]
+                #[cfg(target_os = "macos")]
+                spare: None,
+                #[cfg(any(windows, target_os = "macos"))]
                 revision: None,
             };
             // A corrupt refresh must not replace the last good session.
@@ -217,8 +236,9 @@ impl Stream {
             // Even at unchanged dimensions a zero video base must decode
             // independently. A buffered picture cannot be used for this tick.
             let decoder = if reset {
-                self.video
-                    .insert(StreamDecoder::new(gpu && (cfg!(windows) || coded == size)))
+                self.video.insert(StreamDecoder::new(
+                    gpu && (cfg!(any(windows, target_os = "macos")) || coded == size),
+                ))
             } else {
                 self.video.as_mut().ok_or(io::ErrorKind::InvalidData)?
             };
@@ -233,7 +253,7 @@ impl Stream {
                 full = Some(frame);
                 Overlay::Full
             } else {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if let crate::Pixels::Gpu(surface) = frame.pixels {
                     return Ok((actual, Overlay::Surface(surface)));
                 }
@@ -249,9 +269,8 @@ impl Stream {
             return Ok(frame);
         }
 
-        // Only the last issued desktop is a valid patch target. Reuse its
-        // storage once the presenter has released it. A queued presentation,
-        // thumbnail or mirror remains immutable even when frames are skipped.
+        // A queued presentation, thumbnail or mirror remains immutable even
+        // when frames are skipped. Patch from the decoder's latest RGB.
         let screen = self
             .receiver
             .screen_update(self.background.as_ref().map(|(id, _)| *id))
@@ -261,8 +280,32 @@ impl Stream {
             None => Arc::new(vec![0; size.width() * size.height() * 4]),
         };
         if !screen.regions.is_empty() {
+            #[cfg(not(target_os = "macos"))]
+            let catch_up = &[][..];
+            #[cfg(target_os = "macos")]
+            let catch_up = if gpu && Arc::strong_count(&desktop) > 1 {
+                // The spare is exactly one revision behind `desktop`. Apply
+                // both sets of changes from the *current* RGB, never stale
+                // pixels. Do not copy a spare still leased to another reader.
+                let spare = self.spare.replace(desktop.clone());
+                if let Some(pixels) = spare.filter(|p| Arc::strong_count(p) == 1)
+                    && let Some(prev) = &self.revision
+                {
+                    desktop = pixels;
+                    if prev.regions.as_ref() == screen.regions {
+                        &[]
+                    } else {
+                        &prev.regions[..]
+                    }
+                } else {
+                    &[]
+                }
+            } else {
+                self.spare = None;
+                &[]
+            };
             let rgba = Arc::make_mut(&mut desktop);
-            for r in screen.regions {
+            for r in catch_up.iter().chain(screen.regions) {
                 let w = r.right - r.left;
                 // Full rows form a single contiguous span. Partial rows must
                 // not overwrite the unchanged pixels between them.
@@ -290,7 +333,7 @@ impl Stream {
         if self.receiver.video_region().is_none() {
             self.video = None;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if gpu {
             if self.revision.is_none() || !screen.regions.is_empty() {
                 self.revision = Some(Arc::new(Revision {
@@ -314,6 +357,8 @@ impl Stream {
                 height,
                 ticket: None,
                 pixels: crate::Pixels::Desktop(Box::new(Desktop {
+                    #[cfg(target_os = "macos")]
+                    size,
                     background: desktop,
                     revision: self.revision.as_ref().unwrap().clone(),
                     video,
@@ -385,6 +430,19 @@ mod tests {
         assert_eq!(video_mask(|_| true), VideoSet::ALL.bits());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_prefers_hardware_video_without_removing_explicit_software_av1() {
+        let old = mac_video_mask(|c| matches!(c, Codec::H264 | Codec::H265));
+        assert_eq!(old, (VideoSet::H264 | VideoSet::HEVC).bits());
+        assert_eq!(mac_video_mask(|_| true), VideoSet::ALL.bits());
+        assert_eq!(
+            mac_video_mask(|_| false),
+            (VideoSet::AV1 | VideoSet::H264).bits()
+        );
+        assert!(crate::supported(Codec::AV1));
+    }
+
     #[test]
     fn composite_rejects_empty_out_of_bounds_and_short_overlays() {
         let mut rgba = [0; 16];
@@ -429,7 +487,7 @@ mod tests {
         fn pixels(frame: &Frame) -> &[u8] {
             match &frame.pixels {
                 crate::Pixels::Cpu(pixels) => pixels,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 crate::Pixels::Desktop(d) => &d.background,
                 _ => panic!("not a lossless desktop"),
             }
@@ -459,7 +517,41 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_redisplay_reuses_the_previous_canvas_without_losing_a_patch() -> Result<()> {
+        let session = Session::new(7, Size::new(320, 256)?, 60, None)?;
+        let mut tx = Sender::new(session);
+        let mut rx = Decoder::new(true);
+        let mut rgb = vec![0; session.size().bytes()];
+        let mut next = |rgb: &[u8]| -> Result<Frame> {
+            let packet = tx.submit_framed(rgb, ROOM, false, &mut NoVideo)?.unwrap();
+            Ok(rx.decode(header(packet.key), &packet.data)?.unwrap())
+        };
+        let ptr = |f: &Frame| match &f.pixels {
+            crate::Pixels::Desktop(d) => d.background.as_ptr(),
+            _ => panic!("expected a desktop"),
+        };
+        let first = next(&rgb)?;
+        let first_ptr = ptr(&first);
+        rgb[0] = 42;
+        let second = next(&rgb)?;
+        assert_ne!(ptr(&second), first_ptr);
+        drop(first);
+        *rgb.last_mut().unwrap() = 81;
+        let third = next(&rgb)?;
+        assert_eq!(ptr(&third), first_ptr);
+        let third = third.snapshot_rgba()?;
+        assert_eq!(&third[..4], &[42, 0, 0, 255]);
+        assert_eq!(third.last_chunk::<4>().unwrap(), &[0, 0, 81, 255]);
+        assert_eq!(
+            second.into_rgba()?.last_chunk::<4>().unwrap(),
+            &[0, 0, 0, 255]
+        );
+        Ok(())
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn texture_patches_require_the_exact_previous_snapshot() -> Result<()> {
         let session = Session::new(7, Size::new(320, 256)?, 60, None)?;
@@ -605,6 +697,39 @@ mod tests {
         let mut exact = [0, 0, 0, 255].repeat(320 * 256);
         exact[0] = 73;
         assert_eq!(pixels(&mut rx, &reveal)?, exact);
+        #[cfg(target_os = "macos")]
+        {
+            // A native window must survive a desktop-only packet without
+            // being baked into the cached background or a held preview.
+            let mut native = Decoder::new(true);
+            native.decode(header(true), &key.data)?;
+            let frame = native.decode(header(false), &window.data)?.unwrap();
+            let crate::Pixels::Desktop(d) = &frame.pixels else {
+                panic!("missing Metal desktop");
+            };
+            assert!(d.video.is_some());
+            assert_eq!(&d.background[4 * corner..][..4], &[0, 0, 0, 255]);
+            let colors = frame
+                .overlay_colors(crate::overlay::Overlay {
+                    rect: [64, 128, 256, 128],
+                    view: [320, 256],
+                    radius: 0,
+                    grid: [2, 1],
+                })
+                .unwrap();
+            assert_eq!(&colors[..4], &[0, 0, 0, 255]);
+            assert!(colors[4] > 220);
+            let held = frame.preview();
+            let changed = native.decode(header(false), &edit.data)?.unwrap();
+            assert_eq!(changed.is_gpu(), frame.is_gpu());
+            let snapshot = changed.snapshot_rgba()?;
+            assert_eq!(&snapshot[..4], &[73, 0, 0, 255]);
+            assert!(snapshot[4 * corner] > 220);
+            assert_eq!(pixels(&mut native, &reveal)?, exact);
+            let held = held.into_rgba()?;
+            assert_eq!(&held[..4], &[0, 0, 0, 255]);
+            assert_eq!(&held[4..], &snapshot[4..]);
+        }
         Ok(())
     }
 
