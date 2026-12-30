@@ -9,8 +9,9 @@ use gpui_kit::{Context, Modifiers, Task, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyState, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_DOWN, VK_E, VK_F4, VK_I, VK_LEFT,
-    VK_LWIN, VK_MENU, VK_R, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_V,
+    GetAsyncKeyState, GetFocus, GetKeyState, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_D, VK_DOWN, VK_E,
+    VK_ESCAPE, VK_F4, VK_I, VK_L, VK_LEFT, VK_LWIN, VK_MENU, VK_R, VK_RIGHT, VK_RWIN, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP, VK_V,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -23,9 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::{Keyboard, shortcuts::Forwarding};
 
-// Never take the modifier itself: in particular the shell still sees Win+L,
-// and Ctrl+Alt+Del, Esc and all other unlisted keys are never intercepted.
-const KEYS: [(VIRTUAL_KEY, &str); 12] = [
+// Only the focused Mac session owns Win. Other sessions keep the original
+// allowlist. Bare Escape still pauses capture and Win+L stays local.
+const KEYS: [(VIRTUAL_KEY, &str); 15] = [
+    (VK_L, "KeyL"),
+    (VK_C, "KeyC"),
+    (VK_ESCAPE, "Escape"),
     (VK_D, "KeyD"),
     (VK_E, "KeyE"),
     (VK_R, "KeyR"),
@@ -99,6 +103,8 @@ struct Capture {
     hook: Cell<Option<HHOOK>>,
     failed: Cell<bool>,
     held: Cell<u16>,
+    mac_swap: Cell<Option<bool>>,
+    win: Cell<u8>,
     pending: RefCell<Vec<Shortcut>>,
     wake: async_channel::Sender<()>,
 }
@@ -109,6 +115,12 @@ pub(super) struct Lock {
 }
 
 impl Keyboard {
+    pub fn set_mac_shortcuts(&self, swap: Option<bool>) {
+        if let Forwarding::Active(lock) = &self.forwarding {
+            lock.capture.mac_swap.set(swap);
+        }
+    }
+
     pub fn lock_active(&self) -> bool {
         matches!(&self.forwarding, Forwarding::Active(lock) if lock.capture.active())
     }
@@ -137,6 +149,8 @@ impl Keyboard {
             hook: Cell::new(None),
             failed: Cell::new(false),
             held: Cell::new(0),
+            mac_swap: Cell::new(None),
+            win: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             wake,
         });
@@ -174,13 +188,27 @@ impl Keyboard {
 }
 
 impl Lock {
+    pub(super) fn win_down(&self) -> bool {
+        self.capture.win.get() != 0
+    }
+
     pub(super) fn failed(&self) -> bool {
         self.capture.failed.get()
     }
 
     pub(super) fn take(&self) -> Vec<Shortcut> {
         if self.capture.active() {
-            self.capture.pending.take()
+            let mut taps = self.capture.pending.take();
+            // Windows did not see Win-down. Handle Win+L locally outside
+            // the hook, never as a remote shortcut.
+            taps.retain(|tap| {
+                if tap.code == "KeyL" {
+                    let _ = unsafe { windows::Win32::System::Shutdown::LockWorkStation() };
+                    return false;
+                }
+                true
+            });
+            taps
         } else {
             Vec::new()
         }
@@ -200,6 +228,7 @@ impl Capture {
 
     fn stop(&self) {
         if let Some(hook) = self.hook.take() {
+            self.win.set(0);
             self.pending.borrow_mut().clear();
             unsafe {
                 let _ = UnhookWindowsHookEx(hook);
@@ -215,6 +244,21 @@ impl Capture {
         down: bool,
         pressed: impl Fn(VIRTUAL_KEY) -> bool,
     ) -> bool {
+        // A swallowed modifier is absent from Windows key state. Own both
+        // edges, including repeats, without sending any synthetic local keys.
+        if matches!(vk, VK_LWIN | VK_RWIN) {
+            let bit = if vk == VK_LWIN { 1 } else { 2 };
+            let old = self.win.get();
+            if old & bit == 0 && (!down || self.mac_swap.get().is_none() || pressed(vk)) {
+                return false;
+            }
+            let new = if down { old | bit } else { old & !bit };
+            if new != old {
+                self.win.set(new);
+                let _ = self.wake.try_send(());
+            }
+            return true;
+        }
         let Some(index) = KEYS.iter().position(|&(key, _)| key == vk) else {
             return false;
         };
@@ -235,10 +279,20 @@ impl Capture {
             control: pressed(VK_CONTROL),
             shift: pressed(VK_SHIFT),
             alt: pressed(VK_MENU),
-            platform: pressed(VK_LWIN) || pressed(VK_RWIN),
+            platform: self.win.get() != 0 || pressed(VK_LWIN) || pressed(VK_RWIN),
             function: false,
         };
-        if !allowed(vk, mods) {
+        let mac_chord = self.mac_swap.get().is_some_and(|swap| {
+            let command = if swap {
+                Modifiers::control()
+            } else {
+                Modifiers::command()
+            };
+            (vk == VK_ESCAPE && mods == (command | Modifiers::alt()))
+                || (vk == VK_C && !swap && mods == command)
+                || (vk == VK_L && self.win.get() != 0 && mods == Modifiers::command())
+        });
+        if !mac_chord && !allowed(vk, mods) {
             return false;
         }
         if self.pending.borrow().len() >= 8 || self.wake.is_closed() {
@@ -272,7 +326,13 @@ unsafe extern "system" fn filter(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 && capture.intercept(
                     VIRTUAL_KEY(key.vkCode as u16),
                     matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN),
-                    |vk| unsafe { GetKeyState(vk.0.into()) < 0 },
+                    |vk| unsafe {
+                        if capture.mac_swap.get().is_some() {
+                            GetAsyncKeyState(vk.0.into()) < 0
+                        } else {
+                            GetKeyState(vk.0.into()) < 0
+                        }
+                    },
                 )
             {
                 return LRESULT(1);
@@ -305,7 +365,7 @@ unsafe extern "system" fn window_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DELETE, VK_ESCAPE, VK_L};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_DELETE;
 
     #[test]
     fn only_allowlisted_nonsecure_chords_are_candidates() {
@@ -315,7 +375,10 @@ mod tests {
             assert!(!allowed(key, Modifiers::none()));
             assert!(!allowed(key, alt | win));
             assert!(!allowed(key, alt | Modifiers::control()));
-            assert_eq!(allowed(key, win), key != VK_F4);
+            assert_eq!(
+                allowed(key, win),
+                !matches!(key, VK_F4 | VK_ESCAPE | VK_C | VK_L)
+            );
             let horizontal = matches!(key, VK_LEFT | VK_RIGHT);
             assert_eq!(allowed(key, win | Modifiers::control()), horizontal);
             assert_eq!(allowed(key, win | Modifiers::shift()), horizontal);
@@ -339,6 +402,8 @@ mod tests {
             hook: Cell::new(None),
             failed: Cell::new(false),
             held: Cell::new(0),
+            mac_swap: Cell::new(None),
+            win: Cell::new(0),
             pending: RefCell::new(Vec::new()),
             wake,
         }
@@ -378,6 +443,51 @@ mod tests {
         keyboard.release();
         keyboard.resume_shortcuts();
         assert!(keyboard.shortcuts_unavailable());
+    }
+
+    #[test]
+    fn mac_capture_owns_win_until_both_sides_are_released() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let c = capture(wake);
+        assert!(!c.intercept(VK_LWIN, true, |_| false));
+        c.mac_swap.set(Some(false));
+        assert!(!c.intercept(VK_LWIN, false, |_| false));
+        for vk in [VK_LWIN, VK_LWIN, VK_RWIN] {
+            assert!(c.intercept(vk, true, |_| false));
+        }
+        assert!(c.intercept(VK_LWIN, false, |_| false));
+        assert!(c.intercept(VK_L, true, |_| false));
+        assert!(c.intercept(VK_L, false, |_| false));
+        assert_eq!(c.pending.take()[0].code, "KeyL");
+        assert!(c.intercept(VK_C, true, |_| false));
+        assert!(c.intercept(VK_C, false, |_| false));
+        assert!(c.intercept(VK_ESCAPE, true, |k| k == VK_MENU));
+        assert!(c.intercept(VK_RWIN, false, |_| false));
+        assert!(c.intercept(VK_ESCAPE, false, |_| false));
+        assert_eq!(c.win.get(), 0);
+        let taps = c.pending.take();
+        assert_eq!(taps.len(), 2);
+        assert_eq!(taps[0].mods, Modifiers::command());
+        assert_eq!(taps[1].mods, Modifiers::command() | Modifiers::alt());
+    }
+
+    #[test]
+    fn only_command_option_escape_is_forwarded_for_the_current_swap() {
+        let (wake, _rx) = async_channel::bounded(1);
+        let c = capture(wake);
+        for swap in [None, Some(false), Some(true)] {
+            c.mac_swap.set(swap);
+            for key in [VK_CONTROL, VK_LWIN] {
+                let pressed = |v| v == key || v == VK_MENU;
+                let expected = swap == Some(key == VK_CONTROL);
+                assert!(!c.intercept(VK_ESCAPE, true, |_| false));
+                assert!(!c.intercept(VK_ESCAPE, true, |v| pressed(v) || v == VK_SHIFT));
+                assert_eq!(c.intercept(VK_ESCAPE, true, pressed), expected);
+                assert_eq!(c.intercept(VK_ESCAPE, true, pressed), expected);
+                assert_eq!(c.intercept(VK_ESCAPE, false, |_| false), expected);
+                assert_eq!(c.pending.take().len(), usize::from(expected));
+            }
+        }
     }
 
     #[test]

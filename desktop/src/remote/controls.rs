@@ -467,6 +467,10 @@ impl Remote {
                 }
             } else {
                 self.keyboard.ensure_shortcuts(w, _cx, Self::shortcut_wake);
+                #[cfg(windows)]
+                self.keyboard.set_mac_shortcuts(
+                    (self.platform == Some(Platform::Mac)).then(|| self.swap_modifiers()),
+                );
             }
         } else if self.keyboard.locked() {
             self.keyboard.stop_lock();

@@ -765,6 +765,13 @@ impl Render for Popout {
             self.input.keyboard.ensure_shortcuts(w, cx, |this, w, cx| {
                 this.send(Event::Shortcuts, w, cx);
             });
+            #[cfg(windows)]
+            self.input
+                .keyboard
+                .set_mac_shortcuts(self.source.remote.upgrade().and_then(|owner| {
+                    let remote = owner.read(cx);
+                    (remote.platform == Some(Platform::Mac)).then(|| remote.swap_modifiers())
+                }));
         } else if self.input.keyboard.locked() {
             self.input.keyboard.stop_lock();
             cx.defer_in(w, |this, _, cx| this.release(cx));

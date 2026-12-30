@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn platform_keys_are_delivered_through_gpui() {
         let mut mods = Modifiers::command();
-        super::super::filter_platform(&mut mods, true);
+        Keyboard::default().filter_platform(&mut mods);
         assert!(mods.platform);
         assert!(!super::super::reserved(mods, Some("Space"), false));
         assert!(super::super::reserved(

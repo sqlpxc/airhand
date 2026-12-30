@@ -119,10 +119,15 @@ impl Keyboard {
             if repeat && !self.held.iter().any(|(code, _)| Some(*code) == mapped) {
                 return self.translate(events, options);
             }
-            // While locked, Win itself stays local. Don't reconstruct a
-            // secure chord through GPUI or the Ctrl/Win swap.
-            if self.locked() && reserved(key.modifiers, mapped, options.swap) {
-                return self.translate(events, options);
+            // Only trust Win held by the focused hook. Include it when
+            // checking secure chords after Ctrl/Command translation.
+            if self.locked() {
+                let mut mods = key.modifiers;
+                self.filter_platform(&mut mods);
+                if (cfg!(windows) && key.modifiers.platform) || reserved(mods, mapped, options.swap)
+                {
+                    return self.translate(events, options);
+                }
             }
         }
         let mut keys = self.key(key, down, options.swap);
@@ -140,7 +145,7 @@ impl Keyboard {
         options: KeyOptions,
     ) -> Vec<InputEvent> {
         let mut events = self.raw_shortcuts(options);
-        filter_platform(&mut mods, self.locked());
+        self.filter_platform(&mut mods);
         // On Linux the compositor can consume Super+Left but still send
         // GPUI both edges of Super. Forwarding that orphan tap opens the
         // remote Start menu. Outside a confirmed grab, wait for an actual
@@ -173,14 +178,31 @@ impl Keyboard {
         self.translate(events, options)
     }
 
+    fn filter_platform(&self, mods: &mut Modifiers) {
+        // raw_shortcuts synchronized the captured Win state before GPUI.
+        if cfg!(windows) && self.locked() {
+            mods.platform = self.mods.platform;
+        }
+    }
+
     fn raw_shortcuts(&mut self, options: KeyOptions) -> Vec<InputEvent> {
         #[cfg(windows)]
         if let shortcuts::Forwarding::Active(lock) = &self.forwarding {
             let mut events = Vec::new();
             // Flush before ordinary GPUI events too: a quick Alt-up must
             // follow the intercepted Tab even if the wake hasn't run yet.
+            let win = lock.win_down();
             for shortcut in lock.take() {
                 events.extend(self.shortcut(shortcut.code, shortcut.mods, options));
+            }
+            if win != self.mods.platform {
+                events.extend(self.modifiers(
+                    Modifiers {
+                        platform: win,
+                        ..self.mods
+                    },
+                    options.swap,
+                ));
             }
             return events;
         }
@@ -204,7 +226,7 @@ impl Keyboard {
 
     fn key(&mut self, key: &Keystroke, down: bool, swap: bool) -> Vec<InputEvent> {
         let mut mods = key.modifiers;
-        filter_platform(&mut mods, self.locked());
+        self.filter_platform(&mut mods);
         let modifier = match key.key.as_str() {
             "control" | "ctrl" => Some(&mut mods.control),
             "alt" | "option" => Some(&mut mods.alt),
@@ -308,16 +330,8 @@ impl Keyboard {
     }
 }
 
-// Only the Windows allowlist synthesizes taps out-of-band. Other backends
-// let GPUI deliver the complete chord, including Command or Super.
-fn filter_platform(mods: &mut Modifiers, locked: bool) {
-    if cfg!(windows) && locked {
-        mods.platform = false;
-    }
-}
-
 fn reserved(mods: Modifiers, code: Option<&str>, swap: bool) -> bool {
-    mods.platform && (cfg!(windows) || code == Some("KeyL"))
+    mods.platform && code == Some("KeyL")
         || (mods.control || swap && mods.platform) && mods.alt && code == Some("Delete")
         || mods.control && mods.platform && code == Some("KeyQ")
         || swap && mods.control && code == Some("KeyL")
