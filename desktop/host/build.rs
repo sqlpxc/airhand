@@ -35,14 +35,17 @@ fn main() {
             // 防窥模式盖在本机显示器上的黑窗口（见 src/runtime/virtual_display/curtain.rs）
             let curtain = "src/runtime/virtual_display/curtain.m";
             let annotation = "src/runtime/annotation/macos.m";
+            let force_quit = "src/runtime/input/force_quit.m";
             println!("cargo:rerun-if-changed={curtain}");
             println!("cargo:rerun-if-changed={annotation}");
+            println!("cargo:rerun-if-changed={force_quit}");
             cc::Build::new()
                 .std("gnu11")
                 .flag("-fobjc-arc")
                 .flag("-fblocks")
                 .file(curtain)
                 .file(annotation)
+                .file(force_quit)
                 .compile("airhand_curtain");
             awdl_helper();
             for framework in [

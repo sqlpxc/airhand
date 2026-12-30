@@ -3,6 +3,11 @@
 //! 虚拟键码对应的是**物理按键位置**（与 Windows 扫描码、Linux evdev 键码一样），
 //! 远端的键盘布局和输入法照常工作。
 
+use std::collections::HashSet;
+use std::sync::{Arc, Weak};
+
+const ESCAPE: u16 = 0x35;
+
 /// 修饰键：在事件的 flags 里体现，按下 / 抬起时系统生成 FlagsChanged 事件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modifier {
@@ -67,7 +72,7 @@ pub fn lookup(code: &str) -> Option<u16> {
         "Space" => 0x31,
         "Backquote" => 0x32,
         "Backspace" => 0x33, // kVK_Delete
-        "Escape" => 0x35,
+        "Escape" => ESCAPE,
         "MetaRight" | "OSRight" => 0x36,
         "MetaLeft" | "OSLeft" => 0x37,
         "ShiftLeft" => 0x38,
@@ -156,6 +161,50 @@ pub fn modifier(keycode: u16) -> Option<(Modifier, bool)> {
     })
 }
 
+/// 只接管 ⌘⌥Esc 的 Esc，不改变其他按键的注入和松键逻辑。
+#[derive(Default)]
+pub struct ForceQuit {
+    held: bool,
+    pending: Option<Arc<()>>,
+}
+
+impl ForceQuit {
+    pub fn intercept(
+        &mut self,
+        kc: u16,
+        down: bool,
+        pressed: &HashSet<u16>,
+        open: impl FnOnce(Weak<()>) -> bool,
+    ) -> bool {
+        if kc != ESCAPE {
+            return false;
+        }
+        // 修饰键先松开也不能把这次 Esc 的重复或抬起发给前台应用。
+        if self.held {
+            self.held = down;
+            return true;
+        }
+        if !down {
+            return false;
+        }
+        let (mut command, mut option) = (false, false);
+        for &key in pressed {
+            match modifier(key) {
+                Some((Modifier::Command, _)) => command = true,
+                Some((Modifier::Option, _)) => option = true,
+                _ => return false, // 包括先按住普通 Esc 再加修饰键
+            }
+        }
+        if !command || !option {
+            return false;
+        }
+        // 工作队列只拿弱引用：不重复排队，ReleaseAll 或断开时未执行的点击作废。
+        let owner = self.pending.get_or_insert_with(Arc::default);
+        self.held = Arc::weak_count(owner) != 0 || open(Arc::downgrade(owner));
+        self.held
+    }
+}
+
 /// 真实键盘上这些键的事件带有"数字小键盘" / "功能键"标志，部分程序据此区分按键。
 pub fn extra_flags(keycode: u16) -> u64 {
     const NUMERIC_PAD: u64 = 0x0020_0000;
@@ -183,6 +232,50 @@ pub fn extra_flags(keycode: u16) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn force_quit_only_intercepts_the_exact_chord() {
+        let mut quit = ForceQuit::default();
+        let pass = |_| panic!("不应请求打开窗口");
+        let mut keys = HashSet::from([lookup("MetaLeft").unwrap()]);
+        assert!(!quit.intercept(lookup("KeyQ").unwrap(), true, &keys, pass));
+        assert!(!quit.intercept(ESCAPE, true, &keys, pass));
+        keys.insert(lookup("AltLeft").unwrap());
+        for extra in ["ShiftLeft", "ControlRight", "Fn", "KeyA", "Escape"] {
+            keys.insert(lookup(extra).unwrap());
+            assert!(!quit.intercept(ESCAPE, true, &keys, pass));
+            keys.remove(&lookup(extra).unwrap());
+        }
+        // 没有辅助功能权限，整次按键仍走 CGEvent。
+        assert!(!quit.intercept(ESCAPE, true, &keys, |_| false));
+        assert!(!quit.intercept(ESCAPE, false, &keys, pass));
+        for command in ["MetaLeft", "MetaRight"] {
+            for option in ["AltLeft", "AltRight"] {
+                let keys = HashSet::from([lookup(command).unwrap(), lookup(option).unwrap()]);
+                assert!(quit.intercept(ESCAPE, true, &keys, |_| true));
+                assert!(quit.intercept(ESCAPE, true, &keys, pass));
+                assert!(quit.intercept(ESCAPE, false, &HashSet::new(), pass));
+            }
+        }
+    }
+
+    #[test]
+    fn force_quit_deduplicates_and_cancels_pending_menu_work() {
+        let keys = HashSet::from([lookup("MetaLeft").unwrap(), lookup("AltLeft").unwrap()]);
+        let mut quit = ForceQuit::default();
+        let mut pending = Weak::new();
+        assert!(quit.intercept(ESCAPE, true, &keys, |job| {
+            pending = job;
+            true
+        }));
+        assert!(quit.intercept(ESCAPE, false, &keys, |_| unreachable!()));
+        assert!(pending.upgrade().is_some(), "正常松键不取消请求");
+        assert!(quit.intercept(ESCAPE, true, &keys, |_| panic!("重复排队")));
+        quit = ForceQuit::default(); // ReleaseAll
+        assert!(pending.upgrade().is_none());
+        assert!(!quit.intercept(ESCAPE, true, &HashSet::new(), |_| unreachable!()));
+        assert!(quit.intercept(ESCAPE, true, &keys, |_| true));
+    }
 
     #[test]
     fn common_keys() {

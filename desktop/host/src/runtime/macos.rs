@@ -72,7 +72,12 @@ pub fn screen_allowed() -> bool {
 
 /// 能否注入键盘和鼠标事件
 pub fn input_allowed() -> bool {
-    unsafe { AXIsProcessTrusted() != 0 || CGPreflightPostEventAccess() }
+    accessibility_allowed() || unsafe { CGPreflightPostEventAccess() }
+}
+
+/// 仅有发送 CGEvent 的权限不代表可以访问其他应用的辅助功能元素。
+pub fn accessibility_allowed() -> bool {
+    unsafe { AXIsProcessTrusted() != 0 }
 }
 
 /// 等 AppKit 处理完启动事件再请求。部分系统上只调 CGRequestScreenCaptureAccess

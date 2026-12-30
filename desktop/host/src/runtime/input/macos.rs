@@ -8,9 +8,13 @@
 //!   `curtain`）。
 
 use std::collections::HashSet;
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use block2::{DynBlock, RcBlock};
+use dispatch2::{DispatchQoS, DispatchQueue, GlobalQueueIdentifier};
+use objc2::runtime::Bool;
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
@@ -18,8 +22,46 @@ use objc2_core_graphics::{
 };
 use tracing::warn;
 
-use super::mackeys::{self, Modifier};
+use super::mackeys::{self, ForceQuit, Modifier};
 use crate::runtime::macos::{self, Display};
+
+unsafe extern "C" {
+    fn ah_show_force_quit(remaining: &DynBlock<dyn Fn(Bool) -> f32>) -> i32;
+}
+
+/// 模拟的 ⌘⌥Esc 不一定能打开系统窗口。让访达打开苹果菜单里的“强制退出…”。
+fn show_force_quit(active: Weak<()>, start: Instant) -> i32 {
+    // 所有 AX 查询共用一秒。访达响应期间可能已断开、切到仅观看或锁屏。
+    let remaining = RcBlock::new(move |press: Bool| {
+        if (press.as_bool() && macos::screen_locked() != Some(false)) || active.strong_count() == 0
+        {
+            return 0.0;
+        }
+        1.0 - start.elapsed().as_secs_f32()
+    });
+    unsafe { ah_show_force_quit(&remaining) }
+}
+
+fn request_force_quit(active: Weak<()>) -> bool {
+    if !macos::accessibility_allowed() {
+        return false; // 只有 CGEvent 权限时仍按原样发键
+    }
+    // 不能等访达响应才松开修饰键。
+    let start = Instant::now();
+    DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(
+        DispatchQoS::UserInitiated,
+    ))
+    .exec_async(move || {
+        if active.strong_count() == 0 || macos::screen_locked() != Some(false) {
+            return;
+        }
+        let ax_error = show_force_quit(active, start);
+        if ax_error != 0 {
+            warn!(ax_error, "Finder didn't confirm the Force Quit menu action");
+        }
+    });
+    true
+}
 
 /// 浏览器滚轮的单位：1 像素 ≈ 1.2（见控制端 session.ts），120 = 一格
 const UNITS_PER_PIXEL: f64 = 1.2;
@@ -94,6 +136,7 @@ pub struct MacInjector {
     source: Option<Source>,
     /// 按下的键（虚拟键码）
     keys: HashSet<u16>,
+    force_quit: ForceQuit,
     buttons: HashSet<MouseButton>,
     /// Caps Lock 的锁定状态
     caps: bool,
@@ -135,6 +178,12 @@ impl MacInjector {
                     let Some(kc) = mackeys::lookup(code) else {
                         continue;
                     };
+                    if self
+                        .force_quit
+                        .intercept(kc, *down, &self.keys, request_force_quit)
+                    {
+                        continue;
+                    }
                     let repeat = if *down {
                         !self.keys.insert(kc)
                     } else if self.keys.remove(&kc) {
@@ -160,6 +209,7 @@ impl MacInjector {
     }
 
     pub fn release_all(&mut self) {
+        self.force_quit = ForceQuit::default();
         // 先抬起普通键，再抬起修饰键（修饰键抬起时 flags 跟着清掉）
         let mut keys: Vec<u16> = self.keys.iter().copied().collect();
         keys.sort_by_key(|&k| mackeys::modifier(k).is_some());
@@ -537,6 +587,17 @@ mod tests {
             let mask = modifier_mask(kc).unwrap();
             assert_eq!(modifier_flags(m, right) & mask, mask, "{kc:#x}");
         }
+    }
+
+    /// 需要“辅助功能”权限和已登录的桌面。只打开系统窗口，手动确认后按 Esc 关闭。
+    #[test]
+    #[ignore]
+    fn mac_show_force_quit() {
+        let owner = std::sync::Arc::new(());
+        assert_eq!(
+            show_force_quit(std::sync::Arc::downgrade(&owner), Instant::now()),
+            0
+        );
     }
 
     /// 需要"辅助功能"权限：把鼠标移到主显示器中心，然后恢复原位置。

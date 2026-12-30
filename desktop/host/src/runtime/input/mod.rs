@@ -9,7 +9,7 @@ pub(super) mod eis;
 mod evdev;
 #[cfg(windows)]
 mod keymap;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod mackeys;
 #[cfg(target_os = "macos")]
 mod macos;
