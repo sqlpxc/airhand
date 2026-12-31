@@ -184,8 +184,9 @@ pub fn check_desktop_user() -> Result<()> {
     use windows::Win32::Security::{
         CheckTokenMembership, CreateWellKnownSid, DuplicateToken, GetTokenInformation,
         IsWellKnownSid, PSID, SECURITY_MAX_SID_SIZE, SecurityIdentification, TOKEN_DUPLICATE,
-        TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
-        WinInteractiveSid, WinLocalSystemSid, WinMediumLabelSid, WinServiceSid,
+        TOKEN_ELEVATION, TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        TokenElevation, TokenElevationType, TokenElevationTypeDefault, TokenIntegrityLevel,
+        WinHighLabelSid, WinInteractiveSid, WinLocalSystemSid, WinMediumLabelSid, WinServiceSid,
     };
     use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows::Win32::System::Threading::{
@@ -218,9 +219,31 @@ pub fn check_desktop_user() -> Result<()> {
             size_of_val(&elevation) as u32,
             &mut len,
         )?;
-        ensure!(elevation.TokenIsElevated == 0, "elevated process");
+        // UAC 关闭时（内置 Administrator、EnableLUA=0）令牌没有提权边界：
+        // ElevationTypeDefault 表示没有链接令牌，高完整性是登录后的默认，
+        // 不是越界；ElevationTypeFull 才说明是普通管理员通过 UAC 提权得到的令牌。
+        let mut elevation_type = TOKEN_ELEVATION_TYPE::default();
+        GetTokenInformation(
+            *token,
+            TokenElevationType,
+            Some((&raw mut elevation_type).cast()),
+            size_of_val(&elevation_type) as u32,
+            &mut len,
+        )?;
+        let no_uac_boundary =
+            elevation.TokenIsElevated != 0 && elevation_type == TokenElevationTypeDefault;
+        ensure!(
+            elevation.TokenIsElevated == 0 || no_uac_boundary,
+            "You opened Airhand with administrator rights. Close it, then open it normally (double-click the icon)."
+        );
+        if no_uac_boundary {
+            // 装在用户可写目录的副本仍会被启动时的 check_entry 拒绝
+            // （见 desktop/src/startup.rs）。
+            tracing::warn!("elevated token without a linked token: continuing as the built-in administrator");
+        }
 
-        // 只允许普通的中完整性令牌，排除高完整性、SYSTEM 和 UIAccess。
+        // 普通登录只允许中完整性令牌，排除高完整性、SYSTEM 和 UIAccess；
+        // 没有 UAC 边界的账户登录令牌本身就是高完整性（中完整性也接受，兜底）。
         #[repr(C)]
         struct Level {
             label: TOKEN_MANDATORY_LABEL,
@@ -234,10 +257,10 @@ pub fn check_desktop_user() -> Result<()> {
             size_of::<Level>() as u32,
             &mut len,
         )?;
-        ensure!(
-            IsWellKnownSid(level.label.Label.Sid, WinMediumLabelSid).as_bool(),
-            "not medium integrity"
-        );
+        let sid = level.label.Label.Sid;
+        let integrity_ok = IsWellKnownSid(sid, WinMediumLabelSid).as_bool()
+            || (no_uac_boundary && IsWellKnownSid(sid, WinHighLabelSid).as_bool());
+        ensure!(integrity_ok, "unsupported process integrity level");
 
         // CheckTokenMembership 需要模拟令牌，显式复制进程令牌，而不是传 None。
         let mut copy = HANDLE::default();
