@@ -488,6 +488,8 @@ impl Hub {
         let Some(target) = self.selected(cx).cloned() else {
             return;
         };
+        // 窗口几何随设备一起清除（仅在删除成功后）。
+        let remembered = target.host_key.clone();
         self.confirming_removal = false;
         self.power.clear();
         let page = self.page.clone();
@@ -500,10 +502,14 @@ impl Hub {
             let result = task.await;
             let _ = this.update_in(cx, |hub, w, cx| {
                 match result {
-                    Ok(()) if hub.page == page && hub.selected(cx).is_none() => {
-                        hub.select(Page::Quick, w, cx);
+                    Ok(()) => {
+                        if let Some(key) = remembered.as_deref() {
+                            preferences::forget_geometry(key, cx);
+                        }
+                        if hub.page == page && hub.selected(cx).is_none() {
+                            hub.select(Page::Quick, w, cx);
+                        }
                     }
-                    Ok(()) => {}
                     Err(error) => {
                         hub.notice = Some(format!(
                             "{} {error:#}",

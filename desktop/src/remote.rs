@@ -20,6 +20,7 @@ use crate::controller::{Connection, Controller};
 use crate::input::{self, Keyboard};
 use crate::launch::{self, ConnectionMode, SessionLaunch};
 use crate::playback::{Media, SessionUpdate, Surface};
+use crate::preferences::WindowGeometry;
 use crate::terminal::{self, Terminal};
 use crate::ui::*;
 use crate::video_quality;
@@ -121,6 +122,8 @@ pub struct Remote {
     host_notices: notices::HostNotices,
     performance: performance::Report,
     waiting: bool,
+    // 该设备最近一次普通态窗口几何（host_key, geometry），关闭时落盘。
+    geometry: Option<(String, WindowGeometry)>,
 }
 
 impl Remote {
@@ -176,6 +179,7 @@ impl Remote {
                     term.measure_window(window, cx);
                 }
                 this.schedule_stream_fit(window, cx);
+                this.track_geometry(window);
             }),
             cx.observe_window_visibility(window, |this, visibility, w, _| {
                 if !this.selected {
@@ -222,7 +226,7 @@ impl Remote {
         .detach();
         // Closing through the window manager bypasses the disconnect button.
         // Revoke captures and outputs before the network task finishes.
-        cx.on_release(|this, _| {
+        cx.on_release(|this, cx| {
             this.release();
             this.stop_sharing();
             this.stop_screen();
@@ -231,6 +235,10 @@ impl Remote {
                 for stream in 0..MAX_STREAMS {
                     media.stop_decoder(stream);
                 }
+            }
+            // 窗口关闭即落盘该设备的窗口几何（仅已配对设备）。
+            if let Some((key, geometry)) = this.geometry.take() {
+                crate::preferences::save_geometry(&key, geometry, cx);
             }
         })
         .detach();
@@ -285,6 +293,7 @@ impl Remote {
             host_notices: Default::default(),
             performance: Default::default(),
             waiting: false,
+            geometry: None,
         };
         this.bind_window(window, cx);
         this.connect(None, false, window, cx);
@@ -305,6 +314,37 @@ impl Remote {
                 .update(cx, |_, w, cx| view.update(cx, |s, cx| update(s, w, cx)))
                 .ok()
         })
+    }
+
+    /// 跟踪普通态窗口几何；全屏中不更新，避免把全屏 bounds 写进记忆。
+    fn track_geometry(&mut self, window: &Window) {
+        // tab 窗口里多个会话共享一个窗口，几何由 Tabs 窗口级统一跟踪。
+        if self.tabs.is_some() {
+            return;
+        }
+        // 未配对设备（无 host_key）不记忆，与 Keymaps 同一安全约定。
+        let Some(key) = self.launch.device.host_key.clone() else {
+            return;
+        };
+        if window.is_fullscreen() {
+            return;
+        }
+        // Maximized 变体的 bounds 即恢复态几何，各平台语义一致。
+        let (WindowBounds::Windowed(bounds) | WindowBounds::Maximized(bounds)) =
+            window.window_bounds()
+        else {
+            return;
+        };
+        let geometry = WindowGeometry {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+            maximized: window.is_maximized(),
+        };
+        if geometry.valid() {
+            self.geometry = Some((key, geometry));
+        }
     }
 
     pub fn reusable(&self, device: &airhand_profile::Device, mode: ConnectionMode) -> bool {

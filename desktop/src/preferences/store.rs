@@ -11,14 +11,17 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::{oneshot, watch};
 
 use super::Appearance;
+use super::geometry::{Geometries, WindowGeometry};
 use crate::input::mapping::Keymaps;
 use crate::{remote::Toolbar, ui::SavedSize};
 
 const SETTINGS: &str = "settings.json";
 const WINDOW: &str = "window.json";
 const KEYMAPS: &str = "keymaps.json";
+const WINDOWS: &str = "windows.json";
 const KEYMAP_LIMIT: u64 = 1024 * 1024;
 const JSON_LIMIT: u64 = 64 * 1024;
+const GEOMETRY_LIMIT: u64 = 64 * 1024;
 
 type Job = Box<dyn FnOnce(&DesktopPaths) + Send>;
 
@@ -136,6 +139,47 @@ pub(super) fn save_keymaps(paths: &DesktopPaths, before: &Keymaps, after: &Keyma
     write_atomic(&paths.preferences.join(KEYMAPS), &bytes)
 }
 
+// 会话窗口几何按设备记忆；损坏的文件绝不能阻止连接或覆盖外观。
+pub(super) fn geometries(paths: &DesktopPaths) -> Result<Geometries> {
+    let saved: Geometries = json(read_regular(
+        &paths.preferences.join(WINDOWS),
+        GEOMETRY_LIMIT,
+    )?)?
+    .unwrap_or_default();
+    saved.validate().map_err(anyhow::Error::msg)?;
+    Ok(saved)
+}
+
+// 锁内读-改-写：两个会话窗口同时关闭时各自的保存不会互相覆盖。
+pub(super) fn save_geometry(
+    paths: &DesktopPaths,
+    host_key: &str,
+    geometry: WindowGeometry,
+) -> Result<()> {
+    let dir = &paths.preferences;
+    let _guard = lock_directory(dir)?;
+    let mut saved = geometries(paths)?;
+    saved.devices.insert(host_key.to_owned(), geometry);
+    saved.validate().map_err(anyhow::Error::msg)?;
+    let bytes = serde_json::to_vec(&saved)?;
+    ensure!(
+        bytes.len() as u64 <= GEOMETRY_LIMIT,
+        "too many remembered windows"
+    );
+    write_atomic(&dir.join(WINDOWS), &bytes)
+}
+
+// 删除设备时同步清除其窗口几何记忆。
+pub(super) fn forget_geometry(paths: &DesktopPaths, host_key: &str) -> Result<()> {
+    let dir = &paths.preferences;
+    let _guard = lock_directory(dir)?;
+    let mut saved = geometries(paths)?;
+    if saved.devices.remove(host_key).is_none() {
+        return Ok(());
+    }
+    write_atomic(&dir.join(WINDOWS), &serde_json::to_vec(&saved)?)
+}
+
 pub(super) fn load_or_create(paths: &DesktopPaths) -> Result<Settings> {
     let dir = &paths.preferences;
     let _guard = lock_directory(dir)?;
@@ -194,6 +238,7 @@ pub(super) fn reset(paths: &DesktopPaths) -> Result<Settings> {
     let defaults = Settings::defaults();
     defaults.save(dir)?;
     remove(&dir.join(WINDOW))?;
+    remove(&dir.join(WINDOWS))?;
     Ok(defaults)
 }
 
@@ -370,5 +415,43 @@ mod tests {
         worker.shutdown().await;
         reset.await.unwrap().unwrap();
         assert_eq!(load_or_create(&p).unwrap().appearance.theme, Theme::System);
+    }
+
+    #[test]
+    fn geometries_round_trip_and_reset_clears_them() {
+        let root = tempfile::tempdir().unwrap();
+        let p = DesktopPaths::isolated(root.path()).unwrap();
+        load_or_create(&p).unwrap();
+        let key = "a".repeat(64);
+        let geometry: WindowGeometry = serde_json::from_str(
+            r#"{"x":120.0,"y":60.0,"width":1280.0,"height":800.0,"maximized":true}"#,
+        )
+        .unwrap();
+        save_geometry(&p, &key, geometry).unwrap();
+        assert_eq!(geometries(&p).unwrap().devices[&key], geometry);
+        let other = "b".repeat(64);
+        save_geometry(
+            &p,
+            &other,
+            WindowGeometry {
+                x: 0.,
+                y: 0.,
+                width: 1024.,
+                height: 768.,
+                maximized: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(geometries(&p).unwrap().devices.len(), 2);
+        forget_geometry(&p, &key).unwrap();
+        assert!(!geometries(&p).unwrap().devices.contains_key(&key));
+        // 损坏的几何文件不被新保存覆盖，与 keymaps 同一约定。
+        let file = p.preferences.join(WINDOWS);
+        write_atomic(&file, b"{").unwrap();
+        assert!(geometries(&p).is_err());
+        assert!(save_geometry(&p, &key, geometry).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"{");
+        reset(&p).unwrap();
+        assert!(!file.exists());
     }
 }

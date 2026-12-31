@@ -1,8 +1,10 @@
 //! Console appearance is personal, even when the host is a system service.
 //! Only the update policy belongs to the installation.
 
+mod geometry;
 mod store;
 mod updates;
+pub(crate) use geometry::{Geometries, WindowGeometry};
 pub(crate) use store::Worker;
 
 use airhand_host::{
@@ -64,6 +66,8 @@ struct State {
     appearance: Appearance,
     unsaved: bool,
     size: Option<SavedSize>,
+    // 按设备记住的会话窗口几何（键为主机公钥）。
+    geometries: Arc<Geometries>,
     generation: u64,
     resetting: bool,
     // Replace only the feedback task, never the already queued transaction.
@@ -88,12 +92,20 @@ impl Worker {
                 store::load_or_create(paths),
                 store::load_size(paths),
                 store::keymaps(paths),
+                store::geometries(paths),
             )
         });
         cx.spawn(async move |cx| {
-            let (saved, size, maps) = load
+            let (saved, size, maps, windows) = load
                 .await
-                .unwrap_or_else(|e| (Err(e.into()), None, Ok(Keymaps::default())));
+                .unwrap_or_else(|e| {
+                    (
+                        Err(e.into()),
+                        None,
+                        Ok(Keymaps::default()),
+                        Ok(Geometries::default()),
+                    )
+                });
             let unsaved = saved.is_err();
             let saved = saved.unwrap_or_else(|_| {
                 tracing::warn!("could not open UI preferences");
@@ -110,6 +122,11 @@ impl Worker {
                     appearance: saved.appearance,
                     unsaved,
                     size,
+                    // 损坏的几何文件不阻塞启动，与 keymaps 一致。
+                    geometries: Arc::new(windows.unwrap_or_else(|_| {
+                        tracing::warn!("could not open window geometries");
+                        Geometries::default()
+                    })),
                     generation: 0,
                     resetting: false,
                     appearance_save: None,
@@ -158,6 +175,56 @@ pub fn save_toolbar(toolbar: Toolbar, cx: &mut App, failed: impl FnOnce(&mut App
     cx.global_mut::<State>().toolbar_save = Some(feedback);
 }
 
+/// 按设备取记住的会话窗口几何；越屏位置由调用方回退居中。
+pub fn geometry(host_key: Option<&str>, cx: &App) -> Option<WindowGeometry> {
+    let geometry = cx
+        .global::<State>()
+        .geometries
+        .devices
+        .get(host_key?)
+        .copied()?;
+    geometry.valid().then_some(geometry)
+}
+
+/// 会话窗口关闭时记住其几何；重置中或非法几何直接丢弃。
+pub fn save_geometry(host_key: &str, geometry: WindowGeometry, cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    // 非有限浮点会让 serde_json 序列化失败，必须先挡掉。
+    if state.resetting || !geometry.valid() {
+        return;
+    }
+    let mut next = (*state.geometries).clone();
+    // 与 Keymaps 相同的 128 台设备上限；已满时只更新已知设备。
+    if !next.devices.contains_key(host_key) && next.devices.len() >= 128 {
+        return;
+    }
+    next.devices.insert(host_key.to_owned(), geometry);
+    state.geometries = Arc::new(next);
+    let key = host_key.to_owned();
+    drop(state.worker.submit(move |paths| {
+        if let Err(e) = store::save_geometry(paths, &key, geometry) {
+            tracing::warn!("could not save window geometry: {e:#}");
+        }
+    }));
+}
+
+/// 删除设备时同步清除其窗口几何记忆。
+pub fn forget_geometry(host_key: &str, cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    if !state.geometries.devices.contains_key(host_key) {
+        return;
+    }
+    let mut next = (*state.geometries).clone();
+    next.devices.remove(host_key);
+    state.geometries = Arc::new(next);
+    let key = host_key.to_owned();
+    drop(state.worker.submit(move |paths| {
+        if let Err(e) = store::forget_geometry(paths, &key) {
+            tracing::warn!("could not forget window geometry: {e:#}");
+        }
+    }));
+}
+
 pub fn resetting(cx: &App) -> bool {
     cx.global::<State>().resetting
 }
@@ -201,6 +268,7 @@ pub fn reset(cx: &mut App) -> Task<Result<()>> {
             state.appearance = defaults.appearance;
             state.unsaved = false;
             state.size = None;
+            state.geometries = Arc::new(Geometries::default());
             cx.set_global(defaults.toolbar);
             defaults.appearance.apply(cx);
             Ok(())

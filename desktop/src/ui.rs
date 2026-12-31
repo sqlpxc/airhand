@@ -1,5 +1,6 @@
 use airhand_link::{Problem, ServerState};
 use airhand_proto::handshake::ExtensionResolution;
+use crate::preferences::WindowGeometry;
 use gpui_kit::component::{
     Icon, TitleBar,
     button::{Button, ButtonVariants},
@@ -506,6 +507,25 @@ pub fn window(title: &str, width: f32, height: f32, cx: &App) -> WindowOptions {
         app_id: Some(airhand_host::config::BUNDLE_ID.into()),
         ..TitleBar::window_options()
     }
+}
+
+/// 会话窗口选项：优先恢复该设备上次关闭时记住的几何。
+pub fn session_window(title: &str, geometry: Option<WindowGeometry>, cx: &App) -> WindowOptions {
+    let mut options = window(title, 1120., 720., cx);
+    // 越屏位置（显示器被拔）或无记录时回退默认的 1120x720 居中。
+    if let Some(geometry) = geometry.filter(|g| g.on_screen(cx)) {
+        let bounds = Bounds::new(
+            point(px(geometry.x), px(geometry.y)),
+            size(px(geometry.width), px(geometry.height)),
+        );
+        // Maximized 变体以最大化打开，其 bounds 即普通态几何。
+        options.window_bounds = Some(if geometry.maximized {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        });
+    }
+    options
 }
 
 /// Logical height shared by the title bar, video viewport and input mapping.
