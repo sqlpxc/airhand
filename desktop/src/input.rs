@@ -1,6 +1,9 @@
 //! Translate GPUI input to the physical key codes and wheel units used by Airhand.
 use airhand_proto::session::{InputEvent, MouseButton};
-use gpui_kit::{Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, ScrollDelta};
+use gpui_kit::{
+    App, KeyBinding, Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, NoAction,
+    ScrollDelta,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -10,6 +13,22 @@ pub mod mapping;
 mod shortcuts;
 #[cfg(windows)]
 mod windows;
+
+// GPUI Kit Root binds Tab/Shift-Tab to local focus traversal before raw
+// on_key_down handlers run. Suppress those actions only on a focused live
+// remote input surface; the original key-down/up handlers remain authoritative.
+pub const REMOTE_KEY_CONTEXT: &str = "AirhandRemoteInput";
+
+fn remote_tab_bindings() -> [KeyBinding; 2] {
+    [
+        KeyBinding::new("tab", NoAction, Some(REMOTE_KEY_CONTEXT)),
+        KeyBinding::new("shift-tab", NoAction, Some(REMOTE_KEY_CONTEXT)),
+    ]
+}
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys(remote_tab_bindings());
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct KeyOptions<'a> {
@@ -495,6 +514,72 @@ impl MouseButtons {
 mod tests {
     use super::*;
     use gpui_kit::{point, px};
+
+    #[test]
+    fn remote_tab_bypasses_root_actions_but_preserves_local_focus_navigation() {
+        use gpui_kit::{KeyContext, Keymap, base::input::Copy};
+        // Kit Root registers private Tab/TabPrev actions in the Root context.
+        // Use the same binding/context precedence with a public action.
+        let mut keymap = Keymap::new(vec![
+            KeyBinding::new("tab", Copy, Some("Root")),
+            KeyBinding::new("shift-tab", Copy, Some("Root")),
+        ]);
+        keymap.add_bindings(remote_tab_bindings());
+        let root = KeyContext::parse("Root").unwrap();
+        let remote = KeyContext::parse(REMOTE_KEY_CONTEXT).unwrap();
+        let field = KeyContext::parse("Input").unwrap();
+        for name in ["tab", "shift-tab"] {
+            let key = Keystroke::parse(name).unwrap();
+            let (local, pending) = keymap.bindings_for_input(
+                std::slice::from_ref(&key),
+                &[root.clone(), field.clone()],
+            );
+            assert_eq!(local.len(), 1);
+            assert!(!pending);
+            let (forwarded, pending) = keymap.bindings_for_input(
+                std::slice::from_ref(&key),
+                &[root.clone(), remote.clone()],
+            );
+            assert!(forwarded.is_empty() && !pending);
+        }
+    }
+
+    #[test]
+    fn tab_press_repeat_and_release_use_physical_remote_edges() {
+        let tab = Keystroke::parse("tab").unwrap();
+        let shift_tab = Keystroke::parse("shift-tab").unwrap();
+        let options = KeyOptions::default();
+        let mut keyboard = Keyboard::default();
+        assert_eq!(
+            keyboard.key_event(&tab, true, false, options),
+            [edge("Tab", true)]
+        );
+        assert_eq!(
+            keyboard.key_event(&tab, true, true, options),
+            [edge("Tab", true)]
+        );
+        assert_eq!(
+            keyboard.key_event(&tab, false, false, options),
+            [edge("Tab", false)]
+        );
+        assert_eq!(
+            keyboard.key_event(&shift_tab, true, false, options),
+            [edge("ShiftLeft", true), edge("Tab", true)]
+        );
+        assert_eq!(
+            keyboard.key_event(&shift_tab, false, false, options),
+            [edge("Tab", false)]
+        );
+        assert_eq!(
+            keyboard.modifiers_changed(Modifiers::default(), options),
+            [edge("ShiftLeft", false)]
+        );
+        assert!(!keyboard.pressed());
+        // A late repeat/key-up after focus loss must not create a ghost Tab.
+        keyboard.release();
+        assert!(keyboard.key_event(&tab, true, true, options).is_empty());
+        assert!(keyboard.key_event(&tab, false, false, options).is_empty());
+    }
 
     #[test]
     fn desktop_keys_use_physical_codes() {

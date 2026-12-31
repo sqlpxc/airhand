@@ -1248,6 +1248,22 @@ impl Render for Remote {
         root.text_color(white())
             .text_size(px(14.))
             .track_focus(&self.focus)
+            // Keep normal Tab traversal for local fields, overlays and watch
+            // sessions; only the live picture or accepting PTY owns raw Tab.
+            .when(
+                controls::focused(&self.focus, window)
+                    && !self.view_only
+                    && !self.dock.has_popup()
+                    && !self.access.confirming()
+                    && !self.key_editor.editing()
+                    && self.terminal_name.is_none()
+                    && (self.keyboard_ready()
+                        || self
+                            .terminal
+                            .as_ref()
+                            .is_some_and(|term| term.accepts_input(sid))),
+                |root| root.key_context(input::REMOTE_KEY_CONTEXT),
+            )
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.terminal_name.is_some()
                     && matches!(e.keystroke.key.as_str(), "escape" | "esc")

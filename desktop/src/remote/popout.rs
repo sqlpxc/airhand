@@ -839,6 +839,7 @@ impl Render for Popout {
             .text_color(white())
             .text_size(px(14.))
             .track_focus(&self.focus)
+            .when(active, |root| root.key_context(input::REMOTE_KEY_CONTEXT))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.input.keyboard.consumed(&e.keystroke, true) {
                     cx.stop_propagation();

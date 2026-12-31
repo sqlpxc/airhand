@@ -91,6 +91,7 @@ fn main() -> anyhow::Result<()> {
     let launch = preferences.clone();
     app.run(move |cx| {
         gpui_kit::init(cx);
+        input::init(cx);
         // LaunchServices login has no --background argument. Inspect the
         // current Apple event before yielding to the preferences worker.
         #[cfg(target_os = "macos")]
