@@ -540,7 +540,7 @@ impl Remote {
             if down && !repeat {
                 self.dismiss_panel(w, cx);
             }
-        } else if key.key.eq_ignore_ascii_case("f11") {
+        } else if self.terminal.is_none() && key.key.eq_ignore_ascii_case("f11") {
             if down && !repeat {
                 self.launch.session.auto_fullscreen = false;
                 w.toggle_fullscreen();
@@ -549,12 +549,8 @@ impl Remote {
             return;
         } else if let Some(term) = &mut self.terminal {
             if self.keyboard.terminal_key(key, down, repeat) {
-                let clipboard = (cfg!(target_os = "macos") && key.modifiers.platform)
-                    || key.modifiers.control && key.modifiers.shift;
-                if clipboard && key.key.eq_ignore_ascii_case("c") {
-                    term.copy_selection(cx);
-                } else if clipboard && key.key.eq_ignore_ascii_case("v") {
-                    self.paste(sid, w, cx);
+                if let Some(action) = term.window_shortcut(key) {
+                    self.terminal_action(sid, action, w, cx);
                 } else {
                     let commands = term.key(sid, key);
                     // A local shortcut can also send a pointer release to the
@@ -569,8 +565,8 @@ impl Remote {
                         self.send(command);
                     }
                     self.edit_terminal_name(sid, w, cx);
+                    cx.notify();
                 }
-                cx.notify();
             }
         } else if self.keyboard_ready() {
             local = false;

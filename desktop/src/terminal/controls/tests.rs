@@ -40,6 +40,79 @@ fn opened(term: u32, offset: u64) -> SessionEvent {
 }
 
 #[test]
+fn terminal_input_bypasses_root_bindings_without_disabling_navigation_elsewhere() {
+    use gpui_kit::{KeyContext, Keymap, base::input};
+
+    // The root's Tab actions are private. Use other actions at the same
+    // keymap depth to verify what reaches the raw key handler.
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    let mut map = Keymap::new(vec![
+        KeyBinding::new("tab", input::IndentInline, Some("Root")),
+        KeyBinding::new("shift-tab", input::OutdentInline, Some("Root")),
+        KeyBinding::new(copy, input::Copy, Some("Root")),
+    ]);
+    map.add_bindings(input_bindings());
+    let contexts = [
+        KeyContext::parse("Root").unwrap(),
+        KeyContext::parse(INPUT_CONTEXT).unwrap(),
+    ];
+    for name in ["tab", "shift-tab", copy] {
+        let key = [Keystroke::parse(name).unwrap()];
+        assert_eq!(map.bindings_for_input(&key, &contexts[..1]).0.len(), 1);
+        let (bindings, pending) = map.bindings_for_input(&key, &contexts);
+        assert!(bindings.is_empty() && !pending, "{name}");
+    }
+}
+
+#[test]
+fn only_exact_window_shortcuts_override_shell_keys() {
+    let mut t = Terminal::new();
+    open(&mut t, 0, 0);
+    let shortcut = |key| {
+        t.window_shortcut(&Keystroke::parse(key).unwrap())
+            .map(|c| c.op)
+    };
+    assert!(matches!(shortcut("ctrl-shift-c"), Some(Op::Copy)));
+    assert!(matches!(shortcut("ctrl-shift-v"), Some(Op::Paste)));
+    assert!(matches!(shortcut("f11"), Some(Op::Fullscreen)));
+    if cfg!(target_os = "macos") {
+        assert!(matches!(shortcut("cmd-c"), Some(Op::Copy)));
+        assert!(matches!(shortcut("cmd-v"), Some(Op::Paste)));
+        assert!(shortcut("cmd-alt-v").is_none());
+    }
+
+    for (name, data) in [
+        ("tab", "\t"),
+        ("shift-tab", "\x1b[Z"),
+        ("ctrl-i", "\t"),
+        ("ctrl-c", "\x03"),
+        ("ctrl-r", "\x12"),
+        ("ctrl-v", "\x16"),
+        ("ctrl-w", "\x17"),
+        ("ctrl-alt-shift-v", "\x1b\x16"),
+        ("ctrl-alt-shift-c->Č", "Č"),
+        ("shift-f10", "\x1b[21;2~"),
+        ("ctrl-f11", "\x1b[23;5~"),
+    ] {
+        let key = Keystroke::parse(name).unwrap();
+        assert!(t.window_shortcut(&key).is_none(), "{name}");
+        assert_eq!(
+            t.key(7, &key),
+            [Command::TerminalInput {
+                sid: 7,
+                term: FIRST_TERM,
+                data: data.into()
+            }],
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn inactive_output_is_acked_and_answered_without_stealing_input_or_scrollback() {
     let mut t = Terminal::new();
     open(&mut t, 0, 0);
@@ -77,13 +150,20 @@ fn inactive_output_is_acked_and_answered_without_stealing_input_or_scrollback() 
         t.paste(7, "go"),
         Some(Command::TerminalInput { term: 2, .. })
     ));
-    t.key(7, &Keystroke::parse("ctrl-tab").unwrap());
+    assert!(matches!(
+        t.key(7, &Keystroke::parse("tab").unwrap()).as_slice(),
+        [Command::TerminalInput { term: 2, data, .. }] if data == "\t"
+    ));
+    assert!(t.key(7, &Keystroke::parse("ctrl-tab").unwrap()).is_empty());
     assert_eq!(t.active_id(), Some(1));
     assert!(!t.tabs[0].unread);
     assert_eq!(t.tabs[0].viewport.screen.borrow().history_offset(), offset);
     assert!(t.control(7, t.action(Op::Bottom)).is_empty());
     assert_eq!(t.tabs[0].viewport.screen.borrow().history_offset(), 0);
-    t.key(7, &Keystroke::parse("ctrl-shift-tab").unwrap());
+    assert!(
+        t.key(7, &Keystroke::parse("ctrl-shift-tab").unwrap())
+            .is_empty()
+    );
     assert_eq!(t.active_id(), Some(2));
     t.event(
         7,

@@ -22,7 +22,7 @@ use gpui_kit::{
 mod controls;
 mod pointer;
 mod view;
-pub(crate) use controls::{Control, Op};
+pub(crate) use controls::{Control, INPUT_CONTEXT, Op, input_bindings};
 pub(crate) use view::Session;
 
 const FIRST_TERM: u32 = 1;

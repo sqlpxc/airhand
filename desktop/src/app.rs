@@ -22,6 +22,7 @@ use crate::{
 pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut App) {
     let Startup { mode, instance } = start;
     crate::sessions::init(cx);
+    cx.bind_keys(crate::terminal::input_bindings());
     #[cfg(windows)]
     crate::components::init(mode, events.clone(), cx);
     let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();

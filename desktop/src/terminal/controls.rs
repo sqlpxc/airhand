@@ -1,10 +1,27 @@
 //! Commands target stable tab IDs, never positions in a previous frame.
 
 use super::*;
+use gpui_kit::{KeyBinding, NoAction};
 
 pub(super) const MIN_FONT: u8 = 8;
 pub(super) const MAX_FONT: u8 = 28;
 pub(super) const PAGE_SIZE: usize = 8;
+
+pub(crate) const INPUT_CONTEXT: &str = "RemoteTerminalInput";
+
+// GPUI resolves actions before even capture_key_down. Suppress Root's focus
+// traversal and copy, and the component menu/inspector shortcuts, only at the
+// live terminal. The original key (including repeat) then reaches Remote::key.
+pub(crate) fn input_bindings() -> impl Iterator<Item = KeyBinding> {
+    let copy = if cfg!(target_os = "macos") {
+        "cmd-c"
+    } else {
+        "ctrl-c"
+    };
+    ["tab", "shift-tab", copy, "shift-f10", "ctrl-shift-i"]
+        .into_iter()
+        .map(|key| KeyBinding::new(key, NoAction, Some(INPUT_CONTEXT)))
+}
 
 #[cfg(test)]
 mod tests;
@@ -206,6 +223,20 @@ impl Terminal {
         }
         self.bind_pointer();
         commands
+    }
+
+    pub(crate) fn window_shortcut(&self, key: &Keystroke) -> Option<Control> {
+        let m = key.modifiers;
+        // Extra modifiers (including AltGr) must never trigger a clipboard read.
+        let clipboard = m == Modifiers::control_shift()
+            || (cfg!(target_os = "macos") && m == Modifiers::command());
+        let op = match key.key.as_str() {
+            "c" | "C" if clipboard => Op::Copy,
+            "v" | "V" if clipboard => Op::Paste,
+            "f11" | "F11" if !m.modified() => Op::Fullscreen,
+            _ => return None,
+        };
+        Some(self.action(op))
     }
 
     pub(super) fn shortcut(&self, key: &Keystroke) -> Option<Control> {
