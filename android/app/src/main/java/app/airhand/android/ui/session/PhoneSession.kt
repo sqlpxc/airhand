@@ -1267,6 +1267,8 @@ private fun GamepadSection(session: RemoteSession, os: OsKind) {
     val state by session.gamepadState.collectAsState()
     val detail by session.gamepadDetail.collectAsState()
     val enabled by session.gamepadEnabled.collectAsState()
+    val xboxOneAvailable by session.xboxOneAvailable.collectAsState()
+    val xboxOne by session.xboxOneEnabled.collectAsState()
     val pads by session.localPads.collectAsState()
     val s = state ?: return
     val ctx = LocalContext.current
@@ -1277,6 +1279,15 @@ private fun GamepadSection(session: RemoteSession, os: OsKind) {
         warning = s != GamepadSupport.READY,
         onChange = session::setGamepadEnabled,
     )
+    if (xboxOneAvailable && s.usable) {
+        ToggleRow(
+            title = stringResource(R.string.gamepad_xbox_one),
+            desc = stringResource(R.string.gamepad_xbox_one_hint),
+            checked = xboxOne,
+            enabled = enabled,
+            onChange = session::setXboxOne,
+        )
+    }
     Text(
         if (pads.isEmpty()) {
             stringResource(R.string.gamepad_none)

@@ -766,7 +766,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <span>
                       {t("gamepad.send")}
                       <span className="muted small block">
-                        {gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}
+                        {s.xboxOneEnabled && s.gamepadState === "ready" ? t("gamepad.xboxOneReady")
+                          : gamepadHint(s.gamepadState, s.hostPlatform, s.gamepadDetail)}
                       </span>
                     </span>
                     <input
@@ -777,6 +778,13 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     />
                   </label>
                   <div className="dd-sep" />
+                  {s.xboxOneAvailable && (s.gamepadState === "ready" || s.gamepadState === "failed") && (
+                    <label className="dd-item toggle">
+                      <span>{t("gamepad.xboxOne")}<span className="muted small block">{t("gamepad.xboxOneHint")}</span></span>
+                      <input type="checkbox" className="switch" checked={s.xboxOneEnabled}
+                        disabled={!s.gamepadEnabled} onChange={(e) => s.setXboxOne(e.target.checked)} />
+                    </label>
+                  )}
                   <div className="dd-foot muted small">{t("gamepad.pads")}</div>
                   {pads.map((p) => (
                     <div key={p.pad} className="dd-foot small">

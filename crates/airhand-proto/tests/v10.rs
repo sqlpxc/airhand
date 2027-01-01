@@ -586,6 +586,7 @@ fn session_messages_layout() {
     golden(
         HostMsg::Gamepad {
             state: GamepadSupport::Ready,
+            xbox_one: None,
             detail: None,
         },
         "820f8103",
@@ -593,6 +594,7 @@ fn session_messages_layout() {
     golden(
         HostMsg::Gamepad {
             state: GamepadSupport::Failed,
+            xbox_one: None,
             detail: Some("x".into()),
         },
         "820f82046178",
@@ -618,6 +620,7 @@ fn session_messages_layout() {
                     left_y: 1,
                     right_x: 0,
                     right_y: 0,
+                    xbox_one: None,
                 },
                 InputEvent::GamepadRemoved { pad: 2 },
             ],

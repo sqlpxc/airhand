@@ -94,6 +94,7 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }
+            | HostMsg::DualSense(..)
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）

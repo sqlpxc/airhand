@@ -256,6 +256,8 @@ export class RemoteSession implements GamepadTarget {
   gamepadDetail: string | null = null;
   /** 把本机的手柄插到对方电脑上（用户开关，默认开；实际只在正在操作的会话上） */
   gamepadEnabled = true;
+  xboxOneAvailable = false;
+  xboxOneEnabled = false;
   /** 对方复制的文件（网页版：等用户点下载，见 files.ts）；没有时为 null */
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
@@ -578,6 +580,7 @@ export class RemoteSession implements GamepadTarget {
     this.extensionRotatable = this.extensionShared = false;
     this.extensionPositionSupported = false;
     // 手柄也是：对方说了能接才发
+    this.xboxOneAvailable = false;
     this.gamepadState = null;
     this.gamepadDetail = null;
     this.gamepadTold = false;
@@ -918,6 +921,8 @@ export class RemoteSession implements GamepadTarget {
         const could = this.gamepadSendable;
         this.gamepadState = ev.state;
         this.gamepadDetail = ev.detail;
+        this.xboxOneAvailable = ev.xboxOne === true && this.mode === "desktop";
+        if (!this.xboxOneAvailable) this.xboxOneEnabled = false;
         // 刚能接（例如对方刚装好驱动）：把手柄现在的样子完整地发一遍，之前没发出去的也在里面
         if (!could && this.gamepadSendable) {
           if (this.notice?.kind === "gamepadUnavailable") this.notice = null;
@@ -1603,6 +1608,16 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  setXboxOne(on: boolean) {
+    if (this.viewOnly || !this.gamepadClaimed || !this.gamepadSendable || !this.xboxOneAvailable ||
+        this.xboxOneEnabled === on) return;
+    // 先停掉原手柄的震动，再完整发送所有编号（包括原位的手柄），对方按型号重新插入。
+    gamepads.release(this);
+    this.xboxOneEnabled = on;
+    gamepads.claim(this);
+    this.emit();
+  }
+
   /** 本机的手柄发得过去：开关打开着，对方能接（插不上的也发：对方在用到时再试） */
   get gamepadSendable(): boolean {
     return this.gamepadEnabled && (this.gamepadState === "ready" || this.gamepadState === "failed");
@@ -1623,6 +1638,9 @@ export class RemoteSession implements GamepadTarget {
   /** 本机手柄的输入（GamepadHub 只在这个会话是正在操作的那个时交过来） */
   gamepadInput(events: InputEvent[], urgent: boolean) {
     if (this.gamepadSendable) {
+      if (this.xboxOneEnabled && this.xboxOneAvailable) {
+        events = events.map(e => e.type === "gamepad" ? { ...e, xboxOne: true } : e);
+      }
       this.enqueue(events, urgent);
       return;
     }

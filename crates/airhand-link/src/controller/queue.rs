@@ -19,7 +19,7 @@ use crate::queue::{Item, Limit, Mail, Mailbox};
 use crate::transport::Frames;
 use airhand_proto::{
     framing,
-    session::{ControllerMsg, INPUT_MAX_AGE, InputEvent, MAX_GAMEPADS},
+    session::{ControllerMsg, DualSenseUp, INPUT_MAX_AGE, InputEvent, MAX_GAMEPADS},
 };
 use bytes::Bytes;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +43,8 @@ enum Kind {
     Delta,
     /// 只有第几个手柄、按着哪些按钮的状态：按钮一样的只留最后一个（只是摇杆、扳机动了）
     Pad(u8, u16),
+    /// USB 报告含第 0 字节的报告 ID。只合并同一代、按钮和两个触点 ID（含离开标志）都没变的报告。
+    DualSense(u32, [u8; 6]),
     /// 可靠的整笔标注，只有收回控制权时才丢弃。
     Annotation,
     /// 不是输入的命令（切换显示器、请求关键帧、剪贴板……）：不会过时，不丢
@@ -98,8 +100,8 @@ impl Pads {
                 }
                 InputEvent::ReleaseAll => {
                     for (pad, s) in (0..).zip(&mut self.0) {
-                        if s.is_some() {
-                            *s = Some(at_rest(pad));
+                        if let Some(InputEvent::Gamepad { xbox_one, .. }) = s {
+                            *s = Some(at_rest(pad, *xbox_one));
                         }
                     }
                 }
@@ -110,15 +112,17 @@ impl Pads {
 
     /// 不在原位的手柄（[`Sender::refresh_pads`] 再说一次的）
     fn held(&self) -> impl Iterator<Item = &InputEvent> {
-        self.0
-            .iter()
-            .zip(0..)
-            .filter_map(|(s, pad)| s.as_ref().filter(|s| **s != at_rest(pad)))
+        self.0.iter().zip(0..).filter_map(|(s, pad)| match s {
+            Some(e @ InputEvent::Gamepad { xbox_one, .. }) if *e != at_rest(pad, *xbox_one) => {
+                Some(e)
+            }
+            _ => None,
+        })
     }
 }
 
 /// 第 `pad` 个手柄在原位：什么也没按，摇杆在正中
-fn at_rest(pad: u8) -> InputEvent {
+fn at_rest(pad: u8, xbox_one: Option<bool>) -> InputEvent {
     InputEvent::Gamepad {
         pad,
         buttons: 0,
@@ -128,6 +132,7 @@ fn at_rest(pad: u8) -> InputEvent {
         left_y: 0,
         right_x: 0,
         right_y: 0,
+        xbox_one,
     }
 }
 
@@ -370,7 +375,9 @@ impl Sender {
         if self.view_only()
             && matches!(
                 msg,
-                ControllerMsg::Input { .. } | ControllerMsg::Annotate { .. }
+                ControllerMsg::Input { .. }
+                    | ControllerMsg::Annotate { .. }
+                    | ControllerMsg::DualSense(..)
             )
         {
             return Ok(());
@@ -389,6 +396,17 @@ impl Sender {
                 [InputEvent::Gamepad { pad, buttons, .. }] => (Kind::Pad(pad, buttons), (0, 0), *t),
                 _ => (Kind::Input, (0, 0), *t),
             },
+            ControllerMsg::DualSense(generation, DualSenseUp::Input(report)) => {
+                let kind = if report.len() == 64 && report[0] == 1 {
+                    let edges = [
+                        report[8], report[9], report[10], report[11], report[33], report[37],
+                    ];
+                    Kind::DualSense(*generation, edges)
+                } else {
+                    Kind::Input
+                };
+                (kind, (0, 0), 0)
+            }
             ControllerMsg::Annotate { .. } => (Kind::Annotation, (0, 0), 0),
             _ => (Kind::Command, (0, 0), 0),
         };
@@ -405,9 +423,14 @@ impl Sender {
         };
         // 移动只和紧挨着的移动合并（队尾只会是输入或命令，确认这类状态不在队列里）；手柄只和紧挨着的、
         // 同一个手柄按钮一样的状态合并
-        if matches!(kind, Kind::Move | Kind::Delta | Kind::Pad(..))
-            && m.back().is_some_and(|i| i.meta.kind == kind)
-        {
+        // DualSense 保留正常调度抖动期间的运动采样。积压到 4 条时才合并相邻的同状态报告。
+        const USB_BACKLOG: Limit = Limit {
+            messages: 4,
+            ..LIMIT
+        };
+        let coalesce = matches!(kind, Kind::Move | Kind::Delta | Kind::Pad(..))
+            || matches!(kind, Kind::DualSense(..)) && m.full(USB_BACKLOG, 0);
+        if coalesce && m.back().is_some_and(|i| i.meta.kind == kind) {
             let old = m.pop_back().expect("checked above").meta;
             if kind == Kind::Delta {
                 meta.delta = (
@@ -712,6 +735,49 @@ mod tests {
         assert_eq!(queued(&tx).len(), 5);
     }
 
+    #[test]
+    fn dualsense_backlog_preserves_edges_generations_and_order() {
+        let (tx, _rx) = channel();
+        let input = |generation, sample, buttons, first, second| {
+            let mut report = vec![0; 64];
+            report[0] = 1;
+            report[7] = sample;
+            report[8] = buttons;
+            report[33] = first;
+            report[37] = second;
+            ControllerMsg::DualSense(generation, DualSenseUp::Input(report))
+        };
+        for sample in 0..=200 {
+            tx.send(input(1, sample, 0, 128, 128)).unwrap();
+        }
+        let mut expected = vec![
+            input(1, 0, 0, 128, 128),
+            input(1, 1, 0, 128, 128),
+            input(1, 2, 0, 128, 128),
+            input(1, 200, 0, 128, 128),
+        ];
+        for msg in [
+            input(1, 201, 1, 128, 128),
+            input(1, 202, 0, 128, 128),
+            input(1, 203, 0, 1, 128),
+            input(1, 204, 0, 1, 2),
+            input(2, 205, 0, 1, 2),
+            KEYFRAME,
+            input(2, 206, 0, 1, 2),
+            ControllerMsg::DualSense(2, DualSenseUp::Close),
+        ] {
+            tx.send(msg.clone()).unwrap();
+            expected.push(msg);
+        }
+        let wire = |messages: Vec<ControllerMsg>| {
+            messages
+                .iter()
+                .map(|m| encode(m).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wire(queued(&tx)), wire(expected));
+    }
+
     /// 手柄：网络慢、排着的时候，只有摇杆、扳机变了的状态只留最新的；按钮变了的、别的手柄的不合并
     #[test]
     fn gamepad_states_coalesce_until_a_button_changes() {
@@ -726,6 +792,7 @@ mod tests {
                 left_y: 0,
                 right_x: 0,
                 right_y: 0,
+                xbox_one: None,
             }])
         };
         for x in 0..100 {
@@ -756,7 +823,22 @@ mod tests {
             left_y: 0,
             right_x: 0,
             right_y: 0,
+            xbox_one: None,
         }
+    }
+
+    #[test]
+    fn release_keeps_the_virtual_model_without_refreshing_idle_pads() {
+        let mut pads = Pads::default();
+        let mut pressed = gamepad(0, 0x1000, 0);
+        if let InputEvent::Gamepad { xbox_one, .. } = &mut pressed {
+            *xbox_one = Some(true);
+        }
+        pads.saw(std::slice::from_ref(&pressed));
+        assert_eq!(pads.held().next(), Some(&pressed));
+        pads.saw(&[InputEvent::ReleaseAll]);
+        assert_eq!(pads.0[0], Some(at_rest(0, Some(true))));
+        assert!(pads.held().next().is_none());
     }
 
     /// 丢掉排着的输入时，补的"释放所有按键"后面跟着丢掉的"拔掉了"和每个手柄现在的样子：被控端放回原位之后，

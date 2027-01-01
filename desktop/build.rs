@@ -2,6 +2,8 @@ fn main() {
     #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let mouse = "src/gaming/macos.m";
+        let dualsense = "src/gaming/dualsense/macos.m";
+        println!("cargo:rerun-if-changed={dualsense}");
         let pads = "src/gaming/gamepads/macos.m";
         let hotkeys = "src/input/hotkeys.m";
         println!("cargo:rerun-if-changed={mouse}");
@@ -13,10 +15,16 @@ fn main() {
             .flag("-fblocks")
             .file(mouse)
             .file(pads)
+            .file(dualsense)
             .file(hotkeys)
             .compile("airhand_gaming");
         for framework in [
             "AppKit",
+            "CoreAudio",
+            "AudioUnit",
+            "AudioToolbox",
+            "AVFoundation",
+            "IOKit",
             "CoreGraphics",
             "GameController",
             "CoreHaptics",

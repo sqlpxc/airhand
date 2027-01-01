@@ -105,7 +105,7 @@
 //! # 手柄
 //!
 //! 控制端接着的手柄（游戏手柄、手机的外接手柄）可以插到被控端上：被控端为每个手柄插上一个虚拟的有线
-//! Xbox 360 手柄（Windows 经 usbip-win2，Linux 经 vhci-hcd 或 uinput，见 airhand-dock），游戏看到的就是一个真手柄
+//! Xbox 360 手柄，也可在 USB/IP 后端选择 Xbox One（Windows 经 usbip-win2，Linux 经 vhci-hcd，uinput 仅支持 Xbox 360）。游戏看到的是真手柄
 //! （XInput、DirectInput、SDL、Steam、evdev……）；游戏让它震动，控制端的手柄跟着震。
 //!
 //! * 被控端在 [`HostMsg::Hello`] 之后发 [`HostMsg::Gamepad`]，说明它现在能不能接（[`GamepadSupport`]：平台不支持、
@@ -185,6 +185,45 @@ use crate::SessionLane;
 use crate::cbor::open_enum;
 use crate::files::FileMsg;
 use crate::terminal::{TermEvent, TermRequest};
+
+/// Standard USB DualSense only. Never accept descriptors or arbitrary control requests
+/// from a peer. Input/output include their HID report ID. Audio is interleaved
+/// little-endian signed PCM16, 48 kHz, up to 10 ms per message.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum DualSenseUp {
+    #[n(0)]
+    Open {
+        #[cbor(n(0), with = "minicbor::bytes")]
+        calibration: Vec<u8>,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        pairing: Vec<u8>,
+        #[cbor(n(2), with = "minicbor::bytes")]
+        firmware: Vec<u8>,
+    },
+    #[n(1)]
+    Input(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(2)]
+    Microphone(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(3)]
+    Close,
+}
+
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum DualSenseDown {
+    /// Generation zero only. Older clients ignore this new HostMsg.
+    #[n(0)]
+    Available,
+    #[n(1)]
+    Attached,
+    #[n(2)]
+    Failed,
+    #[n(3)]
+    Output(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(4)]
+    Playback(#[cbor(n(0), with = "minicbor::bytes")] Vec<u8>),
+    #[n(5)]
+    Recording(#[n(0)] bool),
+}
 
 /// 被控端 → 控制端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
@@ -269,6 +308,9 @@ pub enum HostMsg {
         state: GamepadSupport,
         #[n(1)]
         detail: Option<String>,
+        /// 支持经 USB/IP 接入 Xbox One。旧版和仅支持 Xbox 360 的被控端省略。
+        #[n(2)]
+        xbox_one: Option<bool>,
     },
     /// 第 `pad` 个手柄的震动：大马达（左，低频）、小马达（右，高频），0-255。照着震，直到下一条；都是 0 是停下。
     /// 走控制通道，每个手柄只留最新值
@@ -356,6 +398,9 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
+    /// USB DualSense 会话代号与数据。代号 0 只用于能力声明。
+    #[n(29)]
+    DualSense(#[n(0)] u32, #[n(1)] DualSenseDown),
     /// 普通桌面可主动创建一组虚拟屏。
     #[n(28)]
     VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
@@ -669,6 +714,8 @@ impl HostMsg {
     /// 这条消息走哪条通道（见模块说明的"走哪条通道"）
     pub fn lane(&self) -> SessionLane {
         match self {
+            HostMsg::DualSense(_, DualSenseDown::Playback(_)) => SessionLane::Bulk,
+            HostMsg::DualSense(..) => SessionLane::Control,
             HostMsg::Files(Some(m)) => m.lane(),
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
@@ -1191,11 +1238,16 @@ pub enum ControllerMsg {
     /// 有序的输入屏障。只确认已经应用的分配，不发起选屏，不改变权限。
     #[n(25)]
     ViewReady(#[n(0)] Vec<DisplayStream>),
+    /// 仅收到 Available 后才发送。0.6 的 25 是 ViewReady，不能沿用旧 fork 的编号。
+    #[n(26)]
+    DualSense(#[n(0)] u32, #[n(1)] DualSenseUp),
 }
 
 impl ControllerMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
+            Self::DualSense(_, DualSenseUp::Microphone(_)) => SessionLane::Bulk,
+            Self::DualSense(..) => SessionLane::Control,
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
             Self::Clipboard { .. } => SessionLane::Bulk,
@@ -1541,6 +1593,10 @@ pub enum InputEvent {
         #[n(7)]
         #[serde(default)]
         right_y: i16,
+        /// 随完整状态发送，重放和重连时也能选对虚拟设备。省略时使用 Xbox 360。
+        #[n(8)]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        xbox_one: Option<bool>,
     },
     /// 第 `pad` 个手柄拔掉了：被控端拔掉对应的虚拟手柄
     #[n(10)]
@@ -1619,6 +1675,34 @@ impl InputEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dualsense_tags_and_lanes() {
+        let ready = minicbor::to_vec(ControllerMsg::ViewReady(vec![])).unwrap();
+        assert_eq!(&ready[..3], &[0x82, 0x18, 25]);
+        for (frame, lane) in [
+            (DualSenseUp::Input(vec![1; 64]), SessionLane::Control),
+            (DualSenseUp::Microphone(vec![0; 768]), SessionLane::Bulk),
+            (DualSenseUp::Close, SessionLane::Control),
+        ] {
+            let bytes = minicbor::to_vec(ControllerMsg::DualSense(7, frame.clone())).unwrap();
+            assert_eq!(&bytes[..3], &[0x82, 0x18, 26]);
+            let msg = minicbor::decode::<ControllerMsg>(&bytes).unwrap();
+            assert_eq!(msg.lane(), lane);
+            assert!(matches!(msg, ControllerMsg::DualSense(7, f) if f == frame));
+        }
+        for (frame, lane) in [
+            (DualSenseDown::Output(vec![2; 48]), SessionLane::Control),
+            (DualSenseDown::Playback(vec![0; 3840]), SessionLane::Bulk),
+            (DualSenseDown::Recording(false), SessionLane::Control),
+        ] {
+            let bytes = minicbor::to_vec(HostMsg::DualSense(7, frame.clone())).unwrap();
+            assert_eq!(&bytes[..3], &[0x82, 0x18, 29]);
+            let msg = minicbor::decode::<HostMsg>(&bytes).unwrap();
+            assert_eq!(msg.lane(), lane);
+            assert!(matches!(msg, HostMsg::DualSense(7, f) if f == frame));
+        }
+    }
 
     #[test]
     fn key_caps_lock_is_optional_in_both_directions() {
@@ -1709,6 +1793,7 @@ mod tests {
             left_y: 0,
             right_x: 0,
             right_y: 0,
+            xbox_one: None,
         };
         let mut v = vec![
             pad(0, 0, 1),
@@ -1746,19 +1831,25 @@ mod tests {
             left_y: i16::MAX,
             right_x: -2,
             right_y: 3,
+            xbox_one: Some(true),
         };
         let back: InputEvent = minicbor::decode(&minicbor::to_vec(&full).unwrap()).unwrap();
         assert_eq!(back, full);
+        let json = serde_json::to_value(&full).unwrap();
+        assert_eq!(json["xboxOne"], true);
+        assert_eq!(serde_json::from_value::<InputEvent>(json).unwrap(), full);
         let state = HostMsg::Gamepad {
             state: GamepadSupport::Unknown(9),
             detail: None,
+            xbox_one: Some(true),
         };
         let back: HostMsg = minicbor::decode(&minicbor::to_vec(&state).unwrap()).unwrap();
         assert!(matches!(
             back,
             HostMsg::Gamepad {
                 state: GamepadSupport::Unknown(9),
-                detail: None
+                detail: None,
+                xbox_one: Some(true)
             }
         ));
         let rumble = HostMsg::Rumble {
@@ -1794,6 +1885,7 @@ mod tests {
                 left_y: 0,
                 right_x: 0,
                 right_y: 0,
+                xbox_one: None,
             }
         );
         assert_eq!(

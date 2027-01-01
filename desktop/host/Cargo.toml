@@ -205,4 +205,6 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# Exercise USB descriptors and queue/lease behavior without a Windows driver.
+airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.5.0" }
 tempfile = "3"

@@ -200,6 +200,8 @@ class RemoteSession(
 
     /** 把这里的手柄插到对方电脑上（开关，默认开） */
     val gamepadEnabled = MutableStateFlow(!viewOnly)
+    val xboxOneAvailable = MutableStateFlow(false)
+    val xboxOneEnabled = MutableStateFlow(false)
 
     /** 这里用过的手柄（界面列出来；由会话界面的 [Gamepads] 更新） */
     val localPads = MutableStateFlow<List<LocalPad>>(emptyList())
@@ -619,6 +621,8 @@ class RemoteSession(
             }
             "gamepad" -> {
                 if (viewOnly) return
+                xboxOneAvailable.value = e.optBoolean("xboxOne")
+                if (!xboxOneAvailable.value) xboxOneEnabled.value = false
                 gamepadDetail.value = e.optStringOrNull("detail")
                 gamepadState.value = GamepadSupport.fromWire(e.optStringOrNull("state"))
             }
@@ -628,13 +632,25 @@ class RemoteSession(
 
     /** 新的会话、会话断了：对方还没说它能不能接手柄（手柄照常给系统） */
     private fun resetGamepads() {
+        xboxOneAvailable.value = false
         gamepadState.value = null
         gamepadDetail.value = null
     }
 
     /** 这里的手柄的输入（[Gamepads] 拼好的）：电视也发；`now=false` 的和后面的合并 */
     fun gamepad(events: List<Any>, now: Boolean) {
-        if (!viewOnly && _phase.value == Phase.Live && gamepadEnabled.value) sender.send(events, now)
+        if (viewOnly || _phase.value != Phase.Live || !gamepadEnabled.value) return
+        if (xboxOneAvailable.value && xboxOneEnabled.value) {
+            // Gamepads 每次都新建事件，只给完整手柄状态加型号。
+            for (e in events) if (e is JSONObject && e.optString("type") == "gamepad") e.put("xboxOne", true)
+        }
+        sender.send(events, now)
+    }
+
+    fun setXboxOne(on: Boolean) {
+        if (viewOnly || !gamepadEnabled.value || !xboxOneAvailable.value || xboxOneEnabled.value == on) return
+        xboxOneEnabled.value = on
+        onReleaseAll?.invoke()
     }
 
     /** 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们 */

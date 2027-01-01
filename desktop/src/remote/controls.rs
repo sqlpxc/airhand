@@ -520,6 +520,9 @@ impl Remote {
             }
         } else if escape && (self.access.confirming() || self.dock.panel.is_some()) {
             if down && !repeat {
+                // Esc still stops USB forwarding when a panel consumes the key.
+                #[cfg(any(windows, target_os = "macos"))]
+                self.stop_dualsense();
                 if self.mouse.capturing() {
                     self.release();
                 }
@@ -529,7 +532,7 @@ impl Remote {
             cx.stop_propagation();
             return;
         } else if escape
-            && (self.mouse.capturing() || self.tools.gamepads.is_some() || self.keyboard.locked())
+            && (self.mouse.capturing() || self.tools.pad_active() || self.keyboard.locked())
         {
             if down && !repeat {
                 self.release();

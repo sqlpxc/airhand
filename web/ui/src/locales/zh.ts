@@ -508,6 +508,9 @@ export default {
 
   // 手柄：这里接着的手柄插到对方电脑上，成为虚拟的 Xbox 360 手柄（见 lib/gamepad.ts）
   "gamepad.send": "把手柄插到对方电脑上",
+  "gamepad.xboxOne": "Xbox One 模式",
+  "gamepad.xboxOneHint": "切换时，远端会重新接入本会话的所有手柄。关闭后恢复 Xbox 360 兼容模式。",
+  "gamepad.xboxOneReady": "以有线 Xbox One 手柄转发至远端，支持双马达震动。",
   "gamepad.ready": "这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上（正在查看这个连接时），游戏可以让它震动",
   "gamepad.noDriverWindows": "转发手柄前，请在对方电脑的 Airhand「设置 → 组件」安装 usbip-win2。",
   "gamepad.noDriverLinux": "对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput",

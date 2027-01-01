@@ -110,6 +110,8 @@ final class RemoteSession {
     private(set) var gamepadDetail: String?
     /// 把这里的手柄插到对方电脑上（开关，默认开）
     private(set) var gamepadEnabled = true
+    private(set) var xboxOneAvailable = false
+    private(set) var xboxOneEnabled = false
     /// 游戏让第 pad 个手柄震动（大、小马达 0-255；在会话的线程上）：界面交给 Gamepads
     @ObservationIgnored var onRumble: ((Int, Int, Int) -> Void)?
     /// 让对方释放了所有按键（对方也把手柄放回了原位）：界面让 Gamepads 重新发一遍手柄现在的样子
@@ -295,6 +297,7 @@ final class RemoteSession {
             self.virtualDisplay = nil
             self.privacyDetail = nil
             self.gamepadState = nil
+            self.xboxOneAvailable = false
             self.gamepadDetail = nil
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
@@ -539,9 +542,12 @@ final class RemoteSession {
             }
         case "gamepad":
             let state = GamepadSupport.fromWire(e.str("state"))
+            let xboxOne = e.bool("xboxOne")
             let detail = e.str("detail")
             main {
                 guard !self.viewOnly else { return }
+                self.xboxOneAvailable = xboxOne
+                if !xboxOne { self.xboxOneEnabled = false }
                 self.gamepadDetail = detail
                 self.gamepadState = state
             }
@@ -619,7 +625,19 @@ final class RemoteSession {
 
     /// 这里的手柄的输入（Gamepads 拼好的）。`now=false` 的和后面的合并
     func gamepad(_ events: [JSON], now: Bool) {
-        if !viewOnly, phase == .live, gamepadEnabled { sender.send(events, now: now) }
+        guard !viewOnly, phase == .live, gamepadEnabled else { return }
+        guard xboxOneAvailable && xboxOneEnabled else { sender.send(events, now: now); return }
+        var tagged = events
+        for i in tagged.indices where tagged[i].str("type") == "gamepad" {
+            tagged[i]["xboxOne"] = true
+        }
+        sender.send(tagged, now: now)
+    }
+
+    func setXboxOne(_ on: Bool) {
+        guard !viewOnly, gamepadEnabled, xboxOneAvailable, xboxOneEnabled != on else { return }
+        xboxOneEnabled = on
+        gamepads?.resync()
     }
 
     /// 把这里的手柄插到对方电脑上（开关）：关掉时对方拔掉它们
@@ -763,6 +781,7 @@ final class RemoteSession {
         privacyWanted = false
         virtualDisplay = nil
         gamepadState = nil
+        xboxOneAvailable = false
     }
 
     func setHostMute(_ on: Bool) {

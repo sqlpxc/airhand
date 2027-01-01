@@ -606,7 +606,9 @@
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->
     <string name="gamepads">手柄</string>
     <string name="gamepad_toggle">把手柄插到对方电脑上</string>
-    <string name="gamepad_ready">这里接着的每个手柄都会作为一个 Xbox 360 手柄插到对方电脑上，游戏可以让它震动</string>
+    <string name="gamepad_ready">默认以 Xbox 360 手柄接入，支持震动</string>
+    <string name="gamepad_xbox_one">Xbox One 模式</string>
+    <string name="gamepad_xbox_one_hint">切换时会重新接入所有手柄，关闭后恢复 Xbox 360。</string>
     <string name="gamepad_no_driver_windows">转发手柄前，请在对方电脑的 Airhand「设置 → 组件」安装 usbip-win2。</string>
     <string name="gamepad_no_driver_linux">对方电脑既没有 uinput 也没有 vhci-hcd：在那台电脑上运行 sudo modprobe uinput</string>
     <string name="gamepad_no_permission">对方电脑上的 Airhand 不能用 /dev/uinput：装上 Steam 的手柄规则（steam-devices），或者照 Airhand 文档加一条 udev 规则</string>

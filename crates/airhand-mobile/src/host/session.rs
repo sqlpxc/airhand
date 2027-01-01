@@ -287,7 +287,10 @@ impl Platform for Phone {
             }
             Request::Audio(false) => sh.audio.unsubscribe(id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
-            Request::Mic(_) | Request::Camera(_) | Request::CameraFrame { .. } => {}
+            Request::DualSense(..)
+            | Request::Mic(_)
+            | Request::Camera(_)
+            | Request::CameraFrame { .. } => {}
             // 手机被控端不提供防窥模式、独立扩展屏或虚拟显示器设置。
             Request::Privacy(_)
             | Request::OrientExtension(_)

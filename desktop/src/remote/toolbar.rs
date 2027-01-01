@@ -656,12 +656,14 @@ impl Remote {
         title: &'static str,
         cx: &Context<Self>,
     ) -> Button {
+        let more = panel == Panel::More && self.dock.panel.is_none();
         let active = self.dock.panel.map(Panel::root) == Some(panel)
-            || (panel == Panel::More && self.dock.panel.is_none() && self.tools.capture_active());
+            || (more && self.tools.needs_more_panel());
         action(cx, id, glyph, title)
             .aria_expanded(active)
             .when(
                 active
+                    || (more && self.tools.capture_active())
                     || (panel == Panel::Mouse && self.mouse.capturing())
                     || (panel == Panel::Keyboard
                         && self.keyboard.locked()
@@ -796,6 +798,7 @@ impl Remote {
             } else {
                 keys
             };
+            let more = self.tools.more_action();
             for (panel, id, glyph, title, label, en_width) in [
                 (
                     Panel::Quality,
@@ -817,8 +820,8 @@ impl Remote {
                 (
                     Panel::More,
                     "session-tools",
-                    "wrench",
-                    tr("更多工具", "More tools"),
+                    more.0,
+                    more.1,
                     tr("更多", "More"),
                     84.,
                 ),

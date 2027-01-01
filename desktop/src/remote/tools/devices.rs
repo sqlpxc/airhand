@@ -127,6 +127,8 @@ impl Tools {
         _host: Option<Platform>,
     ) -> Option<Action> {
         let (offer, on, generation) = match device {
+            #[cfg(any(windows, target_os = "macos"))]
+            Device::Gamepad if self.dualsense.active() => return None,
             Device::Gamepad => (self.gamepad_offer?, self.gamepads.is_some(), 0),
             Device::Mic => (
                 self.mic_offer?,
@@ -167,7 +169,7 @@ impl Tools {
 impl Action {
     // The remote mic can transition from Preparing to Ready while the user
     // clicks Stop. That must still stop the same capture, never a new one.
-    fn current(self, tools: &Tools, platform: Option<Platform>) -> bool {
+    pub(super) fn current(self, tools: &Tools, platform: Option<Platform>) -> bool {
         tools
             .action(self.device, false, platform)
             .is_some_and(|now| {

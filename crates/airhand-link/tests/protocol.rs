@@ -69,6 +69,7 @@ fn inputs() -> Vec<InputEvent> {
             left_y: 32767,
             right_x: 0,
             right_y: -1,
+            xbox_one: None,
         },
         InputEvent::GamepadRemoved { pad: 1 },
     ]

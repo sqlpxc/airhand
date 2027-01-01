@@ -176,6 +176,7 @@ pub enum Request {
     Mic(bool),
     /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
     Camera(u32),
+    DualSense(u32, airhand_proto::session::DualSenseUp),
     CameraFrame {
         generation: u32,
         jpeg: bytes::Bytes,
@@ -1010,6 +1011,7 @@ mod tests {
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
+            ControllerMsg::DualSense(1, airhand_proto::session::DualSenseUp::Input(vec![1; 64])),
             ControllerMsg::Camera { generation: 1 },
             ControllerMsg::Annotate {
                 generation: 1,

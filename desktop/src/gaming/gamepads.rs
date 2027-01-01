@@ -57,6 +57,7 @@ fn changes(sent: &mut Sample, sample: Sample, first: bool) -> Vec<InputEvent> {
                 left_y: s.left_y,
                 right_x: s.right_x,
                 right_y: s.right_y,
+                xbox_one: None,
             },
         };
         events.push(event);
@@ -105,6 +106,7 @@ mod tests {
                     left_y: i16::MAX,
                     right_x: -10,
                     right_y: 15,
+                    xbox_one: None,
                 },
                 InputEvent::GamepadRemoved { pad: 3 },
             ]

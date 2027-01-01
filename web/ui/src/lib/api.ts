@@ -444,7 +444,7 @@ export type SessionEvent =
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
-  | { type: "gamepad"; state: GamepadSupport; detail: string | null }
+  | { type: "gamepad"; state: GamepadSupport; detail: string | null; xboxOne?: boolean }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
   | { type: "rumble"; pad: number; large: number; small: number }
   /** 被控端复制了文件：要内容时用 remoteList / remoteRead 取 */
@@ -492,6 +492,7 @@ export type InputEvent =
   | {
       type: "gamepad";
       pad: number;
+      xboxOne?: boolean;
       buttons?: number;
       leftTrigger?: number;
       rightTrigger?: number;

@@ -417,6 +417,14 @@ private fun TvMenu(
                     else -> Messages.gamepadHint(LocalContext.current, st, session.os, session.gamepadDetail.value)
                 },
             ) { session.setGamepadEnabled(!gamepadOn) }
+            val xboxOneAvailable by session.xboxOneAvailable.collectAsState()
+            val xboxOne by session.xboxOneEnabled.collectAsState()
+            if (gamepadOn && xboxOneAvailable && st.usable) {
+                TvMenuItem(
+                    Icons.Outlined.SportsEsports, stringResource(R.string.gamepad_xbox_one),
+                    stringResource(if (xboxOne) R.string.on else R.string.off),
+                ) { session.setXboxOne(!xboxOne) }
+            }
             Text(
                 stringResource(R.string.gamepad_tv_hint),
                 color = Color.White.copy(alpha = 0.6f),

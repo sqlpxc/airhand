@@ -77,6 +77,7 @@
 mod clipboard;
 mod clock;
 mod cursor;
+pub mod dualsense;
 pub(crate) mod link;
 pub mod policy;
 mod queue;
@@ -220,6 +221,12 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 本机选择 USB DualSense 和是否允许录音。代号 0 关闭。
+    DualSense {
+        sid: u32,
+        generation: u32,
+        microphone: bool,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
@@ -342,6 +349,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
             | Command::ViewOnly { sid, .. }
+            | Command::DualSense { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Camera { sid, .. }
             | Command::Annotate { sid, .. }
@@ -464,6 +472,7 @@ struct Opened {
 }
 
 struct SessionHandle {
+    ui: std::sync::Weak<dyn SessionUi>,
     tx: queue::Sender,
     view: Arc<Mutex<session::ViewGate>>,
     terminal: bool,
@@ -483,6 +492,23 @@ struct SessionHandle {
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
+}
+
+impl SessionHandle {
+    fn stop_dualsense(&self) {
+        if let Some(ui) = self.ui.upgrade()
+            && let Some(port) = ui.dualsense()
+        {
+            port.stop();
+        }
+    }
+}
+
+impl Drop for SessionHandle {
+    fn drop(&mut self) {
+        // The UI can outlive a disconnected session.
+        self.stop_dualsense();
+    }
 }
 
 /// 一个会话的麦克风
@@ -917,6 +943,7 @@ impl ControllerService {
         let local_clipboard = clipboard::LocalClipboard::from_mode(clipboard_mode);
         let view = Arc::new(Mutex::new(session::ViewGate::new(session_mode)));
         let clipboard_gate = local_clipboard.as_ref().map(|local| local.gate.clone());
+        let weak_ui = Arc::downgrade(&ui);
         let io = session::SessionIo {
             view: view.clone(),
             control: link.control,
@@ -949,6 +976,7 @@ impl ControllerService {
         sessions.insert(
             sid,
             SessionHandle {
+                ui: weak_ui,
                 tx,
                 view,
                 terminal,
@@ -1044,6 +1072,7 @@ impl ControllerService {
                     if let Some(q) = s.held.lock().unwrap().as_mut() {
                         q.clear();
                     }
+                    s.stop_dualsense();
                     s.tx.set_view_only(true);
                     s.files.set_paused(true);
                     s.mic.on.store(false, Ordering::Relaxed);
@@ -1066,6 +1095,26 @@ impl ControllerService {
                     return Ok(());
                 }
                 (sid, ControllerMsg::VirtualLayout(monitors))
+            }
+            Command::DualSense {
+                sid,
+                generation,
+                microphone,
+            } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                let ui = s.ui.upgrade().ok_or(Problem::NoSession)?;
+                let port = ui
+                    .dualsense()
+                    .ok_or_else(|| Problem::failed("DualSense unavailable"))?;
+                if generation == 0 {
+                    port.stop();
+                    return Ok(());
+                }
+                if s.tx.view_only() || s.terminal {
+                    return Err(Problem::failed("DualSense requires desktop control"));
+                }
+                return port.start(s, generation, microphone);
             }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
@@ -1344,7 +1393,7 @@ impl ControllerService {
                 queue::input(vec![InputEvent::ReleaseAll])
             });
             // 给写任务一点时间把最后的请求发出去
-            let task = s.task;
+            let task = s.task.clone();
             self.inner.rt.spawn(async move {
                 tokio::time::sleep(Duration::from_millis(150)).await;
                 task.abort();

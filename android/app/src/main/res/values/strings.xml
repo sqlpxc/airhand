@@ -616,7 +616,9 @@
     <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->
     <string name="gamepads">Gamepads</string>
     <string name="gamepad_toggle">Plug gamepads into the remote computer</string>
-    <string name="gamepad_ready">Each gamepad connected here shows up on the remote computer as an Xbox 360 controller. Games can make it vibrate</string>
+    <string name="gamepad_ready">Gamepads default to Xbox 360 mode with rumble</string>
+    <string name="gamepad_xbox_one">Xbox One mode</string>
+    <string name="gamepad_xbox_one_hint">Switching reconnects all gamepads. Turn off to restore Xbox 360 mode.</string>
     <string name="gamepad_no_driver_windows">To forward a gamepad, install usbip-win2 in Airhand → Settings → Components on the remote PC.</string>
     <string name="gamepad_no_driver_linux">The remote computer has neither uinput nor vhci-hcd: run sudo modprobe uinput there</string>
     <string name="gamepad_no_permission">Airhand on the remote computer can\'t use /dev/uinput: install Steam\'s controller rules (steam-devices) or add the udev rule from the Airhand docs</string>

@@ -327,6 +327,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
+        ControllerMsg::DualSense(generation, frame) => Request::DualSense(generation, frame),
         ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
@@ -1034,6 +1035,7 @@ mod tests {
             left_y: 0,
             right_x: 0,
             right_y: 0,
+            xbox_one: None,
         };
         let removed = InputEvent::GamepadRemoved { pad: 0 };
         assert_eq!(

@@ -1,4 +1,4 @@
-//! 控制端的手柄（见 `airhand_proto::session` 的"手柄"）：在本机插上虚拟的有线 Xbox 360 手柄，游戏看到的就是
+//! 控制端的手柄（见 `airhand_proto::session` 的"手柄"）：在本机插上虚拟的有线 Xbox 360 或 Xbox One 手柄，游戏看到的就是
 //! 一个插在 USB 上的真手柄（XInput、DirectInput、Windows.Gaming.Input、SDL、Steam、evdev……）。
 //!
 //! 用的是 [airhand-dock](https://github.com/sqlpxc/airhand-dock)：Windows 经 usbip-win2（要先装好，不用管理员权限，
@@ -36,6 +36,20 @@ pub const KEEP: std::time::Duration = std::time::Duration::from_secs(30);
 /// 插不上的手柄过这么久再试
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 const RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[cfg(any(windows, target_os = "linux"))]
+mod xbox_one;
+
+// Linux 的 uinput 后端只实现了 Xbox 360。探测在阻塞线程里做，输入热路径只读结果。
+#[cfg(target_os = "linux")]
+static USB_GAMEPAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn supports_xbox_one() -> bool {
+    #[cfg(target_os = "linux")]
+    return USB_GAMEPAD.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(target_os = "linux"))]
+    cfg!(windows)
+}
 
 /// 这台电脑现在能不能接手柄。还没看过时（[`probe`]）是不支持
 static STATUS: std::sync::LazyLock<watch::Sender<Status>> =
@@ -151,6 +165,8 @@ mod imp {
 
     pub fn probe() -> Status {
         let s = Dock::status(BackendKind::Auto);
+        #[cfg(target_os = "linux")]
+        super::USB_GAMEPAD.store(s.kind == BackendKind::VhciHcd, Ordering::Relaxed);
         if s.available {
             (GamepadSupport::Ready, None)
         } else {
@@ -168,9 +184,33 @@ mod imp {
         }
     }
 
+    #[derive(Clone)]
+    enum Device {
+        Compat(Xbox360),
+        One(super::xbox_one::XboxOne),
+    }
+
+    impl Device {
+        fn set_state(&self, state: &GamepadState) {
+            match self {
+                Self::Compat(d) => {
+                    d.set_state(state);
+                }
+                Self::One(d) => d.set_state(*state),
+            }
+        }
+
+        fn plug(&self, dock: Dock) -> airhand_dock::Result<Plugged> {
+            match self {
+                Self::Compat(d) => dock.plug(d),
+                Self::One(d) => d.plug(&dock),
+            }
+        }
+    }
+
     /// 一个虚拟手柄
     struct Pad {
-        device: Xbox360,
+        device: Device,
         /// 插拔线程插好之后放进来。丢掉它就是拔掉（会阻塞）：只在插拔线程上丢（[`discard`]）
         plugged: Option<Plugged>,
         /// 插拔线程正在插
@@ -209,7 +249,7 @@ mod imp {
             controller: Controller,
             index: u8,
             generation: u64,
-            device: Xbox360,
+            device: Device,
         },
         /// 拔掉（丢掉）这些
         Discard(Vec<Pad>),
@@ -259,7 +299,15 @@ mod imp {
                     generation,
                     device,
                 } => {
-                    let result = crate::runtime::dock::get().and_then(|d| d.plug(&device));
+                    // 切换模式时，跳过队列里已被替换的设备。
+                    if owners()
+                        .get(&controller)
+                        .and_then(|o| o.pads[index as usize].as_ref())
+                        .is_none_or(|p| p.generation != generation)
+                    {
+                        continue;
+                    }
+                    let result = crate::runtime::dock::get().and_then(|d| device.plug(d));
                     let mut owners = owners();
                     let pad = owners
                         .get_mut(&controller)
@@ -278,11 +326,10 @@ mod imp {
                             drop(owners);
                             drop(plugged);
                         }
-                        (Err(e), pad) => {
-                            if let Some(pad) = pad {
-                                pad.plugging = false;
-                                pad.retry_at = Some(Instant::now() + RETRY);
-                            }
+                        (Err(_), None) => {}
+                        (Err(e), Some(pad)) => {
+                            pad.plugging = false;
+                            pad.retry_at = Some(Instant::now() + RETRY);
                             drop(owners);
                             warn!(pad = index, "can't plug a virtual gamepad: {e}");
                             set_status((support(Some(e.kind())), Some(e.to_string())));
@@ -366,8 +413,10 @@ mod imp {
                         left_y,
                         right_x,
                         right_y,
+                        xbox_one,
                     } => self.set(
                         pad,
+                        xbox_one == Some(true) && super::supports_xbox_one(),
                         GamepadState {
                             buttons: Buttons(buttons),
                             left_trigger,
@@ -386,25 +435,39 @@ mod imp {
         }
 
         /// 第 `index` 个手柄现在是 `state`：还没有就创建它、交给插拔线程去插
-        fn set(&mut self, index: u8, state: GamepadState) {
+        fn set(&mut self, index: u8, xbox_one: bool, state: GamepadState) {
             if index >= MAX_GAMEPADS {
                 return;
             }
             self.join();
             let mut job = None;
-            let device = {
+            let mut replaced = None;
+            let (device, generation) = {
                 let mut owners = owners();
                 let Some(owner) = owners.get_mut(&self.controller) else {
                     return;
                 };
-                let pad = owner.pads[index as usize].get_or_insert_with(|| {
+                let slot = &mut owner.pads[index as usize];
+                if slot
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.device, Device::One(_)) != xbox_one)
+                    && let Some(old) = slot.take()
+                {
+                    // 先交给同一插拔线程拔掉，再插入新型号，旧回调由 generation 过滤。
+                    replaced = Some(old);
+                }
+                let pad = slot.get_or_insert_with(|| {
                     let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
-                    let device = Xbox360::new();
                     let controller = self.controller;
-                    // 刚创建的手柄还没有连接，设置回调不会等谁（见 Xbox360::on_output）
-                    device.on_output(move |o| {
-                        rumble(&controller, index, generation, o.large_motor, o.small_motor)
-                    });
+                    let output =
+                        move |large, small| rumble(&controller, index, generation, large, small);
+                    let device = if xbox_one {
+                        Device::One(super::xbox_one::XboxOne::new(output))
+                    } else {
+                        let d = Xbox360::new();
+                        d.on_output(move |o| output(o.large_motor, o.small_motor));
+                        Device::Compat(d)
+                    };
                     Pad {
                         device,
                         plugged: None,
@@ -424,8 +487,12 @@ mod imp {
                         device: pad.device.clone(),
                     });
                 }
-                pad.device.clone()
+                (pad.device.clone(), pad.generation)
             };
+            if let Some(old) = replaced {
+                discard(vec![old]);
+                rumble(&self.controller, index, generation, 0, 0);
+            }
             // 不拿着锁：状态变了会马上给系统一个报告（经 USB/IP 连接写出去）
             device.set_state(&state);
             if let Some(job) = job {
@@ -449,7 +516,7 @@ mod imp {
 
         /// 所有手柄放回原位（不拔掉）
         fn neutral(&mut self) {
-            let devices: Vec<Xbox360> = owners()
+            let devices: Vec<Device> = owners()
                 .get(&self.controller)
                 .map(|o| o.pads.iter().flatten().map(|p| p.device.clone()).collect())
                 .unwrap_or_default();
@@ -479,7 +546,7 @@ mod imp {
                 owners.remove(&self.controller);
                 return;
             }
-            let devices: Vec<Xbox360> = owner
+            let devices: Vec<Device> = owner
                 .pads
                 .iter()
                 .flatten()
@@ -582,7 +649,7 @@ mod imp {
                 let mut owners = owners();
                 let owner = owners.get_mut(&controller).unwrap();
                 owner.pads[0] = Some(Pad {
-                    device: Xbox360::new(),
+                    device: Device::Compat(Xbox360::new()),
                     plugged: None,
                     plugging: false,
                     retry_at: None,
@@ -625,7 +692,7 @@ mod imp {
             let mut b = Session::new(controller, 302, new);
             b.join();
             owners().get_mut(&controller).unwrap().pads[1] = Some(Pad {
-                device: Xbox360::new(),
+                device: Device::Compat(Xbox360::new()),
                 plugged: None,
                 plugging: false,
                 retry_at: None,
@@ -657,6 +724,78 @@ mod imp {
             assert!(owners().get(&controller).is_none());
         }
 
+        #[test]
+        #[ignore = "requires usbip-win2 or vhci-hcd"]
+        fn switch_idle_gamepad_model() {
+            assert_eq!(super::super::probe().0, GamepadSupport::Ready);
+            assert!(super::super::supports_xbox_one());
+            let controller = Controller {
+                host: [1; 32],
+                peer: [12; 32],
+            };
+            let (out, _control, _bulk) = airhand_link::host::queue::channel();
+            let mut session = Session::new(controller, 401, out);
+            for xbox_one in [None, Some(true), None] {
+                let input = InputEvent::Gamepad {
+                    pad: 0,
+                    buttons: 0,
+                    left_trigger: 0,
+                    right_trigger: 0,
+                    left_x: 0,
+                    left_y: 0,
+                    right_x: 0,
+                    right_y: 0,
+                    xbox_one,
+                };
+                session.handle(std::slice::from_ref(&input));
+                let generation = owners()[&controller].pads[0].as_ref().unwrap().generation;
+                let start = Instant::now();
+                loop {
+                    let ready = {
+                        let all = owners();
+                        let pad = all[&controller].pads[0].as_ref().unwrap();
+                        assert_eq!(matches!(pad.device, Device::One(_)), xbox_one.is_some());
+                        pad.plugged.is_some()
+                            && match &pad.device {
+                                Device::Compat(d) => d.is_connected(),
+                                Device::One(d) => d.started(),
+                            }
+                    };
+                    if ready {
+                        break;
+                    }
+                    assert!(
+                        start.elapsed().as_secs() < 15,
+                        "{:?}",
+                        super::super::status()
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                session.handle(&[InputEvent::ReleaseAll, input]);
+                assert_eq!(
+                    owners()[&controller].pads[0].as_ref().unwrap().generation,
+                    generation
+                );
+            }
+            let Device::Compat(last) = owners()[&controller].pads[0]
+                .as_ref()
+                .unwrap()
+                .device
+                .clone()
+            else {
+                unreachable!()
+            };
+            session.handle(&[InputEvent::GamepadRemoved { pad: 0 }]);
+            drop(session);
+            ended(401);
+            // Wait for the worker to finish detaching before this test process exits.
+            let start = Instant::now();
+            while last.is_connected() {
+                assert!(start.elapsed().as_secs() < 5);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+        }
+
         /// 真的插一个虚拟手柄、再拔掉（Windows 要装好 usbip-win2；Linux 要 root，或者能用 `/dev/uinput`）：
         /// `cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture`，跑的时候开着 joy.cpl 或者 `evtest` 能看到它
         #[test]
@@ -681,6 +820,7 @@ mod imp {
                 left_y: 0,
                 right_x: 0,
                 right_y: 0,
+                xbox_one: None,
             };
             s.handle(&[pad(0x1000, 1000)]);
             let wait = |what: &str, done: &dyn Fn() -> bool| {
@@ -702,7 +842,9 @@ mod imp {
                     .map(|p| p.device.clone())
             };
             wait("plugged", &|| device().is_some());
-            let d = device().unwrap();
+            let Device::Compat(d) = device().unwrap() else {
+                panic!("expected Xbox 360")
+            };
             wait("connected", &|| d.is_connected());
             println!("plugged: {d:?}");
             assert_eq!(d.state().left_x, 1000);

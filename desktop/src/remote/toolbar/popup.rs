@@ -179,11 +179,15 @@ impl Remote {
         self.switch_panel(w);
         self.access.cancel_confirmation();
         if closing && panel == Panel::More {
-            self.release();
-            self.stop_capture();
+            self.close_more();
         } else if !closing {
             self.dock.panel = Some(panel);
         }
+    }
+
+    fn close_more(&mut self) {
+        self.release_inputs();
+        self.stop_capture();
     }
 
     // Only one menu is visible. Don't resurrect an old submenu after choosing
@@ -225,7 +229,7 @@ impl Remote {
                 Page::Panel(panel)
             });
         }
-        if self.tools.capture_active() {
+        if self.tools.needs_more_panel() {
             return Some(Page::Panel(Panel::More));
         }
         self.has_notice().then_some(Page::Notice)
@@ -254,8 +258,7 @@ impl Remote {
             Some(Page::Control) => self.access.cancel_confirmation(),
             Some(Page::Panel(Panel::More) | Page::Annotation) => {
                 self.switch_panel(w);
-                self.release();
-                self.stop_capture();
+                self.close_more();
             }
             Some(Page::Panel(_) | Page::Virtual) => self.switch_panel(w),
             Some(Page::Notice) | None => return false,
@@ -267,7 +270,7 @@ impl Remote {
 
     pub(in crate::remote) fn blocking_panel(&self) -> bool {
         self.panel_page()
-            .is_some_and(|page| page.blocks_picture(self.tools.capture_active()))
+            .is_some_and(|page| page.blocks_picture(self.tools.needs_more_panel()))
     }
 
     pub(in crate::remote) fn click_away(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {

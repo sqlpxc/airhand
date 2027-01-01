@@ -1756,6 +1756,34 @@ test("后台会话断开或重连时，独立窗口不等主画面重新挂载�
   }
 });
 
+test("Xbox One is opt-in, reclaims stationary pads and respects host capabilities", () => {
+  const { session: s, calls } = sessionHarness();
+  const sent: any[] = [];
+  Object.assign(s, {
+    sid: 7, foreground: true, interactive: true, gamepadEnabled: true, gamepadClaimed: false,
+    input: { enqueue: (events: any[]) => sent.push(plain(events)) },
+  });
+  const status = (xboxOne?: boolean) => s.onEvent({ type: "gamepad", state: "ready", detail: null, xboxOne });
+  const pads = [{ type: "gamepad", pad: 0 }, { type: "gamepadRemoved", pad: 1 }];
+  status();
+  s.setXboxOne(true);
+  s.gamepadInput(pads, true);
+  assert.deepEqual(sent.at(-1), pads);
+  status(true);
+  s.gamepadInput(pads, true);
+  assert.deepEqual(sent.at(-1), pads);
+  s.setXboxOne(true);
+  assert.deepEqual(calls.slice(-2), [["release"], ["claim"]]);
+  s.gamepadInput(pads, true);
+  assert.deepEqual(sent.at(-1), [{ ...pads[0], xboxOne: true }, pads[1]]);
+  s.setXboxOne(false);
+  s.gamepadInput(pads, true);
+  assert.deepEqual(sent.at(-1), pads);
+  s.setXboxOne(true);
+  status();
+  assert.equal(s.xboxOneEnabled, false);
+});
+
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {
   const h = sessionHarness();
   const s = h.session;

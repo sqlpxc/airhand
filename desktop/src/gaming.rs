@@ -1,5 +1,7 @@
 //! Opt-in input for one foreground GPUI window. The view owns these guards;
 //! losing focus ends capture, and returning to the window never re-arms it.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod dualsense;
 mod gamepads;
 pub use gamepads::Gamepads;
 

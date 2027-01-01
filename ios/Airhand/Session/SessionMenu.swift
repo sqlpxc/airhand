@@ -867,6 +867,15 @@ struct GamepadPage: View {
                                 .font(.caption).foregroundStyle(s == .ready ? Theme.sub : Theme.bad)
                         }
                     }
+                    if session.xboxOneAvailable && s.usable {
+                        Toggle(isOn: Binding(get: { session.xboxOneEnabled }, set: { session.setXboxOne($0) })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L.t("gamepad_xbox_one"))
+                                Text(L.t("gamepad_xbox_one_hint")).font(.caption).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        .disabled(!session.gamepadEnabled)
+                    }
                 }
                 Section(L.t("gamepads")) {
                     let pads = session.gamepads?.pads ?? []
