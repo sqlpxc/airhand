@@ -1,22 +1,12 @@
 name: Mobile checks
 on:
-  pull_request:
-    paths:
-      - "android/**"
-      - "ios/**"
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - ".github/scripts/**"
-      - ".github/workflows/mobile.yml"
-      - ".github/workflows/release.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 concurrency:
-  group: mobile-${{ github.ref }}
+  group: mobile-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -62,14 +52,14 @@ jobs:
               ../.github/scripts/AndroidBridge.java
 
   ios:
-    name: iOS Swift tests and device build
+    name: iOS Swift tests
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@1.100.1
         with:
-          targets: aarch64-apple-ios-sim,aarch64-apple-ios
+          targets: aarch64-apple-ios-sim
       - name: Select the release SDK and XcodeGen
         run: |
           sudo xcode-select -s /Applications/Xcode_27.2.app
@@ -83,8 +73,13 @@ jobs:
           xcodebuild -project Airhand.xcodeproj -scheme Airhand -configuration Debug -sdk iphonesimulator \
             -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
             -parallel-testing-enabled NO AIRHAND_SERVER="$AIRHAND_SERVER" test
+      # The original event is preserved through Full checks. On tag pushes,
+      # Release already builds and validates the versioned IPA in parallel.
       - name: Build the release app and broadcast extension without developer credentials
+        if: github.event_name == 'workflow_dispatch'
         run: |
+          rustup target add aarch64-apple-ios
           ios/scripts/build-ipa.sh
           test -s ios/build/Airhand.ipa
-          git diff --exit-code -- ios/native/Cargo.lock
+      - name: Check the iOS lockfile
+        run: git diff --exit-code -- ios/native/Cargo.lock

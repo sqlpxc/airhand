@@ -1,20 +1,12 @@
 name: Shared Rust and relay checks
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "server/**"
-      - "web/ui/tests/protocol-contract.ts"
-      - ".cargo/**"
-      - ".github/workflows/core.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 concurrency:
-  group: core-${{ github.ref }}
+  group: core-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

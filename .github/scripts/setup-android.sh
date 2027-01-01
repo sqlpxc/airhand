@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by pull requests (one ABI) and releases (all three).
+# Shared by mobile checks (one ABI) and release builds (all three).
 set -euo pipefail
 cargo install cargo-ndk --version 4.1.2 --locked
 "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \

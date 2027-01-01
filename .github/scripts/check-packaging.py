@@ -31,6 +31,17 @@ def fake_executable(path, body):
     path.chmod(0o755)
 
 
+def package_uploads(jobs, version, platforms):
+    """Expand the release matrix into artifact names and paths on disk."""
+    for platform in platforms:
+        job = jobs[platform]
+        upload, = [s["with"] for s in job["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+        path = upload["path"].replace("${{ env.VERSION }}", version)
+        for target in job.get("strategy", {}).get("matrix", {}).get("include", [{"arch": "x64"}]):
+            name = upload["name"].replace("${{ matrix.arch }}", target["arch"])
+            yield name, path.replace("${{ matrix.arch }}", target["arch"])
+
+
 class Packaging(unittest.TestCase):
     def test_compose_preserves_service_data_mounts(self):
         for directory, name, variable in [
@@ -49,6 +60,9 @@ class Packaging(unittest.TestCase):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
             for job in workflow["jobs"].values():
+                if "uses" in job:
+                    # Reusable workflows have their own jobs, checked in the same loop.
+                    continue
                 for step in job["steps"]:
                     if "run" in step:
                         script = re.sub(r"\$\{\{.*?\}\}", "value", step["run"])
@@ -58,6 +72,43 @@ class Packaging(unittest.TestCase):
                      *(ROOT / ".github/scripts").glob("*.sh")]:
             subprocess.run(["bash", "-n", path], cwd=ROOT, check=True)
         subprocess.run(["sh", "-n", "packaging/linux/prerm"], cwd=ROOT, check=True)
+
+    def test_release_checks_and_manual_dispatch(self):
+        # Keep the YAML key "on" as a string, not a YAML 1.1 boolean.
+        workflows = {path.stem: yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
+                     for path in (ROOT / ".github/workflows").glob("*.yml")}
+        self.assertEqual({name for name, wf in workflows.items() if "pull_request" in wf["on"]},
+                         {"pr-title"})
+        suites = ("core", "web", "desktop", "mobile")
+        for name in ("checks", *suites):
+            self.assertEqual(set(workflows[name]["on"]), {"workflow_call", "workflow_dispatch"}, name)
+        checks = workflows["checks"]["jobs"]
+        for name in suites:
+            self.assertEqual(checks[name]["uses"], f"./.github/workflows/{name}.yml")
+            self.assertNotIn("if", checks[name])
+
+        jobs = workflows["release"]["jobs"]
+        self.assertEqual(jobs["checks"]["uses"], "./.github/workflows/checks.yml")
+        self.assertNotIn("if", jobs["checks"])
+        self.assertNotIn("if", jobs["release"])
+        # Tests and builds run side by side. Publish requires every one to succeed.
+        self.assertEqual(set(jobs["release"]["needs"]), jobs.keys() - {"release"})
+        for name in jobs.keys() - {"prepare", "release"}:
+            self.assertEqual(jobs[name]["needs"], "prepare", name)
+
+    def test_ios_device_build_runs_once(self):
+        workflows = ROOT / ".github/workflows"
+        mobile = yaml.safe_load((workflows / "mobile.yml").read_bytes())["jobs"]["ios"]["steps"]
+        release = yaml.safe_load((workflows / "release.yml").read_bytes())["jobs"]["ios"]["steps"]
+        simulator, = [s for s in mobile if "iphonesimulator" in s.get("run", "")]
+        lock, = [s for s in mobile if "git diff --exit-code -- ios/native/Cargo.lock" in s.get("run", "")]
+        self.assertNotIn("if", simulator)
+        self.assertNotIn("if", lock)
+        manual, = [s for s in mobile if "ios/scripts/build-ipa.sh" in s.get("run", "")]
+        self.assertEqual(manual["if"], "github.event_name == 'workflow_dispatch'")
+        package, = [s for s in release if "ios/scripts/build-ipa.sh" in s.get("run", "")]
+        self.assertNotIn("if", package)
+        self.assertIn("test -s ios/build/Airhand.ipa", package["run"])
 
     def test_signing_preflight_rejects_partial_configuration(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
@@ -106,14 +157,54 @@ class Packaging(unittest.TestCase):
         fixture = json.loads((ROOT / ".github/scripts/test-update.json").read_bytes())
         payload = json.loads(fixture["payload"])
         jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
-        assets = set()
-        for platform in ("windows", "linux", "macos"):
-            job = jobs[platform]
-            upload, = [step for step in job["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
-            path = upload["with"]["path"].replace("${{ env.VERSION }}", payload["version"])
-            for target in job.get("strategy", {}).get("matrix", {}).get("include", [{"arch": "x64"}]):
-                assets.add(path.replace("${{ matrix.arch }}", target["arch"]))
-        self.assertEqual(assets, {"dist/" + name for name in payload["assets"] if not name.endswith(".apk")})
+        uploads = package_uploads(jobs, payload["version"], ("windows", "linux", "macos", "android"))
+        self.assertCountEqual([path for _, path in uploads], ["dist/" + name for name in payload["assets"]])
+
+    def test_publish_only_uploads_checked_release_assets(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_bytes())["jobs"]
+        steps = jobs["release"]["steps"]
+        download, = [s["with"] for s in steps if s.get("with", {}).get("path") == "dist"]
+        checksums, = [s for s in steps if s.get("name") == "Checksums"]
+        publish, = [s for s in steps if s.get("name") == "Publish"]
+        version = "1.2.3-rc.4"
+        platforms = ("windows", "linux", "macos", "android", "ios", "server-linux", "server-windows")
+        packages = dict(package_uploads(jobs, version, platforms))
+        self.assertEqual(len(packages), 10)
+        self.assertRegex(download["pattern"], r"^\{[a-z0-9,-]+\}$")
+        self.assertCountEqual(download["pattern"][1:-1].split(","), packages.keys())
+
+        # Exercise the real checksum and upload commands without contacting GitHub.
+        fake_gh = """gh() { if [[ $2 == upload ]]; then printf '%s\\n' "${@:4}"; fi; }\n"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dist = root / "dist"
+            dist.mkdir()
+            for path in [*packages.values(), "dist/report.xml", "dist/log.txt", "dist/Airhand-update.json"]:
+                (root / path).write_bytes(b"fixture")
+            env = {"VERSION": version, "TAG": "v" + version, "PRERELEASE": "true", "RUNNER_TEMP": temp}
+            for key in ("", "configured"):
+                env["AIRHAND_UPDATE_PUBLIC_KEY"] = key
+                expected = set(packages.values())
+                if key:
+                    expected.add("dist/Airhand-update.json")
+                subprocess.run(["bash", "-eu", "-c", checksums["run"]], cwd=root / checksums["working-directory"],
+                               env=env, check=True, stdout=subprocess.DEVNULL)
+                sums = (dist / "SHA256SUMS.txt").read_text()
+                self.assertCountEqual([line.split()[1] for line in sums.splitlines()],
+                                      [Path(path).name for path in expected])
+                args = subprocess.check_output(["bash", "-eu", "-c", fake_gh + publish["run"]],
+                                               cwd=root, env=env, text=True)
+                self.assertCountEqual(args.splitlines(), [*expected, "dist/SHA256SUMS.txt", "--clobber"])
+
+            ipa = root / packages["ios"]
+            ipa.unlink()
+            for state in ("missing", "empty"):
+                if state == "empty":
+                    ipa.touch()
+                result = subprocess.run(["bash", "-eu", "-c", checksums["run"]], cwd=dist, env=env,
+                                        stdout=subprocess.PIPE, text=True)
+                self.assertNotEqual(result.returncode, 0, state)
+                self.assertIn(ipa.name, result.stdout)
 
     def test_macos_identity_and_permissions(self):
         info = plistlib.loads((ROOT / "packaging/macos/Info.plist").read_bytes())

@@ -12,7 +12,11 @@ Build dependencies go in `target/airhand-cache/`, packages in `dist/`. `python t
 
 ## Tests
 
-The `core.yml`, `web.yml`, `desktop.yml` and `mobile.yml` workflows in `.github/workflows/` cover the shared protocol and relay, web console, three desktop platforms and mobile apps. They run on relevant pull requests or by manual dispatch. Desktop checks compile release test targets; `bash tools/linux-test.sh --ci` runs only isolated D-Bus, Xvfb and software GL cases. Mobile checks exercise Android JNI exports and JVM calls, iOS simulator tests and an unsigned device build. Verify system shortcuts, game input, hardware decoding and actual upgrades on target machines.
+Pull requests automatically check only the [PR title](#pr-titles). Run tests relevant to your change locally. For the full suite without publishing, select **Actions → Full checks → Run workflow** or run `gh workflow run checks.yml --ref <branch>`. You can also run `core.yml`, `web.yml`, `desktop.yml` or `mobile.yml` individually.
+
+For both `vX.Y.Z-rc.N` and `vX.Y.Z` tags, **Release** runs the same four suites in parallel with the builds after **Prepare** succeeds. **Publish** waits for all checks and builds to pass. It verifies the ten expected packages before tagging Docker images and uploads only those packages, `SHA256SUMS.txt` and, when signing is configured, `Airhand-update.json`.
+
+Desktop checks compile release test targets; `bash tools/linux-test.sh --ci` runs only isolated D-Bus, Xvfb and software GL cases. Mobile checks exercise Android JNI exports and JVM calls and run iOS simulator tests. Manual checks also build the unsigned IPA. On release tags, only the iOS packaging job builds it. Verify system shortcuts, game input, hardware decoding and actual upgrades on target machines.
 
 These are commands to run, not a record of platforms tested. The app and its five private crates share the `desktop/` workspace and `desktop/Cargo.lock`. A root `cargo test` covers the shared crates and relay, **not** the desktop or web workspace. See [build requirements](building.md#requirements). Use a dedicated test machine or account for integration tests: some capture the desktop, inject input, replace the clipboard, play or mute sound, or attach devices.
 

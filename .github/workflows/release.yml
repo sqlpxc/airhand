@@ -151,6 +151,11 @@ jobs:
             echo "- Docker images: \`$registry/airhand-server\`, \`$registry/airhand-web\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # 正式版和预发布版都在 Prepare 通过后并行测试、构建。只有 Publish 需要等待两者。
+  checks:
+    needs: prepare
+    uses: ./.github/workflows/checks.yml
+
   # ───────────── 桌面客户端 ─────────────
 
   windows:
@@ -369,7 +374,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: android
-          path: dist/*
+          path: dist/Airhand_${{ env.VERSION }}_android.apk
           if-no-files-found: error
 
   ios:
@@ -404,7 +409,12 @@ jobs:
 
       # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
       - name: Build
-        run: ios/scripts/build-ipa.sh
+        run: |
+          # set-version 已更新本地包版本，只检查构建本身没有再修改锁文件。
+          cp ios/native/Cargo.lock "$RUNNER_TEMP/ios.Cargo.lock"
+          ios/scripts/build-ipa.sh
+          test -s ios/build/Airhand.ipa
+          cmp "$RUNNER_TEMP/ios.Cargo.lock" ios/native/Cargo.lock
 
       - name: Collect
         run: |
@@ -415,7 +425,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ios
-          path: dist/*
+          path: dist/Airhand_${{ env.VERSION }}_ios-unsigned.ipa
           if-no-files-found: error
 
   # ───────────── 中转服务器 ─────────────
@@ -469,7 +479,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: server-linux-${{ matrix.arch }}
-          path: dist/*
+          path: dist/airhand-server_${{ env.VERSION }}_linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
 
   server-windows:
@@ -507,7 +517,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: server-windows-x64
-          path: dist/*
+          path: dist/airhand-server_${{ env.VERSION }}_windows-x64.zip
           if-no-files-found: error
 
   # ───────────── Docker 镜像 ─────────────
@@ -534,8 +544,7 @@ jobs:
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-${{ matrix.image }}
-      # build-push-action 默认把构建记录传成 artifact（<owner>~<repo>~<id>.dockerbuild），用不上，
-      # 而且会被 Publish 当成要发布的文件（v0.4.2-rc.3 就这样多了 4 个附件）；构建摘要仍然显示在任务页面上
+      # 只上传镜像摘要文件，不上传 .dockerbuild 构建记录。
       DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v6
@@ -581,18 +590,17 @@ jobs:
           echo "$DIGEST" > "$RUNNER_TEMP/digest/${{ matrix.image }}-${{ matrix.arch }}"
           echo "$IMAGE@$DIGEST"
 
-      # 名字以 docker-digest- 开头：Publish 下载要发布的文件时按这个前缀排除（见 Publish 的第一步）
       - uses: actions/upload-artifact@v7
         with:
           name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digest/*
+          path: ${{ runner.temp }}/digest/${{ matrix.image }}-${{ matrix.arch }}
           if-no-files-found: error
 
   # ───────────── 发布 ─────────────
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
+    needs: [prepare, checks, windows, linux, macos, android, ios, server-linux, server-windows, docker]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -613,18 +621,17 @@ jobs:
         with:
           node-version: 24
 
-      # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
-      # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
+      # 测试和打包共享同一次运行，只下载指定的发布包。镜像摘要单独处理。
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: "!{docker-digest-*,*.dockerbuild}"
+          pattern: "{windows-x64,macos-arm64,macos-x64,linux-x64,linux-arm64,android,ios,server-linux-x64,server-linux-arm64,server-windows-x64}"
           merge-multiple: true
 
       - uses: actions/download-artifact@v8
         with:
           path: digests
-          pattern: docker-digest-*
+          pattern: "docker-digest-{server,web}-{amd64,arm64}"
           merge-multiple: true
 
       - name: Sign desktop and Android update manifest
@@ -635,8 +642,26 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum * > SHA256SUMS.txt
+          # 下载匹配的 artifact 不保证所有包都在。校验和与最终上传共用同一份文件清单。
+          files=(
+            "Airhand_${VERSION}_windows-x64-setup.exe"
+            "Airhand_${VERSION}_macos-"{arm64,x64}.dmg
+            "Airhand_${VERSION}_linux-"{x64,arm64}.deb
+            "Airhand_${VERSION}_android.apk"
+            "Airhand_${VERSION}_ios-unsigned.ipa"
+            "airhand-server_${VERSION}_linux-"{x64,arm64}.tar.gz
+            "airhand-server_${VERSION}_windows-x64.zip"
+          )
+          if [[ -n "$AIRHAND_UPDATE_PUBLIC_KEY" ]]; then files+=(Airhand-update.json); fi
+          for file in "${files[@]}"; do
+            if [[ ! -f "$file" || ! -s "$file" || -L "$file" ]]; then
+              echo "::error::Missing or invalid release asset: $file"
+              exit 1
+            fi
+          done
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          printf 'dist/%s\n' "${files[@]}" SHA256SUMS.txt > "$RUNNER_TEMP/release-assets"
 
       - name: Release notes
         env:
@@ -745,12 +770,13 @@ jobs:
       # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
       - name: Publish
         run: |
+          mapfile -t assets < "$RUNNER_TEMP/release-assets"
           if ! gh release view "$TAG" > /dev/null 2>&1; then
             pre=()
             [ "$PRERELEASE" = true ] && pre=(--prerelease)
             gh release create "$TAG" --draft --verify-tag --title "Airhand $TAG" \
               --notes-file notes.md --generate-notes "${pre[@]}"
           fi
-          gh release upload "$TAG" dist/* --clobber
+          gh release upload "$TAG" "${assets[@]}" --clobber
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
           gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"

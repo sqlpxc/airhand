@@ -1,0 +1,19 @@
+name: Full checks
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+# Each suite includes the caller's workflow name in its concurrency group so
+# a manual run on a release tag cannot cancel the release's checks.
+jobs:
+  core:
+    uses: ./.github/workflows/core.yml
+  web:
+    uses: ./.github/workflows/web.yml
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+  mobile:
+    uses: ./.github/workflows/mobile.yml

@@ -1,23 +1,12 @@
 name: Web console checks
 on:
-  pull_request:
-    paths:
-      - "web/**"
-      - "crates/airhand-link/**"
-      - "crates/airhand-paths/**"
-      - "crates/airhand-proto/**"
-      - "desktop/Cargo.lock"
-      - "assets/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".dockerignore"
-      - ".github/workflows/web.yml"
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 concurrency:
-  group: web-${{ github.ref }}
+  group: web-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

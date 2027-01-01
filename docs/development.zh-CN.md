@@ -12,7 +12,11 @@
 
 ## 测试
 
-`.github/workflows/` 的 `core.yml`、`web.yml`、`desktop.yml`、`mobile.yml` 分别检查共享协议与中转、网页、三种桌面平台和移动端。可以按改动路径在 PR 上触发，也能手动运行。桌面检查包括 release 测试目标的编译；Linux 的 `bash tools/linux-test.sh --ci` 只跑独立 D-Bus、Xvfb 和软件 GL 下的用例。移动端检查包括 Android JNI 导出与 JVM 调用、iOS 模拟器测试和未签名设备包构建。实际系统快捷键、游戏输入、硬件解码和安装升级仍需真机验证。
+PR 只自动检查[标题](#pr-标题)，请在本地运行与改动相关的测试。需要完整检查但不发布时，选择 **Actions → Full checks → Run workflow**，或运行 `gh workflow run checks.yml --ref <分支名>`。也可以单独运行 `core.yml`（共享协议与中转）、`web.yml`（网页）、`desktop.yml`（桌面）或 `mobile.yml`（移动端）。
+
+推送预发布标签 `vX.Y.Z-rc.N` 或正式版标签 `vX.Y.Z` 后，**Release** 在 **Prepare** 通过后并行运行这四组检查和各平台构建。全部通过后，**Publish** 会先核对 10 个发布包，再给 Docker 镜像打标签。GitHub Release 仅上传这些发布包、`SHA256SUMS.txt` 和配置签名时生成的 `Airhand-update.json`。
+
+桌面检查包括 release 测试目标的编译；Linux 的 `bash tools/linux-test.sh --ci` 只跑独立 D-Bus、Xvfb 和软件 GL 下的用例。移动端检查包括 Android JNI 导出与 JVM 调用、iOS 模拟器测试。手动检查还会构建未正式签名的 IPA；发版时只由 iOS 打包任务构建一次。实际系统快捷键、游戏输入、硬件解码和安装升级仍需真机验证。
 
 这里列的是测试方法，不代表已在各平台验证。桌面应用和五个桌面专用 crate 共用 `desktop/` 工作区和 `desktop/Cargo.lock`。仓库根目录的 `cargo test` 覆盖共享库和中转服务器，**不覆盖**桌面和网页工作区。依赖见[构建](building.zh-CN.md#依赖)。集成测试可能采集桌面、注入键鼠、替换剪贴板内容、播放声音、静音或连接设备，请使用专用测试机或测试账户。
 
