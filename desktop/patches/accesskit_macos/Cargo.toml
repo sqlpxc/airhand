@@ -1,0 +1,58 @@
+[package]
+edition = "2024"
+rust-version = "1.85"
+name = "accesskit_macos"
+version = "0.26.3"
+publish = false
+authors = ["The AccessKit contributors"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AccessKit/accesskit"
+description = "AccessKit UI accessibility infrastructure: macOS adapter (with KVO subclass drop fix from #835)"
+
+[workspace]
+
+[lib]
+name = "accesskit_macos"
+path = "src/lib.rs"
+
+[[test]]
+name = "kvo_drop"
+path = "tests/kvo_drop.rs"
+harness = false
+
+[dependencies.accesskit]
+version = "0.24.1"
+
+[dependencies.accesskit_consumer]
+version = "0.38.0"
+
+[dependencies.hashbrown]
+version = "0.16"
+features = ["default-hasher"]
+default-features = false
+
+[dependencies.objc2]
+version = "0.5.1"
+
+[dependencies.objc2-app-kit]
+version = "0.2.0"
+features = [
+    "NSAccessibility",
+    "NSAccessibilityConstants",
+    "NSAccessibilityElement",
+    "NSAccessibilityProtocols",
+    "NSColor",
+    "NSResponder",
+    "NSText",
+    "NSView",
+    "NSWindow",
+]
+
+[dependencies.objc2-foundation]
+version = "0.2.0"
+features = [
+    "NSArray",
+    "NSDictionary",
+    "NSValue",
+    "NSThread",
+]

@@ -58,6 +58,11 @@ jobs:
           xcodebuild -version
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
           echo 'MACOSX_DEPLOYMENT_TARGET=13.0' >> "$GITHUB_ENV"
+      # The patched dependency is outside the workspace. Exercise its main-thread
+      # AppKit test with the exact dependency versions used by the desktop app.
+      - name: Test macOS window teardown with a nextResponder observer
+        if: runner.os == 'macOS'
+        run: cargo test --locked --manifest-path desktop/Cargo.toml -p accesskit_macos@0.26.3 --test kvo_drop
       - uses: actions/setup-node@v6
         if: runner.os == 'Windows'
         with:

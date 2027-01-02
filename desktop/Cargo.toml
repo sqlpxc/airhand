@@ -14,7 +14,7 @@ path = "src/main.rs"
 [workspace]
 resolver = "3"
 members = ["clipboard", "host", "player", "profile", "updater"]
-exclude = ["patches/notify-rust"]
+exclude = ["patches/notify-rust", "patches/accesskit_macos"]
 
 [workspace.package]
 version = "0.6.0"
@@ -42,8 +42,15 @@ gstreamer-app = { version = "0.23", features = ["v1_22"] }
 # GPUI calls only the Freedesktop notification API on Linux. Use GIO (which
 # the host already needs) instead of resolving another platform's WinRT stack
 # via the cross-platform notification crate, even in all-target lockfiles.
+#
+# gpui_platform_macos 0.3.0 depends on accesskit_macos 0.26.3, which resets
+# the NSView class on Drop even when AppKit KVO (e.g. Touch Bar observing
+# nextResponder) has subclassed it, crashing with NSRangeException on close.
+# Backport AccessKit #835 (first released in 0.27.2) for issue #438. If AppKit
+# observes the view first, defer installation until its original class returns.
 [patch.crates-io]
 notify-rust = { path = "patches/notify-rust" }
+accesskit_macos = { path = "patches/accesskit_macos" }
 
 [features]
 loopback-bench = ["airhand-profile/loopback-bench"]
