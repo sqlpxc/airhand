@@ -168,7 +168,15 @@ impl Job {
 
     /// Commit before any installer can run. If we are killed after hand-off,
     /// neither the filename nor the owner record qualifies for a sweep.
-    pub(super) fn commit(&self) -> io::Result<()> {
+    pub(super) fn commit(&self, writer: File) -> io::Result<()> {
+        writer.sync_all()?;
+        // A concurrent spawn can retain a duplicate until exec, even with
+        // CLOEXEC. Release the writer's flock so an immediate discard can
+        // lock the renamed file. The separate owner.lock stays held.
+        #[cfg(unix)]
+        writer.unlock()?;
+        drop(writer);
+
         platform::check_path(&self.dir)?;
         self.dir.only_known_files(PART)?;
         drop(self.open(PART, Purpose::Inspect)?);

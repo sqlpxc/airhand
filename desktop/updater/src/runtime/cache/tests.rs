@@ -3,17 +3,22 @@ use std::fs;
 use super::*;
 use crate::runtime::tests::temp_cache;
 
-fn partial(cache: &Path) -> (Job, PathBuf) {
+fn partial(cache: &Path) -> (Job, File, PathBuf) {
     let (job, mut file) = Job::create(cache).unwrap();
     file.write_all(b"partial").unwrap();
     let dir = job.dir.path.clone();
-    (job, dir)
+    (job, file, dir)
 }
 
 fn abandoned(cache: &Path) -> PathBuf {
-    let (job, dir) = partial(cache);
-    drop(job);
+    let (_job, _file, dir) = partial(cache);
     dir
+}
+
+fn committed(cache: &Path) -> (Job, PathBuf) {
+    let (job, file, dir) = partial(cache);
+    job.commit(file).unwrap();
+    (job, dir)
 }
 
 fn age(path: &Path) {
@@ -53,7 +58,7 @@ fn size_and_clear_agree_on_owned_stale_bytes_only() {
 #[test]
 fn live_owner_and_independently_locked_files_are_skipped_even_when_old() {
     let (_temp, cache) = temp_cache();
-    let (job, dir) = partial(&cache);
+    let (job, _, dir) = partial(&cache);
     assert_eq!(scan(&cache, true, later()).unwrap(), 0);
     assert!(dir.join(PART).is_file());
     drop(job);
@@ -70,8 +75,7 @@ fn live_owner_and_independently_locked_files_are_skipped_even_when_old() {
 #[test]
 fn installer_outliving_the_worker_is_never_a_partial() {
     let (_temp, cache) = temp_cache();
-    let (job, dir) = partial(&cache);
-    job.commit().unwrap();
+    let (job, dir) = committed(&cache);
     assert!(job.package().is_ok());
     drop(job); // e.g. NSIS stopped the tray before starting the new version.
     assert_eq!(scan(&cache, false, later()).unwrap(), 0);
@@ -81,6 +85,20 @@ fn installer_outliving_the_worker_is_never_a_partial() {
     fs::rename(dir.join(READY), dir.join(PART)).unwrap();
     assert_eq!(scan(&cache, true, later()).unwrap(), 0);
     assert!(dir.join(PART).is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_package_can_be_discarded_while_a_child_inherits_the_writer() {
+    let (_temp, cache) = temp_cache();
+    let (job, writer, dir) = partial(&cache);
+    // Model a concurrent spawn before exec closes the child's CLOEXEC fd.
+    // A duplicate shares the writer's flock, unlike an independent open.
+    let inherited = writer.try_clone().unwrap();
+    job.commit(writer).unwrap();
+    job.discard().unwrap();
+    assert!(!dir.exists());
+    drop(inherited);
 }
 
 #[test]
@@ -125,24 +143,22 @@ fn hard_links_and_unexpected_installer_destinations_are_not_overwritten() {
         assert_eq!(scan(&cache, true, later()).unwrap(), 0);
         assert!(abandoned.join(PART).is_file());
     }
-    let (job, dir) = partial(&cache);
+    let (job, writer, dir) = partial(&cache);
     fs::write(dir.join(READY), b"unknown").unwrap();
-    assert!(job.commit().is_err());
+    assert!(job.commit(writer).is_err());
     assert_eq!(fs::read(dir.join(READY)).unwrap(), b"unknown");
 }
 
 #[test]
 fn explicit_discard_refuses_unknown_entries_and_busy_packages() {
     let (_temp, cache) = temp_cache();
-    let (job, dir) = partial(&cache);
-    job.commit().unwrap();
+    let (job, dir) = committed(&cache);
     fs::write(dir.join("notes"), b"keep").unwrap();
     assert!(job.discard().is_err());
     assert_eq!(fs::read(dir.join("notes")).unwrap(), b"keep");
     assert!(dir.join(READY).is_file());
 
-    let (job, dir) = partial(&cache);
-    job.commit().unwrap();
+    let (job, dir) = committed(&cache);
     let busy = File::open(dir.join(READY)).unwrap();
     busy.try_lock().unwrap();
     assert!(job.discard().is_err());
@@ -226,8 +242,7 @@ fn rejects_a_reparse_point_before_descending_into_it() {
 #[test]
 fn moved_package_parent_is_not_reopened_for_install_or_discard() {
     let (_temp, cache) = temp_cache();
-    let (job, dir) = partial(&cache);
-    job.commit().unwrap();
+    let (job, dir) = committed(&cache);
     let replacement = cache.join("moved");
     fs::rename(&dir, &replacement).unwrap();
     std::os::unix::fs::symlink(&replacement, &dir).unwrap();

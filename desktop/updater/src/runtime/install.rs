@@ -326,8 +326,6 @@ pub(super) fn download(
         file.write_all(&buf[..n]).map_err(io)?;
         progress(received, total.max(received));
     }
-    file.sync_all().map_err(io)?;
-    drop(file);
     let got: [u8; 32] = hasher.finalize().into();
     if got != expected || (asset.size != 0 && received != asset.size) {
         warn!(
@@ -337,7 +335,7 @@ pub(super) fn download(
         );
         return Err(UpdateProblem::Corrupted);
     }
-    if let Err(e) = job.commit() {
+    if let Err(e) = job.commit(file) {
         // Publishing can succeed before the owner record fails to sync.
         // discard checks the payload identity and refuses unfinished jobs.
         let _ = job.discard();
