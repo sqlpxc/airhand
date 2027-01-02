@@ -95,6 +95,8 @@ enum Denied {
     WaitLimit,
     /// 对方会话数已满
     Busy,
+    /// 中转服务器的会话总数已满
+    RelayBusy,
 }
 
 impl Denied {
@@ -116,6 +118,7 @@ impl Denied {
             }
             Denied::WaitLimit => "too many hosts pending on this controller connection",
             Denied::Busy => "the host already has as many sessions as it allows",
+            Denied::RelayBusy => "the relay has reached its session limit",
         }
     }
 
@@ -125,7 +128,7 @@ impl Denied {
             Denied::Offline => ConnectError::Offline,
             Denied::Revoked => ConnectError::Revoked,
             Denied::Limited | Denied::Flooding | Denied::WaitLimit => ConnectError::RateLimited,
-            Denied::Busy => ConnectError::Busy,
+            Denied::Busy | Denied::RelayBusy => ConnectError::Busy,
         }
     }
 }
@@ -608,12 +611,14 @@ impl Broker {
             return Err(Denied::Busy);
         }
         let label = format!("{}@{} -> {code}", ctrl.name, ctrl.peer);
-        let session_id = self.add_session(Session::new(
-            (host.conn_id, host.conn.clone()),
-            (ctrl.conn_id, ctrl.tx.conn.clone()),
-            slot,
-            label.clone(),
-        ));
+        let session_id = self
+            .add_session(Session::new(
+                (host.conn_id, host.conn.clone()),
+                (ctrl.conn_id, ctrl.tx.conn.clone()),
+                slot,
+                label.clone(),
+            ))
+            .ok_or(Denied::RelayBusy)?;
         let incoming = ServerMsg::Incoming {
             session_id,
             peer: Peer {

@@ -33,6 +33,7 @@ Environment variables (see `docker-compose.yml`):
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
 | `AIRHAND_DB` | `airhand.db` in the relay directory, independent of `AIRHAND_CERT` | SQLite database of fixed and retired codes. Losing it can release codes to other hosts. If the database cannot be opened or has an unsupported version, startup fails |
 | `AIRHAND_MAX_SESSIONS` | `4` | Max simultaneous controllers per host |
+| `AIRHAND_MAX_TOTAL_SESSIONS` | `1024` | Max concurrent sessions per relay process, including sessions still starting. At capacity, new requests receive `Busy` and existing sessions continue. |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | Max simultaneous connections per IPv4 address / IPv6 /64 (a web console uses one per browser tab; raise it if many hosts share one public IP) |
 | `AIRHAND_NEW_CODES_PER_IP` | `30` | Max fresh control codes per IPv4 address / IPv6 /48 per 10 minutes (getting an existing code back doesn't count) |
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | Max connections per minute from one IPv4 address / IPv6 /64 to the same host (never lower than `AIRHAND_MAX_SESSIONS`; raise it if many controllers behind one public IP connect to the same host) |

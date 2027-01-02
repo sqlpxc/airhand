@@ -33,6 +33,7 @@ docker compose logs airhand | grep fingerprint
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | 自动生成证书时写入的 SAN |
 | `AIRHAND_DB` | 中转数据目录里的 `airhand.db`，不随 `AIRHAND_CERT` 改变 | 保存固定和已作废控制码的 SQLite 数据库。丢失后，控制码可能被分给别的被控端。数据库打不开或版本不支持时，服务器拒绝启动 |
 | `AIRHAND_MAX_SESSIONS` | `4` | 每台被控端同时允许的控制端数量 |
+| `AIRHAND_MAX_TOTAL_SESSIONS` | `1024` | 单个中转服务进程的并发会话总上限，包含正在建立的会话。达到上限后新请求返回 `Busy`，已有会话不受影响 |
 | `AIRHAND_MAX_CONNS_PER_IP` | `128` | 同一个 IPv4 地址 / IPv6 的 /64 同时最多几条连接（网页控制台每个标签页一条；很多被控端共用一个出口 IP 时调大） |
 | `AIRHAND_NEW_CODES_PER_IP` | `30` | 同一个 IPv4 地址 / IPv6 的 /48 每 10 分钟最多分配几个新控制码（取回原来的控制码不算） |
 | `AIRHAND_CONNECTS_PER_MINUTE` | `6` | 同一个 IPv4 地址 / IPv6 的 /64 一分钟内最多向同一台被控端发起几次连接（不低于 `AIRHAND_MAX_SESSIONS`；很多控制端共用一个出口 IP 连同一台被控端时调大） |

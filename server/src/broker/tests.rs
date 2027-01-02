@@ -273,6 +273,7 @@ fn secrets_are_signed_for_one_code() {
 fn test_config(db: Option<std::path::PathBuf>) -> Config {
     Config {
         max_sessions_per_host: 8,
+        max_total_sessions: Config::DEFAULT_MAX_TOTAL_SESSIONS,
         db,
         max_conns_per_ip: Config::DEFAULT_MAX_CONNS_PER_IP,
         new_codes_per_ip: 1000,
@@ -1600,6 +1601,114 @@ async fn a_host_that_isnt_ready_is_answered_like_an_unknown_code() {
     assert_eq!(broker.failure_count(ip), 2);
 }
 
+async fn disconnect_signal(signal: &mut Signal) {
+    signal.send.finish().unwrap();
+    timeout(Duration::from_secs(5), signal.conn.closed())
+        .await
+        .unwrap();
+}
+
+/// 两端已完成握手。信令先于会话结束时，不能依赖客户端再主动关闭控制通道。
+async fn check_signal_disconnect(role: Role) {
+    let (broker, cfg) = start_cfg(Config {
+        max_sessions_per_host: 1,
+        ..test_config(None)
+    })
+    .await;
+    let (mut host, id) = register(&cfg, None).await;
+    let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let (host_router, _host_task) = Router::start(&host.conn);
+    let (ctrl_router, _ctrl_task) = Router::start(&ctrl.conn);
+    let (initiator, init) = initiate(id.code);
+    let grant = ask_with(&mut ctrl, 1, id.code, None, init).await.unwrap();
+    let msg = next(&mut host).await;
+    let (inc, _kick) = incoming(&host, &host_router, id.code, msg);
+    let gate = KnownGate(Identity::generate());
+    let (io, link) = tokio::join!(
+        HostStreams::open(&inc, 2, 16, &gate),
+        establish(&ctrl_router, &ctrl.conn, grant.session_id, initiator)
+    );
+    let (_io, _link) = (io.unwrap(), link.unwrap());
+    assert_eq!(broker.session_counts(), (1, 0));
+
+    let signal = if role == Role::Host {
+        &mut host
+    } else {
+        &mut ctrl
+    };
+    disconnect_signal(signal).await;
+    assert_eq!(
+        broker.session_counts(),
+        (0, 0),
+        "{role:?} disconnected: cleanup must not wait for the janitor"
+    );
+
+    if role == Role::Controller {
+        // 被控端还在线，唯一的会话名额可以立即复用。
+        let mut other = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+        ask(&mut other, 1, id.code, None).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn controller_signal_disconnect_releases_session() {
+    check_signal_disconnect(Role::Controller).await;
+}
+
+#[tokio::test]
+async fn host_signal_disconnect_releases_session() {
+    check_signal_disconnect(Role::Host).await;
+}
+
+async fn open_control_lanes(
+    broker: &Broker,
+    host: &Signal,
+    ctrl: &Signal,
+    sid: u64,
+) -> [SendStream; 2] {
+    let host_lane = open_lane(&host.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    let ctrl_lane = open_lane(&ctrl.conn, sid, SessionLane::Control)
+        .await
+        .unwrap();
+    wait_until("both control lanes opened", || {
+        broker.session_counts() == (1, 0)
+    })
+    .await;
+    [host_lane, ctrl_lane]
+}
+
+#[tokio::test]
+async fn janitor_reclaims_started_sessions_only_when_a_connection_closes() {
+    for role in [Role::Host, Role::Controller] {
+        let (broker, cfg) = start().await;
+        let (mut host, id) = register(&cfg, None).await;
+        let mut ctrl = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+        let sid = ask(&mut ctrl, 1, id.code, None).await.unwrap().session_id;
+        let _lanes = open_control_lanes(&broker, &host, &ctrl, sid).await;
+
+        // 超过建立时限只清理待建立的会话，保留已经启动的会话。
+        ask(&mut ctrl, 2, id.code, None).await.unwrap();
+        assert_eq!(broker.session_counts(), (2, 1));
+        broker.expire_sessions(Instant::now() + Duration::from_secs(60));
+        assert_eq!(broker.session_counts(), (1, 0));
+
+        // 断开期间暂存会话表，让信令和转发任务都无法清理它，单独验证后台兜底。
+        let orphaned = std::mem::take(&mut *broker.sessions.lock());
+        let signal = if role == Role::Host {
+            &mut host
+        } else {
+            &mut ctrl
+        };
+        disconnect_signal(signal).await;
+        *broker.sessions.lock() = orphaned;
+        assert_eq!(broker.session_counts(), (1, 0));
+        broker.expire_sessions(Instant::now());
+        assert_eq!(broker.session_counts(), (0, 0), "{role:?} disconnected");
+    }
+}
+
 /// 未知通道和重复常驻流都被拒绝。控制通道结束时，其他通道随会话一起关闭。
 #[tokio::test]
 async fn unknown_lanes_and_duplicate_persistent_streams_are_rejected() {
@@ -2224,6 +2333,46 @@ async fn new_codes_are_limited_per_network() {
     );
     let (_again, back) = register(&cfg, Some(a)).await;
     assert_eq!(back, a);
+}
+
+#[tokio::test]
+async fn relay_session_limit_counts_active_and_pending_sessions_across_hosts() {
+    let (broker, cfg) = start_cfg(Config {
+        max_total_sessions: 2,
+        max_sessions_per_host: 1,
+        connects_per_minute: 1,
+        ..test_config(None)
+    })
+    .await;
+    let (host, a) = register(&cfg, None).await;
+    let (_host_b, b) = register(&cfg, None).await;
+    let (mut host_c, c) = register(&cfg, None).await;
+    let mut first = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+    let mut second = connect_signal(&cfg, Role::Controller, None).await.unwrap();
+
+    let sid = ask(&mut first, 1, a.code, None).await.unwrap().session_id;
+    let _lanes = open_control_lanes(&broker, &host, &first, sid).await;
+    let pending = ask(&mut second, 1, b.code, None).await.unwrap();
+    assert_eq!(
+        ask(&mut second, 2, c.code, None).await.unwrap_err(),
+        ConnectError::Busy
+    );
+    assert_eq!(broker.session_counts(), (2, 1));
+
+    // 第一条连接断开不影响第二条。之前被拒的请求既没占用 C 的名额，也没计入限速。
+    disconnect_signal(&mut first).await;
+    assert_eq!(broker.session_counts(), (1, 1));
+    assert!(broker.sessions.lock().contains_key(&pending.session_id));
+    let granted = ask(&mut second, 3, c.code, None).await.unwrap();
+    assert!(matches!(
+        next(&mut host_c).await,
+        ServerMsg::Incoming { session_id, .. } if session_id == granted.session_id
+    ));
+    assert_eq!(broker.session_counts(), (2, 2));
+
+    // 同一控制端的两个待建立会话都应立刻回收。
+    disconnect_signal(&mut second).await;
+    assert_eq!(broker.session_counts(), (0, 0));
 }
 
 /// 控制码对了的连接请求也限速（按来源和控制码），不然知道控制码的人反复发起连接，就能一直占满被控端的会话槽位。

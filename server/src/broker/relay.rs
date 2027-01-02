@@ -8,10 +8,11 @@
 //! * 一端 reset / 叫停了一条流，转给另一端的那条也用同一个错误码 reset / 叫停（文件流靠它说明原因）；
 //! * 会话的数据报按开头的会话 ID 在两端之间原样转发（[`Broker::relay_datagrams`]）。
 //!
-//! 任何一端的控制通道（0 号）结束，整个会话结束：其它通道随之断开、不再转发数据报、归还会话槽位。
-//! 两端的控制通道一直没都到的会话由 [`Broker::janitor`] 清掉。
+//! 任一端的信令或控制通道（0 号）结束，整个会话结束：其它通道随之断开、不再转发数据报、归还会话槽位。
+//! [`Broker::janitor`] 兜底清理连接已关闭或控制通道建立超时的会话。
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,7 +35,47 @@ use super::{Broker, HANDSHAKE_TIMEOUT};
 /// 两端的控制通道最多等这么久
 const PENDING_TTL: Duration = Duration::from_secs(20);
 
-/// 一个会话：从服务器批准开始，到任何一端的控制通道结束为止
+/// 两个索引在同一把锁里更新，信令断开时只需处理这条连接上的会话。
+#[derive(Default)]
+pub(super) struct Sessions {
+    by_id: HashMap<u64, Session>,
+    by_conn: HashMap<u64, HashSet<u64>>,
+}
+
+impl Sessions {
+    pub(super) fn contains_key(&self, id: &u64) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    fn insert(&mut self, id: u64, session: Session) {
+        for conn_id in [session.host.0, session.ctrl.0] {
+            self.by_conn.entry(conn_id).or_default().insert(id);
+        }
+        self.by_id.insert(id, session);
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Session> {
+        let session = self.by_id.remove(&id)?;
+        for conn_id in [session.host.0, session.ctrl.0] {
+            if let Entry::Occupied(mut entry) = self.by_conn.entry(conn_id) {
+                entry.get_mut().remove(&id);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+        Some(session)
+    }
+
+    /// 在同一把锁里选定和移除会话，通知转发任务和记日志留到锁外。
+    fn remove_all(&mut self, ids: impl IntoIterator<Item = u64>) -> Vec<(u64, Session)> {
+        ids.into_iter()
+            .filter_map(|id| self.remove(id).map(|session| (id, session)))
+            .collect()
+    }
+}
+
+/// 一个会话：从服务器批准开始，到任何一端的信令或控制通道结束为止
 pub(super) struct Session {
     /// 两端的连接（编号和连接）
     host: (u64, quinn::Connection),
@@ -81,6 +122,28 @@ impl Session {
     /// 两端的控制通道都到了
     fn started(&self) -> bool {
         self.opened.iter().all(|o| o & CONTROL != 0)
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        (!self.started() && now - self.created > PENDING_TTL)
+            || self.host.1.close_reason().is_some()
+            || self.ctrl.1.close_reason().is_some()
+    }
+
+    fn finish(self, id: u64) {
+        self.ended.send_replace(true);
+        let file_bytes = self.file_bytes.load(Ordering::Relaxed);
+        if file_bytes > 0 {
+            info!(
+                session_id = id,
+                file_bytes,
+                "{}: session ended, {} of clipboard files relayed",
+                self.label,
+                crate::format_size(file_bytes)
+            );
+        } else {
+            info!(session_id = id, "{}: session ended", self.label);
+        }
     }
 
     /// 连接 `conn_id` 发来的东西转给谁；不是这个会话的两端时为 `None`
@@ -190,9 +253,12 @@ async fn pipe(
 }
 
 impl Broker {
-    /// 登记一个新会话，从现在起转发它的通道和数据报。返回随机挑的会话 ID（挑和登记在同一把锁里，不会撞上别的会话）
-    pub(super) fn add_session(&self, s: Session) -> u64 {
+    /// 检查总量、挑选 ID 和登记会话共用一把锁。满额时丢弃会话，自动归还被控端的槽位。
+    pub(super) fn add_session(&self, s: Session) -> Option<u64> {
         let mut sessions = self.sessions.lock();
+        if sessions.by_id.len() >= self.cfg.max_total_sessions {
+            return None;
+        }
         let mut rng = rand::rng();
         let id = loop {
             let id: u64 = rng.random();
@@ -201,48 +267,55 @@ impl Broker {
             }
         };
         sessions.insert(id, s);
-        id
+        Some(id)
+    }
+
+    /// 两端可能同时断开，也可能已有控制通道退出。只有取到会话的一方执行清理。
+    pub(super) fn end_connection_sessions(&self, conn_id: u64) {
+        let ended = {
+            let mut sessions = self.sessions.lock();
+            let Some(ids) = sessions.by_conn.remove(&conn_id) else {
+                return;
+            };
+            sessions.remove_all(ids)
+        };
+        for (id, session) in ended {
+            session.finish(id);
+        }
     }
 
     /// 结束一个会话：转发任务随之断开各自的通道，不再转发数据报，归还会话槽位
     pub(super) fn end_session(&self, id: u64) {
-        let s = self.sessions.lock().remove(&id);
+        let s = self.sessions.lock().remove(id);
         if let Some(s) = s {
-            s.ended.send_replace(true);
-            let file_bytes = s.file_bytes.load(Ordering::Relaxed);
-            if file_bytes > 0 {
-                info!(
-                    session_id = id,
-                    file_bytes,
-                    "{}: session ended, {} of clipboard files relayed",
-                    s.label,
-                    crate::format_size(file_bytes)
-                );
-            } else {
-                info!(session_id = id, "{}: session ended", s.label);
-            }
+            s.finish(id);
         }
     }
 
     /// (会话, 其中两端的控制通道还没都到的)
     pub(super) fn session_counts(&self) -> (usize, usize) {
         let sessions = self.sessions.lock();
-        let starting = sessions.values().filter(|s| !s.started()).count();
-        (sessions.len(), starting)
+        let starting = sessions.by_id.values().filter(|s| !s.started()).count();
+        (sessions.by_id.len(), starting)
     }
 
-    /// 两端的控制通道一直没都到的会话
+    /// 已启动的会话不设时限，但任一端的连接已经关闭时也要回收。
     pub(super) fn expire_sessions(&self, now: Instant) {
-        let expired: Vec<u64> = self
-            .sessions
-            .lock()
-            .iter()
-            .filter(|(_, s)| !s.started() && now - s.created > PENDING_TTL)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in expired {
-            debug!(session_id = id, "the session never started");
-            self.end_session(id);
+        let expired = {
+            let mut sessions = self.sessions.lock();
+            let ids: Vec<_> = sessions
+                .by_id
+                .iter()
+                .filter_map(|(&id, s)| s.expired(now).then_some(id))
+                .collect();
+            sessions.remove_all(ids)
+        };
+        for (id, session) in expired {
+            debug!(
+                session_id = id,
+                "session setup timed out or a connection closed"
+            );
+            session.finish(id);
         }
     }
 
@@ -266,7 +339,7 @@ impl Broker {
                 continue;
             }
             peers.retain(|_, (_, ended)| live(ended));
-            let found = self.sessions.lock().get(&session_id).and_then(|s| {
+            let found = self.sessions.lock().by_id.get(&session_id).and_then(|s| {
                 let to = s.peer_of(conn_id)?.clone();
                 Some((to, s.ended.subscribe()))
             });
@@ -306,13 +379,14 @@ impl Broker {
     pub(super) fn host_frame_streams(&self, session_id: u64) -> u16 {
         self.sessions
             .lock()
+            .by_id
             .get(&session_id)
             .map_or(0, |s| s.frames[0])
     }
 
     /// 一条帧流转发完了（或者没转成）：会话 `session_id` 第 `side` 端开着的帧流（`file`：文件流）少了一条
     fn frame_done(&self, session_id: u64, side: usize, file: bool) {
-        if let Some(s) = self.sessions.lock().get_mut(&session_id) {
+        if let Some(s) = self.sessions.lock().by_id.get_mut(&session_id) {
             let n = if file {
                 &mut s.files[side]
             } else {
@@ -327,6 +401,7 @@ impl Broker {
     pub(super) fn session_file_bytes(&self, session_id: u64) -> u64 {
         self.sessions
             .lock()
+            .by_id
             .get(&session_id)
             .map_or(0, |s| s.file_bytes.load(Ordering::Relaxed))
     }
@@ -358,7 +433,7 @@ impl Broker {
         }
         let found = {
             let mut sessions = self.sessions.lock();
-            sessions.get_mut(&session_id).and_then(|s| {
+            sessions.by_id.get_mut(&session_id).and_then(|s| {
                 let side = match role {
                     Role::Host if s.host.0 == conn_id => 0,
                     Role::Controller if s.ctrl.0 == conn_id => 1,

@@ -32,6 +32,8 @@ services:
       AIRHAND_CERT_NAMES: airhand,localhost
       # 每台被控端最多允许几个控制端同时连接
       AIRHAND_MAX_SESSIONS: "4"
+      # 整个中转服务器的并发会话总上限，包含正在建立的会话
+      AIRHAND_MAX_TOTAL_SESSIONS: "${AIRHAND_MAX_TOTAL_SESSIONS:-1024}"
       # 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时几条连接；很多被控端共用一个出口 IP 时调大
       # AIRHAND_MAX_CONNS_PER_IP: "128"
       # 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码（取回原来的不算）

@@ -8,6 +8,7 @@
 //! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认数据目录里的 `airhand.db`，不跟随证书路径
 //! * `AIRHAND_CERT_NAMES`    自动生成证书时的 SAN，逗号分隔，默认 `airhand,localhost`
 //! * `AIRHAND_MAX_SESSIONS`  每台被控端最多同时被几个控制端连接，默认 4
+//! * `AIRHAND_MAX_TOTAL_SESSIONS` 中转服务器同时允许的会话总数（含正在建立的会话），默认 1024
 //! * `AIRHAND_MAX_CONNS_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /64）最多同时有几条连接，默认 128
 //!   （网页控制台每个标签页一条；公司出口 IP 后面可能有很多台被控端）
 //! * `AIRHAND_NEW_CODES_PER_IP` 同一个来源（IPv4 地址 / IPv6 的 /48）10 分钟内最多分配几个新控制码，默认 30
@@ -221,6 +222,10 @@ async fn main() -> Result<()> {
             .unwrap_or(default)
             .max(1)
     };
+    let max_total_sessions = number(
+        "AIRHAND_MAX_TOTAL_SESSIONS",
+        broker::Config::DEFAULT_MAX_TOTAL_SESSIONS,
+    );
     let max_conns_per_ip = number(
         "AIRHAND_MAX_CONNS_PER_IP",
         broker::Config::DEFAULT_MAX_CONNS_PER_IP,
@@ -259,7 +264,9 @@ async fn main() -> Result<()> {
         runtime,
     )
     .with_context(|| format!("can't listen on {listen}"))?;
-    info!("Airhand server started on udp://{listen}, up to {max_sessions} sessions per host");
+    info!(
+        "Airhand server started on udp://{listen}, up to {max_sessions} sessions per host, {max_total_sessions} total"
+    );
     match file_limit {
         None => info!("clipboard files: no limit on what the relay carries"),
         Some(0) => info!("clipboard files: not relayed (direct connections only)"),
@@ -272,6 +279,7 @@ async fn main() -> Result<()> {
     prepare_database(&db_path)?;
     let broker = broker::Broker::new(broker::Config {
         max_sessions_per_host: max_sessions,
+        max_total_sessions,
         db: Some(db_path),
         max_conns_per_ip,
         new_codes_per_ip,

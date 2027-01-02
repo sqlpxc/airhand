@@ -6,7 +6,7 @@
 //! 3. 把一端开过来的通道（单向流）转给另一端，以 `Bytes` 块为单位零拷贝透传；会话的数据报（声音、探测，见
 //!    `airhand_proto::datagram`）按开头的会话 ID 在两端之间原样转发（见 [`relay`]）。
 //!
-//! 中转只读会话 ID 和通道编号，据此设置优先级、限制并发；不解析端到端密文或握手。任一端的控制通道结束时关闭会话。
+//! 中转只读会话 ID 和通道编号，据此设置优先级、限制并发；不解析端到端密文或握手。任一端的信令或控制通道结束时关闭会话。
 //! 文件流另外受 [`Config::file_limit`] 约束，服务器在 Hello 中告知客户端。
 //!
 //! 信令版本必须一致，见 `airhand_proto::signal`。
@@ -83,7 +83,7 @@ mod tokens;
 use limits::{Limiter, limiter_key};
 use lock::{Rank, Ranked};
 use registry::{HostConn, HostEntry, Reserved, Waiter};
-use relay::Session;
+use relay::Sessions;
 
 /// 握手、等第一条消息、等会话头最多等这么久
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -101,6 +101,8 @@ mod close {
 
 pub struct Config {
     pub max_sessions_per_host: usize,
+    /// 整个中转服务器同时允许的会话数，包括仍在等待控制通道的会话
+    pub max_total_sessions: usize,
     /// 固定控制码的绑定表文件，`None` 表示只在内存里
     pub db: Option<std::path::PathBuf>,
     /// 同一个来源（[`limiter_key`]）最多同时有这么多条连接。网页控制台每个标签页一条，
@@ -117,6 +119,7 @@ pub struct Config {
 }
 
 impl Config {
+    pub const DEFAULT_MAX_TOTAL_SESSIONS: usize = 1024;
     pub const DEFAULT_MAX_CONNS_PER_IP: usize = 128;
     pub const DEFAULT_NEW_CODES_PER_IP: usize = 30;
     /// 发起之后不开流的会话占着槽位到配对超时（20 多秒）：一分钟 6 个，平均占着 2 个多，
@@ -154,8 +157,8 @@ pub struct Broker {
     hosts: Ranked<HashMap<u32, HostEntry>>,
     /// 掉线后保留着的控制码
     reserved: Ranked<HashMap<u32, Reserved>>,
-    /// 会话（会话 ID → 两端），从服务器批准到控制通道结束：转发通道和数据报用
-    sessions: Ranked<HashMap<u64, Session>>,
+    /// 会话和两端连接的反向索引，共用一把锁
+    sessions: Ranked<Sessions>,
     /// 固定的控制码
     bindings: Ranked<Bindings>,
     /// 控制码 → 等它上线的控制端
@@ -179,7 +182,7 @@ pub struct Broker {
 pub struct Stats {
     /// 连着服务器的被控端（包括正在注册的、正在断开的）
     pub hosts: usize,
-    /// 会话：从服务器批准连接请求，到任何一端的控制通道结束（画面走直连的也算）
+    /// 会话：从服务器批准连接请求，到任何一端的信令或控制通道结束（画面走直连的也算）
     pub sessions: usize,
     /// 其中两端的控制通道还没都到的（正在建立，一直建立不起来的 20 秒后清掉）
     pub starting: usize,
@@ -403,12 +406,15 @@ impl Broker {
             }
         };
 
-        acceptor.abort();
-        datagrams.abort();
-        writer.abort();
+        // 先注销被控端，避免清理后还有控制端向这条旧连接登记新会话。
         if let Some(code) = host_code {
             self.unregister(conn_id, code);
         }
+        // 取消 acceptor 也会取消它的转发任务，不能靠转发任务正常返回来归还会话名额。
+        self.end_connection_sessions(conn_id);
+        acceptor.abort();
+        datagrams.abort();
+        writer.abort();
         info!(%peer, conn_id, ?role, "client disconnected");
         res
     }
