@@ -1,6 +1,7 @@
 //! The first surviving desktop window accepts new connections. Only a window
 //! owns strong references to its tabs; the hub and the overview do not.
 use super::*;
+use crate::preferences;
 use std::rc::Rc;
 
 mod overview;
@@ -47,6 +48,10 @@ pub(super) struct Tabs {
     overview: Option<Entity<Overview>>,
     strip: strip::Strip,
     arrival: Option<strip::Arrival>,
+    // 该 tab 窗口最近一次普通态几何（全屏不更新），关闭时写给窗口内各设备。
+    geometry: Option<WindowGeometry>,
+    // 窗口内各 tab 的已认证 host_key，随 views 变化刷新。
+    devices: Vec<String>,
 }
 
 impl Remote {
@@ -56,7 +61,9 @@ impl Remote {
         workspace: Entity<Workspace>,
         cx: &mut App,
     ) -> Task<anyhow::Result<Entity<Self>>> {
-        let options = window(&launch.window_title(), 1120., 720., cx);
+        // 新建窗口时按设备恢复上次关闭的几何；无记录或越屏时保持默认 1120x720 居中。
+        let geometry = preferences::geometry(launch.device.host_key.as_deref(), cx);
+        let options = session_window(&launch.window_title(), geometry, cx);
         if !matches!(launch.mode, ConnectionMode::Control | ConnectionMode::Watch) {
             // Terminals have their own shell tabs; remote apps and extension
             // windows retain their independent size and display semantics.
@@ -80,6 +87,7 @@ impl Remote {
                     let view =
                         cx.new(|cx| Self::new(launch, controller, workspace, Some(owner), w, cx));
                     tabs.views.push(view.clone());
+                    tabs.refresh_devices(cx);
                     tabs.select(view.entity_id(), w, cx);
                     cx.activate(true);
                     w.activate_window();
@@ -194,6 +202,50 @@ impl Remote {
 }
 
 impl Tabs {
+    /// 跟踪 tab 窗口的普通态几何；全屏中不更新，避免把全屏 bounds 写进记忆。
+    fn capture_geometry(&mut self, window: &Window) {
+        if window.is_fullscreen() {
+            return;
+        }
+        // Maximized 变体的 bounds 即恢复态几何，各平台语义一致。
+        let (WindowBounds::Windowed(bounds) | WindowBounds::Maximized(bounds)) =
+            window.window_bounds()
+        else {
+            return;
+        };
+        let geometry = WindowGeometry {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            width: f32::from(bounds.size.width),
+            height: f32::from(bounds.size.height),
+            maximized: window.is_maximized(),
+        };
+        if geometry.valid() {
+            self.geometry = Some(geometry);
+        }
+    }
+
+    /// 刷新窗口内各 tab 的 host_key 集合（去重），用于关闭时落盘。
+    fn refresh_devices(&mut self, cx: &App) {
+        self.devices = self
+            .views
+            .iter()
+            .filter_map(|v| v.read(cx).launch.device.host_key.clone())
+            .collect();
+        self.devices.sort();
+        self.devices.dedup();
+    }
+
+    /// 窗口释放时把最近一次普通态几何写给窗口内每台已配对设备。
+    fn persist_geometry(&mut self, cx: &mut App) {
+        let Some(geometry) = self.geometry else {
+            return;
+        };
+        for key in &self.devices {
+            crate::preferences::save_geometry(key, geometry, cx);
+        }
+    }
+
     fn open(options: WindowOptions, cx: &mut App) -> Task<anyhow::Result<Group>> {
         let task = open_glass(options, cx, |w, cx| {
             cx.new(|cx| {
@@ -205,12 +257,19 @@ impl Tabs {
                     }
                 })
                 .detach();
+                // tab 窗口里多个会话共享一个窗口：几何在窗口级跟踪，释放时写给窗口内所有设备。
+                cx.observe_window_bounds(w, |tabs: &mut Self, w, _| tabs.capture_geometry(w))
+                    .detach();
+                cx.on_release(|tabs: &mut Self, cx: &mut App| tabs.persist_geometry(cx))
+                    .detach();
                 Self {
                     views: Vec::new(),
                     active: None,
                     overview: None,
                     strip: strip::Strip::new(w, cx),
                     arrival: None,
+                    geometry: None,
+                    devices: Vec::new(),
                 }
             })
         });
@@ -281,6 +340,7 @@ impl Tabs {
             self.hide_current(w, cx);
         }
         let view = self.views.remove(index);
+        self.refresh_devices(cx);
         if self.views.is_empty() {
             self.hide_current(w, cx);
             w.remove_window();
@@ -297,6 +357,17 @@ impl Tabs {
     }
 
     fn close(&mut self, id: EntityId, w: &mut Window, cx: &mut Context<Self>) {
+        // 关闭标签前先把当前窗口几何记到该标签对应设备的 host_key 下。
+        self.capture_geometry(w);
+        if let Some(key) = self
+            .views
+            .iter()
+            .find(|v| v.entity_id() == id)
+            .and_then(|v| v.read(cx).launch.device.host_key.clone())
+            && let Some(geometry) = self.geometry
+        {
+            crate::preferences::save_geometry(&key, geometry, cx);
+        }
         if let Some(view) = self.take(id, w, cx) {
             view.update(cx, |view, _| {
                 view.updates = None;
@@ -326,6 +397,7 @@ impl Tabs {
                         view.update(cx, |view, cx| view.reparent(to.tabs, old, dest, cx));
                         target.update(cx, |tabs, cx| {
                             tabs.views.insert(index.min(tabs.views.len()), view);
+                            tabs.refresh_devices(cx);
                             tabs.select(id, dest, cx);
                             tabs.arrival = tab.arrive(dest);
                         });
