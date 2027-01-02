@@ -1,27 +1,10 @@
 //! Commands target stable tab IDs, never positions in a previous frame.
 
 use super::*;
-use gpui_kit::{KeyBinding, NoAction};
 
 pub(super) const MIN_FONT: u8 = 8;
 pub(super) const MAX_FONT: u8 = 28;
 pub(super) const PAGE_SIZE: usize = 8;
-
-pub(crate) const INPUT_CONTEXT: &str = "RemoteTerminalInput";
-
-// GPUI resolves actions before even capture_key_down. Suppress Root's focus
-// traversal and copy, and the component menu/inspector shortcuts, only at the
-// live terminal. The original key (including repeat) then reaches Remote::key.
-pub(crate) fn input_bindings() -> impl Iterator<Item = KeyBinding> {
-    let copy = if cfg!(target_os = "macos") {
-        "cmd-c"
-    } else {
-        "ctrl-c"
-    };
-    ["tab", "shift-tab", copy, "shift-f10", "ctrl-shift-i"]
-        .into_iter()
-        .map(|key| KeyBinding::new(key, NoAction, Some(INPUT_CONTEXT)))
-}
 
 #[cfg(test)]
 mod tests;

@@ -236,7 +236,10 @@ final class TerminalController: UIViewController {
         for p in presses {
             guard let k = p.key else { continue }
             let f = k.modifierFlags
-            if f.contains(.control), KeyMap.code(hid: k.keyCode.rawValue) == "Tab" {
+            if f.contains(.command) { continue }
+            let ctrl = f.contains(.control)
+            let alt = f.contains(.alternate)
+            if ctrl && !alt, KeyMap.code(hid: k.keyCode.rawValue) == "Tab" {
                 handled = true
                 if down, let index = session.tabs.firstIndex(where: { $0 === session.active }) {
                     let count = session.tabs.count
@@ -246,9 +249,6 @@ final class TerminalController: UIViewController {
                 continue
             }
             guard active else { continue }
-            if f.contains(.command) { continue }
-            let ctrl = f.contains(.control)
-            let alt = f.contains(.alternate)
             if let name = Self.namedKey(k.keyCode.rawValue, typing: typing) {
                 handled = true
                 if down { keys.key(name, shift: f.contains(.shift), ctrl: ctrl, alt: alt) }

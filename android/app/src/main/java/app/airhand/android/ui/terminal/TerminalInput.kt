@@ -94,7 +94,9 @@ class TerminalKeys(private val session: TerminalSession.Tab) {
      */
     fun hardKey(e: KeyEvent): Boolean {
         if (editing || !session.acceptsInput) return false
-        if (e.isCtrlPressed && e.isShiftPressed && e.keyCode in listOf(KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_V)) {
+        if ((e.keyCode == KeyEvent.KEYCODE_C || e.keyCode == KeyEvent.KEYCODE_V) &&
+            e.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)
+        ) {
             if (e.action == KeyEvent.ACTION_DOWN && e.repeatCount == 0) {
                 if (e.keyCode == KeyEvent.KEYCODE_C) onCopy?.invoke() else onPaste?.invoke(null)
             }

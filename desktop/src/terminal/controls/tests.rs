@@ -40,35 +40,6 @@ fn opened(term: u32, offset: u64) -> SessionEvent {
 }
 
 #[test]
-fn terminal_input_bypasses_root_bindings_without_disabling_navigation_elsewhere() {
-    use gpui_kit::{KeyContext, Keymap, base::input};
-
-    // The root's Tab actions are private. Use other actions at the same
-    // keymap depth to verify what reaches the raw key handler.
-    let copy = if cfg!(target_os = "macos") {
-        "cmd-c"
-    } else {
-        "ctrl-c"
-    };
-    let mut map = Keymap::new(vec![
-        KeyBinding::new("tab", input::IndentInline, Some("Root")),
-        KeyBinding::new("shift-tab", input::OutdentInline, Some("Root")),
-        KeyBinding::new(copy, input::Copy, Some("Root")),
-    ]);
-    map.add_bindings(input_bindings());
-    let contexts = [
-        KeyContext::parse("Root").unwrap(),
-        KeyContext::parse(INPUT_CONTEXT).unwrap(),
-    ];
-    for name in ["tab", "shift-tab", copy] {
-        let key = [Keystroke::parse(name).unwrap()];
-        assert_eq!(map.bindings_for_input(&key, &contexts[..1]).0.len(), 1);
-        let (bindings, pending) = map.bindings_for_input(&key, &contexts);
-        assert!(bindings.is_empty() && !pending, "{name}");
-    }
-}
-
-#[test]
 fn only_exact_window_shortcuts_override_shell_keys() {
     let mut t = Terminal::new();
     open(&mut t, 0, 0);
@@ -88,7 +59,9 @@ fn only_exact_window_shortcuts_override_shell_keys() {
     for (name, data) in [
         ("tab", "\t"),
         ("shift-tab", "\x1b[Z"),
+        ("ctrl-alt-tab", "\x1b\t"),
         ("ctrl-i", "\t"),
+        ("ctrl-shift-i", "\t"),
         ("ctrl-c", "\x03"),
         ("ctrl-r", "\x12"),
         ("ctrl-v", "\x16"),

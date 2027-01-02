@@ -137,9 +137,11 @@ export class LocalFiles {
   }
 }
 
-/** 粘贴键（Ctrl+V、Mac 上的 ⌘V、Shift+Insert） */
+/** 只有文件粘贴键需要等浏览器的 paste 事件，Ctrl+Shift+V 等组合直接发给远端。 */
 export function isPasteKey(e: KeyboardEvent): boolean {
-  return (e.code === "KeyV" && (e.ctrlKey || e.metaKey) && !e.altKey) || (e.code === "Insert" && e.shiftKey);
+  if (e.altKey) return false;
+  if (e.code === "Insert") return e.shiftKey && !e.ctrlKey && !e.metaKey;
+  return e.code === "KeyV" && !e.shiftKey && e.ctrlKey !== e.metaKey;
 }
 
 // ───────────────────────── 下载被控端复制的文件 ─────────────────────────

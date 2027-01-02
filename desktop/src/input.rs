@@ -1,6 +1,9 @@
 //! Translate GPUI input to the physical key codes and wheel units used by Airhand.
 use airhand_proto::session::{InputEvent, MouseButton};
-use gpui_kit::{Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, ScrollDelta};
+use gpui_kit::{
+    KeyBinding, Keystroke, Modifiers, MouseButton as GpuiButton, NavigationDirection, NoAction,
+    ScrollDelta,
+};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -10,6 +13,22 @@ pub mod mapping;
 mod shortcuts;
 #[cfg(windows)]
 mod windows;
+
+pub(crate) const KEY_CONTEXT: &str = "RemoteInput";
+
+// GPUI resolves actions before even capture_key_down. Only the focused picture,
+// live terminal or shortcut recorder needs the original key (including repeat)
+// instead of Root's focus/copy actions and the component menu and inspector.
+pub(crate) fn bindings() -> impl Iterator<Item = KeyBinding> {
+    let (copy, inspector) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-alt-i")
+    } else {
+        ("ctrl-c", "ctrl-shift-i")
+    };
+    ["tab", "shift-tab", copy, "shift-f10", inspector]
+        .into_iter()
+        .map(|key| KeyBinding::new(key, NoAction, Some(KEY_CONTEXT)))
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct KeyOptions<'a> {
@@ -43,6 +62,15 @@ impl Keyboard {
 
     pub fn pressed(&self) -> bool {
         self.mods.modified() || !self.held.is_empty()
+    }
+
+    pub fn fullscreen_shortcut(&self, key: &Keystroke, repeat: bool) -> bool {
+        !repeat
+            && !key.modifiers.modified()
+            && key.key.eq_ignore_ascii_case("f11")
+            // Releasing Ctrl before F11 can produce a bare, unflagged repeat.
+            // The remote press owns the key until its physical release.
+            && !self.held.iter().any(|(code, _)| *code == "F11")
     }
 
     // X11 can report repeated downs without is_held. Remember local actions
@@ -497,6 +525,68 @@ mod tests {
     use gpui_kit::{point, px};
 
     #[test]
+    fn only_remote_input_bypasses_root_and_global_actions() {
+        use gpui_kit::{KeyContext, Keymap, base::input};
+
+        // Kit's Tab actions are private. Model the same keys and context depths.
+        let (copy, inspector) = if cfg!(target_os = "macos") {
+            ("cmd-c", "cmd-alt-i")
+        } else {
+            ("ctrl-c", "ctrl-shift-i")
+        };
+        let mut map = Keymap::new(vec![
+            KeyBinding::new("tab", input::IndentInline, Some("Root")),
+            KeyBinding::new("shift-tab", input::OutdentInline, Some("Root")),
+            KeyBinding::new(copy, input::Copy, Some("Root")),
+            KeyBinding::new("shift-f10", input::Copy, None),
+            KeyBinding::new(inspector, input::Copy, None),
+        ]);
+        map.add_bindings(bindings());
+        let contexts = [
+            KeyContext::parse("Root").unwrap(),
+            KeyContext::parse(KEY_CONTEXT).unwrap(),
+        ];
+        for name in ["tab", "shift-tab", copy, "shift-f10", inspector] {
+            let key = [Keystroke::parse(name).unwrap()];
+            assert_eq!(map.bindings_for_input(&key, &contexts[..1]).0.len(), 1);
+            let (actions, pending) = map.bindings_for_input(&key, &contexts);
+            assert!(actions.is_empty() && !pending, "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_fresh_unmodified_f11_toggles_fullscreen() {
+        let mut keyboard = Keyboard::default();
+        let options = KeyOptions::default();
+        let bare = Keystroke::parse("f11").unwrap();
+        assert!(keyboard.fullscreen_shortcut(&bare, false));
+        assert!(!keyboard.fullscreen_shortcut(&bare, true));
+        for name in [
+            "ctrl-f11",
+            "shift-f11",
+            "alt-f11",
+            "cmd-f11",
+            "ctrl-shift-f11",
+        ] {
+            let key = Keystroke::parse(name).unwrap();
+            assert!(!keyboard.fullscreen_shortcut(&key, false));
+        }
+        let ctrl = Keystroke::parse("ctrl-f11").unwrap();
+        assert_eq!(
+            keyboard.key_event(&ctrl, true, false, options),
+            [edge("ControlLeft", true), edge("F11", true)]
+        );
+        keyboard.modifiers_changed(Modifiers::none(), options);
+        assert!(!keyboard.fullscreen_shortcut(&bare, false));
+        assert_eq!(
+            keyboard.key_event(&bare, false, false, options),
+            [edge("F11", false)]
+        );
+        assert!(!keyboard.pressed());
+        assert!(keyboard.fullscreen_shortcut(&bare, false));
+    }
+
+    #[test]
     fn desktop_keys_use_physical_codes() {
         let mut keyboard = Keyboard::default();
         for (name, code) in [
@@ -505,6 +595,7 @@ mod tests {
             ("0", "Digit0"),
             (";", "Semicolon"),
             ("space", "Space"),
+            ("tab", "Tab"),
             ("left", "ArrowLeft"),
             ("pagedown", "PageDown"),
             ("backspace", "Backspace"),

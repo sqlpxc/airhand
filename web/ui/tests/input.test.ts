@@ -180,6 +180,61 @@ test("按住左键再点击右键：右键的按下和松开都通过 pointermov
   input.dispose();
 });
 
+test("Tab 和 Shift+Tab 只在画面可操作时阻止本地焦点切换", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  for (const interactive of [false, true]) {
+    input.interactive = interactive;
+    for (const shiftKey of [false, true]) {
+      let prevented = false;
+      fire("keydown", { code: "Tab", shiftKey, preventDefault() { prevented = true; } });
+      assert.equal(prevented, interactive);
+      fire("keyup", { code: "Tab", shiftKey });
+    }
+  }
+  await Promise.resolve();
+  assert.deepEqual(sent, [true, false, true, false].map(down => ({ type: "key", code: "Tab", down })));
+  input.dispose();
+});
+
+test("粘贴等待浏览器时不能让后续按键抢先发送，失焦后也不能补发", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { canvas, fire } = fakeCanvas();
+  const sent: string[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) sent.push(e.type === "key" ? `${e.code}${e.down ? "+" : "-"}` : e.type);
+  });
+  input.interactive = true;
+  input.onPaste = () => { sent.push("paste"); };
+  const paste = { code: "KeyV", ctrlKey: true };
+  fire("keydown", { code: "ControlLeft", ctrlKey: true });
+  await Promise.resolve();
+  fire("keydown", paste);
+  fire("paste", {});
+  fire("keyup", { code: "ControlLeft" });
+  fire("keyup", { code: "KeyV" });
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["ControlLeft+", "paste", "KeyV+", "ControlLeft-", "KeyV-"]);
+
+  // 浏览器没有给 paste 事件、按键还没松开时，定时器仍要发送这次按下。
+  fire("keydown", { code: "Insert", shiftKey: true });
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["Insert+"]);
+  fire("keyup", { code: "Insert" });
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["Insert-"]);
+
+  fire("keydown", paste);
+  fire("blur", {});
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.deepEqual(sent, ["releaseAll"]);
+  input.dispose();
+});
+
 test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单发出的按键", async () => {
   const { canvas, fire } = fakeCanvas();
   const sent: string[] = [];
@@ -839,6 +894,23 @@ test("右 Shift 没有 code（Windows 11 + 微软输入法下的 Chromium）：�
   ]);
   assert.equal(physicalCode({ key: "Shift", code: "", location: 1 } as KeyboardEvent), "ShiftLeft");
   assert.equal(physicalCode({ key: "Shift", code: "ShiftLeft", location: 1 } as KeyboardEvent), "ShiftLeft");
+  input.dispose();
+});
+
+test("按住 M 后才按下游戏快捷键的修饰键，不能吞掉远端 M 的松开", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  fire("keydown", { code: "KeyM" });
+  fire("keydown", { ...LOCK_SHORTCUT, repeat: true });
+  fire("keyup", LOCK_SHORTCUT);
+  await Promise.resolve();
+  assert.equal(input.mode, "auto");
+  assert.deepEqual(sent, [
+    { type: "key", code: "KeyM", down: true },
+    { type: "key", code: "KeyM", down: false },
+  ]);
   input.dispose();
 });
 

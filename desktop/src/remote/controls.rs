@@ -417,10 +417,9 @@ impl Remote {
         input::KeyOptions {
             swap: self.swap_modifiers(),
             caps_lock: sync_caps(self.launch.mode, self.platform).then(|| w.capslock().on),
-            bindings: if self.mapping_allowed()
-                && self.dock.panel.is_none()
-                && !self.access.confirming()
-            {
+            // Each window checks its own focus and overlays. A menu left open
+            // in the session must not disable mappings in a focused popout.
+            bindings: if self.mapping_allowed() {
                 maps.effective(self.launch.device.host_key.as_deref())
             } else {
                 &[]
@@ -449,15 +448,28 @@ impl Remote {
         }
     }
 
-    fn can_forward_shortcuts(&self, w: &Window) -> bool {
-        self.shortcut_target().allows(w.is_fullscreen())
+    fn picture_owns_keys(&self) -> bool {
+        self.keyboard_ready()
+            && !self.settings.video_paused
             && self.tiles.iter().any(Option::is_some)
-            && focused(&self.focus, w)
             && !self.blocking_panel()
     }
 
+    // Ordinary keys (including Tab) do not require OS shortcut capture.
+    // Recording is the only local panel that wants raw keys instead of Tab navigation.
+    pub(super) fn wants_raw_keys(&self, sid: u32, w: &Window) -> bool {
+        if self.view_only || !focused(&self.focus, w) {
+            return false;
+        }
+        if let Some(term) = &self.terminal {
+            return term.accepts_input(sid);
+        }
+        self.picture_owns_keys() || (self.key_editor.recording() && self.mapping_allowed())
+    }
+
     pub(super) fn check_keyboard(&mut self, w: &Window, _cx: &Context<Self>) {
-        if self.can_forward_shortcuts(w) {
+        let active = self.picture_owns_keys() && focused(&self.focus, w);
+        if active && self.shortcut_target().allows(w.is_fullscreen()) {
             if self.keyboard.locked() && !self.keyboard.lock_active() {
                 self.keyboard.lost_shortcuts();
                 // A denied compositor request is not a focus loss. Do not
@@ -468,13 +480,13 @@ impl Remote {
             } else {
                 self.keyboard.ensure_shortcuts(w, _cx, Self::shortcut_wake);
             }
+        } else if self.keyboard.pressed() && (!active || self.keyboard.locked()) {
+            // A panel can take the next key-up even with OS capture turned off.
+            self.release();
         } else if self.keyboard.locked() {
             self.keyboard.stop_lock();
-            if self.keyboard.pressed() {
-                self.release();
-            }
         }
-        if self.keyboard_ready() && focused(&self.focus, w) {
+        if active {
             self.keyboard
                 .prime_caps(self.key_options(w, &self.keymaps).caps_lock);
         }
@@ -540,11 +552,10 @@ impl Remote {
             if down && !repeat {
                 self.dismiss_panel(w, cx);
             }
-        } else if self.terminal.is_none() && key.key.eq_ignore_ascii_case("f11") {
-            if down && !repeat {
-                self.launch.session.auto_fullscreen = false;
-                w.toggle_fullscreen();
-            }
+        } else if down && self.terminal.is_none() && self.keyboard.fullscreen_shortcut(key, repeat)
+        {
+            self.launch.session.auto_fullscreen = false;
+            w.toggle_fullscreen();
         } else if self.view_only {
             return;
         } else if let Some(term) = &mut self.terminal {
@@ -568,7 +579,7 @@ impl Remote {
                     cx.notify();
                 }
             }
-        } else if self.keyboard_ready() {
+        } else if self.picture_owns_keys() {
             local = false;
             self.check_keyboard(w, cx);
             self.keyboard_input(w, |k, o| k.key_event(key, down, repeat, o));
@@ -589,7 +600,7 @@ impl Remote {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.key_editor.editing() && self.keyboard_ready() && focused(&self.focus, w) {
+        if self.picture_owns_keys() && focused(&self.focus, w) {
             self.check_keyboard(w, cx);
             self.keyboard_input(w, |k, o| k.modifiers_changed(event.modifiers, o));
             if !event.modifiers.modified() && self.keyboard.ready_for_shortcuts() {

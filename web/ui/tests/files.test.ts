@@ -72,7 +72,12 @@ test("粘贴键：Ctrl+V、⌘V、Shift+Insert，别的组合不算", () => {
   assert.ok(isPasteKey(key("KeyV", { metaKey: true })));
   assert.ok(isPasteKey(key("Insert", { shiftKey: true })));
   assert.ok(!isPasteKey(key("KeyV")));
-  assert.ok(!isPasteKey(key("KeyV", { ctrlKey: true, altKey: true })));
+  for (const extra of [{ altKey: true }, { shiftKey: true }, { metaKey: true }]) {
+    assert.ok(!isPasteKey(key("KeyV", { ctrlKey: true, ...extra })));
+  }
+  for (const extra of [{ altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+    assert.ok(!isPasteKey(key("Insert", { shiftKey: true, ...extra })));
+  }
   assert.ok(!isPasteKey(key("KeyC", { ctrlKey: true })));
 });
 

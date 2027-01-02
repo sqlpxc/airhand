@@ -1245,14 +1245,11 @@ impl Render for Remote {
         } else {
             root = root.bg(rgb(0x101420));
         }
-        let terminal_input = self.terminal.as_ref().is_some_and(|t| t.accepts_input(sid))
-            && !self.view_only
-            && controls::focused(&self.focus, window);
         root.text_color(white())
             .text_size(px(14.))
             .track_focus(&self.focus)
-            .when(terminal_input, |root| {
-                root.key_context(terminal::INPUT_CONTEXT)
+            .when(self.wants_raw_keys(sid, window), |root| {
+                root.key_context(input::KEY_CONTEXT)
             })
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                 if this.terminal_name.is_some()

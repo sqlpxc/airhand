@@ -190,7 +190,10 @@ class TerminalActivity : AirhandActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val s = tab
         val k = keys
-        if (s != null && event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_TAB) {
+        if (s != null && event.keyCode == KeyEvent.KEYCODE_TAB &&
+            (event.hasModifiers(KeyEvent.META_CTRL_ON) ||
+                event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON))
+        ) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val tabs = s.session.tabs.value
                 s.session.select(tabs[(tabs.indexOf(s) + if (event.isShiftPressed) -1 else 1).mod(tabs.size)])

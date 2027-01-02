@@ -839,32 +839,30 @@ impl Render for Popout {
             .text_color(white())
             .text_size(px(14.))
             .track_focus(&self.focus)
+            .when(active, |root| root.key_context(input::KEY_CONTEXT))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-                if this.input.keyboard.consumed(&e.keystroke, true) {
+                let key = &e.keystroke;
+                if this.input.keyboard.consumed(key, true) {
                     cx.stop_propagation();
                     return;
                 }
-                if matches!(e.keystroke.key.as_str(), "escape" | "esc")
-                    && this.input.keyboard.locked()
-                {
+                if matches!(key.key.as_str(), "escape" | "esc") && this.input.keyboard.locked() {
                     this.release(cx);
                     this.input.keyboard.pause_shortcuts();
-                    this.input.keyboard.consume(&e.keystroke);
+                    this.input.keyboard.consume(key);
                     cx.notify();
-                } else if e.keystroke.key.eq_ignore_ascii_case("f11") {
-                    if !e.is_held && controls::focused(&this.focus, w) {
-                        this.input.keyboard.consume(&e.keystroke);
+                } else if this.input.keyboard.fullscreen_shortcut(key, e.is_held) {
+                    if controls::focused(&this.focus, w) {
+                        this.input.keyboard.consume(key);
                         w.toggle_fullscreen();
                     }
                 } else {
-                    this.send(Event::KeyDown(&e.keystroke, e.is_held), w, cx);
+                    this.send(Event::KeyDown(key, e.is_held), w, cx);
                 }
                 cx.stop_propagation();
             }))
             .on_key_up(cx.listener(|this, e: &KeyUpEvent, w, cx| {
-                if !this.input.keyboard.consumed(&e.keystroke, false)
-                    && !e.keystroke.key.eq_ignore_ascii_case("f11")
-                {
+                if !this.input.keyboard.consumed(&e.keystroke, false) {
                     this.send(Event::KeyUp(&e.keystroke), w, cx);
                 }
                 if this.shortcut_target.allows(w.is_fullscreen())

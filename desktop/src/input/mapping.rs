@@ -99,7 +99,8 @@ impl Chord {
 
     pub fn allowed_source(&self) -> bool {
         let Some(key) = self.key else { return false };
-        if matches!(key, "Escape" | "F11")
+        if key == "Escape"
+            || (key == "F11" && self.mods == 0)
             || (key == "Delete" && self.mods & (CTRL | ALT) == CTRL | ALT)
             || (key == "KeyL" && self.mods & META != 0)
         {
@@ -461,6 +462,44 @@ mod tests {
             Chord::capture(&Keystroke::parse("ctrl-shift-k").unwrap()),
             Chord::parse("Ctrl+Shift+K")
         );
+    }
+
+    #[test]
+    fn recorded_navigation_and_modified_function_keys_can_trigger_mappings() {
+        for (name, label) in [
+            ("tab", "Tab"),
+            ("shift-tab", "Shift+Tab"),
+            ("ctrl-tab", "Ctrl+Tab"),
+            ("ctrl-shift-tab", "Ctrl+Shift+Tab"),
+            ("ctrl-c", "Ctrl+C"),
+            #[cfg(target_os = "macos")]
+            ("cmd-c", "Win+C"),
+            ("shift-f10", "Shift+F10"),
+            ("ctrl-shift-i", "Ctrl+Shift+I"),
+            #[cfg(target_os = "macos")]
+            ("cmd-alt-i", "Alt+Win+I"),
+            ("ctrl-f11", "Ctrl+F11"),
+        ] {
+            let mut key = Keystroke::parse(name).unwrap();
+            let captured = Chord::capture(&key).unwrap();
+            assert_eq!(captured.label(), label);
+            let bindings = [rule(label, "F8")];
+            bindings[0].validate(&[], None).unwrap();
+            let mut keyboard = Keyboard::default();
+            let options = keys(&bindings);
+            assert_eq!(
+                keyboard.key_event(&key, true, false, options),
+                [edge("F8", true)],
+                "{name}"
+            );
+            key.modifiers = Modifiers::none();
+            assert_eq!(
+                keyboard.key_event(&key, false, false, options),
+                [edge("F8", false)],
+                "{name}"
+            );
+            assert!(!keyboard.pressed());
+        }
     }
 
     #[test]

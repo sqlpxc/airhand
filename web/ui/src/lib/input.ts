@@ -123,6 +123,7 @@ export class RemoteInput {
   /** 上一次发绝对坐标时指针的位置（网页坐标），见 repoint */
   private lastPointer: Point | null = null;
   private pressed = new Set<string>();
+  private pendingPaste: InputEvent | null = null;
   shouldSwapCtrlCommand: (() => boolean) | null = null;
   shouldSyncCapsLock: (() => boolean) | null = null;
   /** 一组按键全部松开前沿用按下时的映射，避免切换开关后松开了另一个键 */
@@ -208,6 +209,7 @@ export class RemoteInput {
       this.ime.field.readOnly = !v;
     }
     if (!v) {
+      this.pendingPaste = null;
       this.waitForPress = true;
       this.cursor.leave();
       this.cancelEscHold();
@@ -280,6 +282,7 @@ export class RemoteInput {
     this.timer = undefined;
     this.scheduled = false;
     this.queue = [];
+    this.pendingPaste = null;
     this.pressed.clear();
     this.swallowed.clear();
     this.buttons = 0;
@@ -299,6 +302,7 @@ export class RemoteInput {
   releaseAll() {
     this.ime?.reset();
     this.cancelEscHold();
+    this.pendingPaste = null;
     this.pressed.clear();
     this.swallowed.clear();
     this.buttons = 0;
@@ -655,6 +659,7 @@ export class RemoteInput {
         return;
       }
       e.stopPropagation();
+      this.flushPaste();
       if (this.ime?.handles(e)) return;
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
@@ -665,13 +670,15 @@ export class RemoteInput {
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
-        const gen = this.generation;
         const key = this.keyEvent(e, code, true);
-        setTimeout(() => { if (gen === this.generation) this.enqueue([key], true); }, 0);
+        this.pendingPaste = key;
+        setTimeout(() => { if (this.pendingPaste === key) this.flushPaste(); }, 0);
         return;
       }
       if (this.allowGame && isLockShortcut(e)) {
-        if (!e.repeat) this.toggleGame();
+        // M 已经在远端按下时，重复事件不能把它的松开改为本地处理。
+        if (e.repeat) return;
+        this.toggleGame();
         this.swallowed.add(code);
         return;
       }
@@ -691,6 +698,7 @@ export class RemoteInput {
         return;
       }
       e.stopPropagation();
+      this.flushPaste();
       const code = physicalCode(e);
       // 输入法确认后 keyup 往往不再带 isComposing。只松开真正发给远端的键。
       if (this.ime && !this.pressed.has(code) && !(IS_MAC && code === "CapsLock")) return;
@@ -717,6 +725,14 @@ export class RemoteInput {
       if (this.ime && (e.relatedTarget === c || e.relatedTarget === this.ime.field)) return;
       if (this._interactive) this.releaseAll();
     }, { capture: true });
+  }
+
+  // 后续按键（包括先松开的 Ctrl）可能赶在定时器前面，不能越过粘贴键的按下。
+  private flushPaste() {
+    if (!this.pendingPaste) return;
+    const key = this.pendingPaste;
+    this.pendingPaste = null;
+    this.enqueue([key], true);
   }
 
   // 每个按下都带本机状态（不从字母大小写猜，Shift 和输入法不会影响它）。
