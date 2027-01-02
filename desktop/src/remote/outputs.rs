@@ -1,6 +1,7 @@
 //! A window is one viewer, not the owner of the video subscription. Secondary
 //! viewers and explicit local outputs keep the stream live while minimized.
 use super::*;
+use crate::playback::Demand;
 use airhand_proto::session::CameraState;
 
 impl Remote {
@@ -9,10 +10,17 @@ impl Remote {
         if self.terminal.is_some() {
             return;
         }
-        let pause = !self.visible && !self.media.upgrade().is_some_and(|m| m.has_output());
-        let changed = self.settings.video_paused != pause;
+        let demand = if self.visible {
+            Demand::Full
+        } else {
+            self.media.upgrade().map(|m| m.demand()).unwrap_or_default()
+        };
+        let pause = demand == Demand::None;
+        let thumbnail = demand == Demand::Thumbnail;
+        let changed = self.settings.video_paused != pause || self.thumbnail_only != thumbnail;
         if changed {
             self.settings.video_paused = pause;
+            self.thumbnail_only = thumbnail;
             self.send_settings(sid);
         }
         if !pause && (changed || joined.is_some()) {

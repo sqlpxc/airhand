@@ -2,7 +2,7 @@
 //! at app scope, and reserve the target *before* waiting on GPUI to open it.
 use crate::{launch::ConnectionMode, remote::Remote};
 use airhand_profile::Device;
-use gpui_kit::{AnyWindowHandle, App, Entity, Global, WeakEntity};
+use gpui_kit::{App, Entity, Global, WeakEntity};
 use std::rc::Rc;
 
 #[derive(PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl Target {
 
 struct Entry {
     target: Rc<Target>,
-    window: Option<(AnyWindowHandle, WeakEntity<Remote>)>,
+    view: Option<WeakEntity<Remote>>,
 }
 
 #[derive(Default)]
@@ -34,41 +34,32 @@ impl Global for Sessions {}
 
 pub(super) fn init(cx: &mut App) {
     cx.set_global(Sessions::default());
-    cx.on_window_closed(|cx, id| {
-        cx.global_mut::<Sessions>().0.retain(|entry| {
-            entry
-                .window
-                .as_ref()
-                .is_none_or(|(handle, _)| handle.window_id() != id)
-        });
-    })
-    .detach();
+    crate::remote::tabs::init(cx);
 }
 
 pub(super) struct Ticket(Rc<Target>);
 
 pub(super) fn open(device: &Device, mode: ConnectionMode, cx: &mut App) -> Option<Ticket> {
+    // The same connection may have outlived several native windows.
+    cx.global_mut::<Sessions>()
+        .0
+        .retain(|entry| entry.view.as_ref().is_none_or(|v| v.upgrade().is_some()));
     let mut found = None;
     for entry in &cx.global::<Sessions>().0 {
-        if !entry.target.matches(device, mode, entry.window.is_none()) {
+        if !entry.target.matches(device, mode, entry.view.is_none()) {
             continue;
         }
         // Pending: ignore a second click rather than race a second handshake.
-        let (handle, weak) = entry.window.as_ref()?;
+        let weak = entry.view.as_ref()?;
         if let Some(view) = weak.upgrade()
             && view.read(cx).reusable(device, mode)
         {
-            found = Some(*handle);
+            found = Some(view);
             break;
         }
     }
-    if let Some(handle) = found
-        && handle
-            .update(cx, |_, w, cx| {
-                cx.activate(true);
-                w.activate_window();
-            })
-            .is_ok()
+    if let Some(view) = found
+        && Remote::activate(&view, cx)
     {
         return None;
     }
@@ -80,19 +71,19 @@ pub(super) fn open(device: &Device, mode: ConnectionMode, cx: &mut App) -> Optio
     });
     cx.global_mut::<Sessions>().0.push(Entry {
         target: target.clone(),
-        window: None,
+        view: None,
     });
     Some(Ticket(target))
 }
 
 impl Ticket {
-    pub(super) fn finish(self, opened: Option<&(AnyWindowHandle, Entity<Remote>)>, cx: &mut App) {
+    pub(super) fn finish(self, opened: Option<&Entity<Remote>>, cx: &mut App) {
         cx.global_mut::<Sessions>().0.retain_mut(|entry| {
             if !Rc::ptr_eq(&entry.target, &self.0) {
                 return true;
             }
-            entry.window = opened.map(|(handle, view)| (*handle, view.downgrade()));
-            entry.window.is_some()
+            entry.view = opened.map(Entity::downgrade);
+            entry.view.is_some()
         });
     }
 }

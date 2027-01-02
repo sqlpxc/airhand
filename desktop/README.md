@@ -24,7 +24,8 @@ sudo apt install build-essential cmake pkg-config nasm perl libfontconfig-dev li
 
 点击右上角的服务器名称或地址，可以查看连接状态、切换快速连接使用的服务器，或选择「管理服务器…」进入「设置 → 连接与服务器」。在这里填写 `host:port` 和证书 SHA-256 指纹。未指定地址时默认 `127.0.0.1:4433`。`AIRHAND_SERVER` 和 `AIRHAND_SERVER_FP` 在编译时提供初始值，运行时设置则只覆盖本次启动的控制端。未设置指纹时首次连接会记住证书，请先独立核实指纹。
 
-- **快速连接**：输入 6 位控制码，选择连接方式，点「连接」或按回车。配对只在新会话窗口中完成。可同时打开多个窗口；关闭某个会话窗口即断开该会话。
+- **快速连接**：输入 6 位控制码，选择连接方式，点「连接」或按回车。远控和仅观看在独立于控制台的会话窗口中打开，每个连接在自己的标签内配对。
+- **会话标签**：左右拖动排序，拖离标签栏可拆成独立窗口，把标签拖到另一个会话窗口可合并。左侧「总览」包含已拆出的会话，点击预览切换到对应标签。关闭标签只断开该连接；关闭窗口会断开其中的所有标签。
 - **窗口与外观**：拖动标题栏空白处移动窗口，点 Airhand 旁的按钮收起或展开侧栏。主窗口和配对窗口默认使用系统毛玻璃效果，透明度取决于系统设置。为避免拖动卡顿，Windows 10 和 Windows 11 21H2 改用跟随明暗主题的不透明渐变背景。在「设置 → 通用」可切换界面语言和明暗主题，或开启「减少动态效果」。
 - **我的设备**：左侧选设备，右侧直接打开远程控制、仅观看、终端、远程应用或扩展屏。设备偏好按「服务器 + 控制码」保存，画面、输入、防窥、对方扬声器、选路、本机声音、扩展屏尺寸与位置分别设置。分辨率上限不会改变扩展屏物理尺寸。设备操作不覆盖临时连接的草稿。
 - **画面设置**：新连接默认 **RIV**，手动偏好优先。在「画面 → 高级参数」也可选择 AV1、HEVC、H.264 或 AV1 真彩（4:4:4）。`airhand-link` 根据被控端的编码能力和本机解码能力协商，不支持所选格式时回退到 H.264。RIV 的视频层单独协商，必要时可退到纯无损桌面。连接后点工具栏的「画质」调整本次会话的画质和本地缩放。
@@ -84,6 +85,7 @@ Windows 的[设置 → 组件](../docs/usage.zh-CN.md#本机组件)按需管理 
 | --- | --- | --- |
 | 桌面生命周期 | `desktop/src/app.rs`、`desktop/src/shell.rs` | 前者管理窗口和托盘，后者管理进程内被控端或与 Windows 服务的连接 |
 | GPUI Kit | `desktop/src/hub.rs`、`remote.rs`、`local.rs` | 设备、会话窗口和本机共享 |
+| 会话标签 | `desktop/src/remote/tabs.rs`、`remote/tabs/` | 跨窗口移动标签、切换输入焦点和多主机画面总览 |
 | 发起连接 | `desktop/src/launch.rs`、`video_quality.rs` | 分开手动连接草稿与设备记录；两种入口和会话工具栏共用画质选项 |
 | 会话画面 | `desktop/src/remote/layout.rs`、`remote/video.rs` | 前者负责屏幕与视频流的映射、拼接和命中测试，后者管理每路画面与输入事件 |
 | 会话 | `desktop/src/controller.rs`、`crates/airhand-link` | `airhand-link` 负责桌面连接策略和编解码能力协商；界面直接使用 `ControllerService` / `SessionUi`，不经过本机 WebSocket |
@@ -140,11 +142,17 @@ Windows 图形桌面可在单独的 PowerShell 中运行托盘生命周期测试
 $env:AIRHAND_TEST_PROFILE = Join-Path $env:TEMP ("airhand-ui-" + [guid]::NewGuid())
 $env:AIRHAND_SERVER = "127.0.0.1:9"
 cargo test --locked --manifest-path desktop/Cargo.toml -- native_tray_lifecycle --ignored --test-threads=1
+
+# 另起测试进程，保持两个测试窗口可见，验证标签拆分、合并和 10 个会话的滚动总览
+$env:AIRHAND_TEST_PROFILE = Join-Path $env:TEMP ("airhand-tabs-" + [guid]::NewGuid())
+cargo test --locked --manifest-path desktop/Cargo.toml -- native_session_tabs --ignored --test-threads=1
 ```
 
 ## English
 
-Run `cargo run --locked --manifest-path desktop/Cargo.toml` at the repository root. The `airhand` binary contains both the native GPUI controller and the desktop host. Click the relay name or address at the top right to check its status, switch the Quick connect relay, or select **Manage relays…** to open **Settings → Connections & servers**. Set the relay and verified certificate fingerprint there. `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` set build defaults or override the controller for a single launch. Selecting a saved device opens its settings and direct actions without editing the manual connection form. Sessions open in independent windows.
+Run `cargo run --locked --manifest-path desktop/Cargo.toml` at the repository root. The `airhand` binary contains both the native GPUI controller and the desktop host. Click the relay name or address at the top right to check its status, switch the Quick connect relay, or select **Manage relays…** to open **Settings → Connections & servers**. Set the relay and verified certificate fingerprint there. `AIRHAND_SERVER` and `AIRHAND_SERVER_FP` set build defaults or override the controller for a single launch. Selecting a saved device opens its settings and direct actions without editing the manual connection form.
+
+Control and view-only sessions share a tabbed window separate from the console. Drag a tab out to detach it or onto another session window to merge it. Click **All** to preview every desktop, including detached ones. Closing a tab disconnects just that session; closing a window disconnects all its tabs.
 
 The app and its five private crates share `desktop/Cargo.lock` and `[workspace.package].version` in `desktop/Cargo.toml`. `src/main.rs` dispatches roles, `src/app.rs` manages windows and the tray, and `src/shell.rs` connects the UI to the host or Windows service. The app enables the `runtime` feature of `airhand-updater` (`desktop/updater/src/runtime.rs`) independently of the host. See [source layout](../docs/architecture.md#source-layout) and [tests](../docs/development.md#tests).
 

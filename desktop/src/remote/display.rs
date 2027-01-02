@@ -502,6 +502,16 @@ impl Controls {
 }
 
 impl Remote {
+    pub(super) fn tab_display_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.display.observers.is_empty() {
+            self.display.observers.clear();
+            self.display.active = false;
+        }
+        if self.selected {
+            self.sync_display_preferences(w, cx);
+        }
+    }
+
     pub(super) fn display_status(
         &mut self,
         status: Option<VirtualDisplayStatus>,
@@ -557,7 +567,7 @@ impl Remote {
 
     fn display_screen_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let d = &mut self.display;
-        d.active = w.is_window_active();
+        d.active = self.selected && w.is_window_active();
         if !d.active
             && let Some(e) = &mut d.editor
         {
@@ -618,7 +628,8 @@ impl Remote {
         let Some(sid) = self.display_target() else {
             return;
         };
-        if self.launch.device.virtual_display.is_some_and(|s| s.follow)
+        if self.selected
+            && self.launch.device.virtual_display.is_some_and(|s| s.follow)
             && self.display.observers.is_empty()
         {
             self.display.watch_screen(w, cx);

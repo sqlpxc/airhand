@@ -1,5 +1,5 @@
-//! One window per session. The hub may focus an existing window, but never
-//! shares its pairing, retry, input focus or decoder queues with another one.
+//! One entity per connection. A desktop tab can change windows without
+//! sharing pairing, retry, input focus or decoder queues with another tab.
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +40,7 @@ mod pan;
 mod performance;
 mod popout;
 mod quality;
+pub(crate) mod tabs;
 mod toolbar;
 use toolbar::Panel;
 pub(crate) use toolbar::Toolbar;
@@ -70,6 +71,10 @@ fn pairing_edit(value: &str) -> bool {
 }
 
 pub struct Remote {
+    window: AnyWindowHandle,
+    tabs: Option<WeakEntity<tabs::Tabs>>,
+    selected: bool,
+    window_events: Vec<Subscription>,
     launch: SessionLaunch,
     settings: QualitySettings,
     fit_stream: quality::FitStream,
@@ -111,6 +116,7 @@ pub struct Remote {
     privacy: Option<PrivacyState>,
     host_mute: Option<bool>,
     visible: bool,
+    thumbnail_only: bool,
     notice: Option<String>,
     host_notices: notices::HostNotices,
     performance: performance::Report,
@@ -118,70 +124,97 @@ pub struct Remote {
 }
 
 impl Remote {
-    pub fn new(
+    fn pairing_field(value: String, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+        cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .default_value(value)
+                .placeholder(tr("6 位配对码", "6-digit pairing code"))
+                .validate(|value, _| pairing_edit(value))
+        })
+    }
+
+    fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window = window.window_handle();
+        self.window_events = vec![
+            cx.subscribe_in(
+                &self.pairing,
+                window,
+                |this, _, e: &FieldEvent, window, cx| {
+                    if this.selected && matches!(e, FieldEvent::PressEnter { .. }) {
+                        this.pair(window, cx);
+                    }
+                },
+            ),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !this.selected {
+                    return;
+                }
+                if !window.is_window_active() {
+                    this.key_editor.cancel_recording();
+                    this.access.cancel_confirmation();
+                    if let Some(terminal) = &mut this.terminal {
+                        terminal.cancel_confirmation();
+                        if this.terminal_name.take().is_some() {
+                            window.focus(&this.focus, cx);
+                        }
+                    }
+                    this.stop_annotation();
+                    this.release();
+                    this.stop_capture();
+                    this.dock.cancel_interaction();
+                } else if this.tabs.is_none() {
+                    cx.set_global(Foreground(window.window_handle().window_id()));
+                }
+                cx.notify();
+            }),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if !this.selected {
+                    return;
+                }
+                this.drag_client = drag::Client::new(window);
+                if let Some(term) = &mut this.terminal {
+                    term.measure_window(window, cx);
+                }
+                this.schedule_stream_fit(window, cx);
+            }),
+            cx.observe_window_visibility(window, |this, visibility, w, _| {
+                if !this.selected {
+                    return;
+                }
+                this.drag_client = drag::Client::new(w);
+                this.visible = visibility.is_visible();
+                if !this.visible {
+                    this.release();
+                    this.stop_capture();
+                }
+                this.refresh_visibility(None);
+            }),
+            // Focus alone must not undo a deliberate capture pause.
+            cx.on_focus(&self.focus, window, |_, _, cx| cx.notify()),
+            cx.on_blur(&self.focus, window, |this, _, _| {
+                if this.selected {
+                    this.release();
+                }
+            }),
+        ];
+    }
+
+    fn new(
         launch: SessionLaunch,
         controller: Arc<Controller>,
         workspace: Entity<Workspace>,
+        tabs: Option<WeakEntity<tabs::Tabs>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let pairing = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder(tr("6 位配对码", "6-digit pairing code"))
-                .validate(|value, _| pairing_edit(value))
-        });
-        cx.subscribe_in(&pairing, window, |this, _, e: &FieldEvent, window, cx| {
-            if matches!(e, FieldEvent::PressEnter { .. }) {
-                this.pair(window, cx);
-            }
-        })
-        .detach();
-        let id = window.window_handle().window_id();
-        cx.observe_global::<Foreground>(move |this, cx| {
-            if cx.global::<Foreground>().0 != id {
-                this.leave_clipboard(id, cx);
+        let pairing = Self::pairing_field(String::new(), window, cx);
+        cx.observe_global::<Foreground>(|this, cx| {
+            if this.selected && cx.global::<Foreground>().0 != this.window.window_id() {
+                this.leave_clipboard(cx);
                 this.stop_capture();
                 cx.notify();
             }
-        })
-        .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.key_editor.cancel_recording();
-                this.access.cancel_confirmation();
-                if let Some(terminal) = &mut this.terminal {
-                    terminal.cancel_confirmation();
-                    if this.terminal_name.take().is_some() {
-                        window.focus(&this.focus, cx);
-                    }
-                }
-                this.stop_annotation();
-                this.release();
-                this.stop_capture();
-                this.dock.cancel_interaction();
-            } else {
-                cx.set_global(Foreground(window.window_handle().window_id()));
-            }
-            cx.notify();
-        })
-        .detach();
-        cx.observe_window_bounds(window, |this, window, cx| {
-            this.drag_client = drag::Client::new(window);
-            if let Some(term) = &mut this.terminal {
-                term.measure_window(window, cx);
-            }
-            this.schedule_stream_fit(window, cx);
-        })
-        .detach();
-        cx.observe_window_visibility(window, |this, visibility, w, _| {
-            this.drag_client = drag::Client::new(w);
-            this.visible = visibility.is_visible();
-            if !this.visible {
-                this.release();
-                this.stop_capture();
-            }
-            this.refresh_visibility(None);
         })
         .detach();
         let focus = cx.focus_handle();
@@ -190,10 +223,6 @@ impl Remote {
             cx.notify();
         })
         .detach();
-        // Focus alone must not undo a deliberate capture pause.
-        cx.on_focus(&focus, window, |_, _, cx| cx.notify()).detach();
-        cx.on_blur(&focus, window, |this, _, _| this.release())
-            .detach();
         // Closing through the window manager bypasses the disconnect button.
         // Revoke captures and outputs before the network task finishes.
         cx.on_release(|this, _| {
@@ -209,13 +238,17 @@ impl Remote {
         })
         .detach();
         let mut this = Self {
+            window: window.window_handle(),
+            tabs,
+            selected: true,
+            window_events: Vec::new(),
             settings: launch.options(None).settings,
             fit_stream: Default::default(),
             encoder: None,
             host_codecs: Vec::new(),
             platform: None,
             actions: Vec::new(),
-            dock: toolbar::Dock::new(window, cx),
+            dock: toolbar::Dock::new(cx),
             key_editor: Default::default(),
             keymaps: cx.global::<crate::preferences::Shortcuts>().0.clone(),
             tools: Default::default(),
@@ -250,13 +283,31 @@ impl Remote {
             privacy: None,
             host_mute: None,
             visible: window.is_visible(),
+            thumbnail_only: false,
             notice: None,
             host_notices: Default::default(),
             performance: Default::default(),
             waiting: false,
         };
+        this.bind_window(window, cx);
         this.connect(None, false, window, cx);
         this
+    }
+
+    // An async window context would keep routing updates to the window the
+    // handshake started in, even after that window's last tab moved out.
+    fn update_current<R>(
+        this: &WeakEntity<Self>,
+        cx: &mut AsyncApp,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) -> R,
+    ) -> Option<R> {
+        cx.update(|cx| {
+            let view = this.upgrade()?;
+            let window = view.read(cx).window;
+            window
+                .update(cx, |_, w, cx| view.update(cx, |s, cx| update(s, w, cx)))
+                .ok()
+        })
     }
 
     pub fn reusable(&self, device: &airhand_profile::Device, mode: ConnectionMode) -> bool {
@@ -311,7 +362,7 @@ impl Remote {
         self.cursor = Default::default();
         self.stop_sharing();
         self.stop_screen();
-        if self.connection.take().is_some() {
+        if self.connection.take().is_some() && self.selected {
             window.set_background_appearance(glass_appearance());
         }
         let previous = self.launch.mode;
@@ -345,6 +396,7 @@ impl Remote {
         self.host_notices = Default::default();
         self.performance = Default::default();
         self.settings = self.launch.options(None).settings;
+        self.thumbnail_only = false;
         self.encoder = None;
         self.host_codecs.clear();
         self.platform = None;
@@ -354,7 +406,9 @@ impl Remote {
         self.screens = DisplayMap::default();
         self.privacy = None;
         self.host_mute = None;
-        window.focus(&self.focus, cx);
+        if self.selected {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
         let (media, inbox) = Media::channel(1024);
         self.media = Arc::downgrade(&media);
@@ -377,7 +431,7 @@ impl Remote {
         let mut state = controller.state.clone();
         // The first hello or media packet can arrive before connect() returns.
         // Do not handle any queued events until we own the corresponding sid.
-        self.updates = Some(cx.spawn_in(window, async move |this, cx| {
+        self.updates = Some(cx.spawn(async move |this, cx| {
             if let Some(route) = route {
                 launch.route = route.await.unwrap_or(launch.route);
             }
@@ -406,16 +460,16 @@ impl Remote {
                 }
             };
             let live = result.is_ok();
-            if this.update_in(cx, |view, window, cx| view.connected(result, window, cx)).is_err() || !live {
+            if Self::update_current(&this, cx, |view, window, cx| view.connected(result, window, cx)).is_none() || !live {
                 return;
             }
             loop {
                 let update = inbox.next().await;
-                let active = this.update_in(cx, |view, window, cx| {
+                let active = Self::update_current(&this, cx, |view, window, cx| {
                     view.handle_update(update, window, cx);
                     view.connection.is_some()
                 });
-                if !matches!(active, Ok(true)) { return }
+                if active != Some(true) { return }
             }
         }));
     }
@@ -433,7 +487,9 @@ impl Remote {
                 self.close_media(window);
                 self.phase = match error {
                     Problem::PairingRequired | Problem::PairingFailed => {
-                        cx.focus_view(&self.pairing, window);
+                        if self.selected {
+                            cx.focus_view(&self.pairing, window);
+                        }
                         Phase::Pairing(error == Problem::PairingFailed)
                     }
                     e => Phase::Failed(e),
@@ -469,6 +525,22 @@ impl Remote {
         target.os.clone_from(&info.host_os);
         self.update_title(window);
         self.connection = Some(connection);
+        self.phase = Phase::Live;
+        self.view_only = self.launch.mode == ConnectionMode::Watch;
+        self.refresh_visibility(None);
+        if self.selected {
+            Self::live_background(window);
+            window.focus(&self.focus, cx);
+        }
+        if let Some(term) = &mut self.terminal {
+            term.measure_window(window, cx);
+            for command in term.start(sid) {
+                self.send(command)
+            }
+        }
+    }
+
+    fn live_background(window: &mut Window) {
         // The prompt uses glass, but video and terminals must not composite
         // the desktop or give up subpixel text during a live session.
         let appearance = WindowBackgroundAppearance::Opaque;
@@ -482,16 +554,6 @@ impl Remote {
             appearance
         };
         window.set_background_appearance(appearance);
-        self.phase = Phase::Live;
-        self.view_only = self.launch.mode == ConnectionMode::Watch;
-        self.refresh_visibility(None);
-        window.focus(&self.focus, cx);
-        if let Some(term) = &mut self.terminal {
-            term.measure_window(window, cx);
-            for command in term.start(sid) {
-                self.send(command)
-            }
-        }
     }
 
     fn handle_update(
@@ -570,7 +632,7 @@ impl Remote {
                     if self.launch.session.auto_fullscreen
                         && surface.picture.is_some()
                         && self.launch.take_fullscreen(
-                            window.is_window_active() && window.is_visible(),
+                            self.selected && window.is_window_active() && window.is_visible(),
                             window.is_fullscreen(),
                         )
                     {
@@ -803,12 +865,13 @@ impl Remote {
                     // a competing manual retry or open another one in the gap.
                     self.waiting = false;
                     self.phase = Phase::Connecting;
-                    self.updates = Some(cx.spawn_in(window, async move |this, cx| {
+                    self.updates = Some(cx.spawn(async move |this, cx| {
                         cx.background_executor()
                             .timer(Duration::from_millis(delay_ms))
                             .await;
-                        let _ = this
-                            .update_in(cx, |view, window, cx| view.connect(None, true, window, cx));
+                        Self::update_current(&this, cx, |view, window, cx| {
+                            view.connect(None, true, window, cx)
+                        });
                     }));
                 } else {
                     self.phase = Phase::Failed(reason);
@@ -819,7 +882,9 @@ impl Remote {
     }
 
     fn update_title(&self, window: &mut Window) {
-        window.set_window_title(&self.launch.window_title());
+        if self.selected {
+            window.set_window_title(&self.launch.window_title());
+        }
     }
 
     fn in_control_mode(&self) -> bool {
@@ -1045,7 +1110,7 @@ impl Remote {
                 } else {
                     tr("取消", "Cancel")
                 })
-                .on_click(|_, w, _| w.remove_window()),
+                .on_click(cx.listener(|this, _, w, cx| this.disconnect(w, cx))),
         );
         match &self.phase {
             Phase::Connecting => {
@@ -1120,7 +1185,7 @@ impl Remote {
             Phase::Live => (),
         }
         backdrop(w)
-            .when(!w.is_fullscreen(), |r| {
+            .when(!w.is_fullscreen() && self.tabs.is_none(), |r| {
                 r.child(caption(
                     w,
                     row()
@@ -1191,13 +1256,18 @@ impl Render for Remote {
             (Some(bar), popup)
         };
         self.refresh_cursor(window, cx);
-        let caption = session_caption(window, self.launch.title()).map(|bar| {
-            bar.when(self.terminal.is_some(), |bar| {
-                bar.bg(rgb(0x151923))
-                    .text_color(rgb(0xe3e8f4))
-                    .border_color(rgb(0x292f3d))
-            })
-        });
+        let caption = self
+            .tabs
+            .is_none()
+            .then(|| session_caption(window, self.launch.title()))
+            .flatten()
+            .map(|bar| {
+                bar.when(self.terminal.is_some(), |bar| {
+                    bar.bg(rgb(0x151923))
+                        .text_color(rgb(0xe3e8f4))
+                        .border_color(rgb(0x292f3d))
+                })
+            });
         // DirectComposition clips the pixels but GPUI hit-tests the full
         // native surface. A panned picture can extend behind the caption, so
         // keep its drag region and window controls on the overlay as well.
@@ -1287,6 +1357,9 @@ impl Render for Remote {
                 this.modifiers(e, w, cx);
             }))
             .children(caption)
+            .when(self.tabs.is_some() && !window.is_fullscreen(), |root| {
+                root.child(div().flex_none().h(px(CAPTION)))
+            })
             .child(body)
             // Deferred draws live on the transparent GPUI layer above native
             // composition surfaces. Their layout stays in this same window.

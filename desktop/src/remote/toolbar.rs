@@ -212,8 +212,8 @@ impl Drag {
 }
 
 impl Dock {
-    pub(super) fn new(window: &Window, cx: &mut Context<Remote>) -> Self {
-        cx.observe_global_in::<Toolbar>(window, |this, _, cx| {
+    pub(super) fn new(cx: &mut Context<Remote>) -> Self {
+        cx.observe_global::<Toolbar>(|this, cx| {
             if this.dock.toolbar.edge != cx.global::<Toolbar>().edge {
                 this.dock.anchor = None;
             }
@@ -977,12 +977,8 @@ impl Remote {
             },
         );
         bar.push(
-            danger(action(cx, "disconnect", "x", disconnect), cx).on_click(cx.listener(
-                |this, _, w, _| {
-                    this.close_media(w);
-                    w.remove_window();
-                },
-            )),
+            danger(action(cx, "disconnect", "x", disconnect), cx)
+                .on_click(cx.listener(|this, _, w, cx| this.disconnect(w, cx))),
         );
         bar
     }

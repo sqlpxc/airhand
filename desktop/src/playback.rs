@@ -20,7 +20,7 @@ mod composition;
 mod output;
 mod overlay;
 use output::Feed;
-pub use output::Mirror;
+pub use output::{Demand, Mirror, THUMBNAIL_FPS, Thumbnail};
 use overlay::Glass;
 pub(crate) use overlay::sample_image;
 
@@ -477,6 +477,16 @@ impl Surface {
     }
 }
 
+// A tab move replaces only the window-bound sink. The decoder, output
+// subscriptions and stream sequence gate all survive. Never hold this lock
+// while presenting or reading back a frame.
+type Present = Box<dyn Fn(Frame) + Send>;
+
+struct Destination {
+    slot: Arc<PictureSlot>,
+    replacement: Option<Present>,
+}
+
 struct Stream {
     first_seq: Option<u32>,
     // Encoder announcements are optional. Show the actual incoming codec,
@@ -484,6 +494,7 @@ struct Stream {
     codec: Option<Codec>,
     video: Video,
     feed: Arc<Feed>,
+    destination: Arc<Mutex<Destination>>,
 }
 
 impl Drop for Stream {
@@ -538,10 +549,14 @@ impl Media {
         #[cfg(target_os = "linux")]
         let gpu = (gpu && airhand_player::x11::available())
             || surface.underlay.as_ref().is_some_and(|p| p.dma);
+        let destination = Arc::new(Mutex::new(Destination {
+            slot: surface.pending.clone(),
+            replacement: None,
+        }));
         let recover = self.tx.clone();
-        let recovery_slot = surface.pending.clone();
+        let recovery_slot = destination.clone();
         let unsupported = self.tx.clone();
-        let slot = surface.pending.clone();
+        let slot = destination.clone();
         let feed = Feed::new(stream, self.tx.clone());
         #[cfg(feature = "loopback-bench")]
         if stream == 0
@@ -559,7 +574,14 @@ impl Media {
                 }
             });
         }
-        let present = feed.presenter(surface.output(stream, self.tx.clone()));
+        let mut sink: Present = Box::new(surface.output(stream, self.tx.clone()));
+        let target = destination.clone();
+        let present = feed.presenter(move |frame| {
+            if let Some(next) = target.lock().unwrap().replacement.take() {
+                sink = next;
+            }
+            sink(frame);
+        });
         let video = Video::start(
             stream,
             gpu && std::env::var_os("AIRHAND_VIDEO_READBACK").as_deref() != Some("1".as_ref()),
@@ -567,13 +589,13 @@ impl Media {
             move || {
                 let _ = recover.post(SessionUpdate::RequestKeyframe(
                     stream,
-                    recovery_slot.clone(),
+                    recovery_slot.lock().unwrap().slot.clone(),
                 ));
             },
             move |failure| {
                 let _ = unsupported.post(SessionUpdate::UnsupportedCodec(
                     stream,
-                    slot.clone(),
+                    slot.lock().unwrap().slot.clone(),
                     failure,
                 ));
             },
@@ -584,8 +606,19 @@ impl Media {
             codec: None,
             video,
             feed,
+            destination,
         });
         Ok(())
+    }
+
+    pub fn move_surface(&self, stream: u8, surface: &Surface) {
+        let slot = self.video[stream as usize].lock().unwrap();
+        if let Some(active) = slot.as_ref() {
+            *active.destination.lock().unwrap() = Destination {
+                slot: surface.pending.clone(),
+                replacement: Some(Box::new(surface.output(stream, self.tx.clone()))),
+            };
+        }
     }
 
     pub fn set_frame_rate(&self, fps: u8) {
@@ -822,9 +855,21 @@ mod tests {
         assert!(media.sample(MAX_STREAMS).is_none());
         delta(1, 2);
         delta(MAX_STREAMS, 3);
+        // A move rebinds native output without resetting the sequence gate,
+        // losing the decoder, or breaking a concurrent pop-out.
+        let mirror = media.mirror(0).unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SessionUpdate::OutputChanged { joined: true, .. })
+        ));
+        let moved = surface();
+        media.move_surface(0, &moved);
+        assert!(!mirror.rx.is_closed());
+        delta(0, 4);
+        assert!(rx.try_recv().is_err());
         delta(0, 5);
         assert!(
-            matches!(rx.try_recv(), Ok(SessionUpdate::RequestKeyframe(0, slot)) if a.owns(&slot))
+            matches!(rx.try_recv(), Ok(SessionUpdate::RequestKeyframe(0, slot)) if moved.owns(&slot) && !a.owns(&slot))
         );
         assert!(rx.is_empty());
     }

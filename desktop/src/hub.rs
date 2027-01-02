@@ -618,11 +618,7 @@ impl Hub {
             device,
             mode,
         };
-        let title = launch.window_title();
-        let workspace = self.workspace.clone();
-        let task = open_glass(window(&title, 1120., 720., cx), cx, move |window, cx| {
-            cx.new(|cx| Remote::new(launch, controller, workspace, window, cx))
-        });
+        let task = Remote::open(launch, controller, self.workspace.clone(), cx);
         cx.spawn(async move |this, cx| {
             let result = task.await;
             cx.update(|cx| ticket.finish(result.as_ref().ok(), cx));

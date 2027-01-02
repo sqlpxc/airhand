@@ -38,7 +38,6 @@ impl Target {
 
 struct Source {
     remote: WeakEntity<Remote>,
-    session: AnyWindowHandle,
     media: std::sync::Weak<Media>,
     target: Target,
     mirror: Mirror,
@@ -184,7 +183,7 @@ impl Remote {
                 ))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if w.is_window_active() && target.matches(this.sid(), &this.screens.shown) {
-                        this.open_popout(target.clone(), w.window_handle(), cx);
+                        this.open_popout(target.clone(), cx);
                     }
                 })),
             );
@@ -192,7 +191,7 @@ impl Remote {
         line
     }
 
-    fn open_popout(&mut self, target: Target, session: AnyWindowHandle, cx: &mut Context<Self>) {
+    fn open_popout(&mut self, target: Target, cx: &mut Context<Self>) {
         if !matches!(self.phase, Phase::Live) || self.terminal.is_some() {
             return;
         }
@@ -221,7 +220,6 @@ impl Remote {
         );
         let source = Rc::new(Source {
             remote: cx.weak_entity(),
-            session,
             media: self.media.clone(),
             target,
             mirror,
@@ -590,7 +588,12 @@ impl Popout {
             glass::style(toolbar::button("session", "layout-grid", back), cx).on_click(
                 cx.listener(|this, _, _, cx| {
                     this.release(cx);
-                    activate(this.source.session, cx);
+                    let remote = this.source.remote.clone();
+                    cx.defer(move |cx| {
+                        if let Some(view) = remote.upgrade() {
+                            Remote::activate(&view, cx);
+                        }
+                    });
                 }),
             ),
             back,

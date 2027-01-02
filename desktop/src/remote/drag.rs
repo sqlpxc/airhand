@@ -83,6 +83,14 @@ impl Client {
         p
     }
 
+    /// A desktop tab can be dropped on the title bar as well as the picture.
+    /// Keep that larger hit area separate from remote input coordinates.
+    pub(super) fn tab_target(mut self, screen: Point<Pixels>) -> Option<Point<Pixels>> {
+        self.viewport.height += self.viewport.top;
+        self.viewport.top = 0.;
+        self.local(screen)
+    }
+
     fn project(self, screen: Point<Pixels>) -> Option<Point<Pixels>> {
         let p = (screen - self.origin) / self.scale;
         self.viewport.contains(p).then_some(p)

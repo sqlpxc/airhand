@@ -69,18 +69,22 @@ fn change(mut q: QualitySettings, edit: QualityEdit) -> QualitySettings {
 impl Remote {
     pub(super) fn stream_settings(&self) -> QualitySettings {
         let mut q = limited(self.settings, self.fit_stream.short);
+        // Avoid eleven full-rate decodes for eleven small tiles. A visible
+        // tab, monitor pop-out or OBS reader always takes precedence.
+        if self.thumbnail_only {
+            q.fps = q.fps.min(crate::playback::THUMBNAIL_FPS);
+            q.max_short = stricter_short(q.max_short, 360);
+        }
         q.draw_cursor = self.cursor_in_video();
         q
     }
 
     pub(super) fn send_settings(&self, sid: u32) {
+        let settings = self.stream_settings();
         if let Some(media) = self.media.upgrade() {
-            media.set_frame_rate(self.settings.fps);
+            media.set_frame_rate(settings.fps);
         }
-        self.send(Command::Settings {
-            sid,
-            settings: self.stream_settings(),
-        });
+        self.send(Command::Settings { sid, settings });
     }
 
     fn window_cap(&self, w: &Window) -> u16 {

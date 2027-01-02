@@ -31,17 +31,9 @@ impl Remote {
         let Some(media) = self.media.upgrade() else {
             return false;
         };
-        let surface = Surface::new(
-            window,
-            stream == 0
-                && matches!(
-                    self.launch.mode,
-                    ConnectionMode::Control | ConnectionMode::Watch
-                )
-                && !self.stitch
-                && self.launch.device.view_style != Some(airhand_profile::ViewStyle::Native),
-        );
-        if let Err(e) = media.start_decoder(stream, &surface, first_seq, self.settings.fps) {
+        let surface = self.new_surface(stream, window);
+        if let Err(e) = media.start_decoder(stream, &surface, first_seq, self.stream_settings().fps)
+        {
             surface.retire(window);
             self.close_media(window);
             self.phase = Phase::Failed(Problem::failed(e));
@@ -54,6 +46,19 @@ impl Remote {
             self.send(Command::Keyframe { sid, stream });
         }
         true
+    }
+
+    pub(super) fn new_surface(&self, stream: u8, window: &Window) -> Surface {
+        Surface::new(
+            window,
+            stream == 0
+                && matches!(
+                    self.launch.mode,
+                    ConnectionMode::Control | ConnectionMode::Watch
+                )
+                && !self.stitch
+                && self.launch.device.view_style != Some(airhand_profile::ViewStyle::Native),
+        )
     }
 
     pub(super) fn select_display(&mut self, sid: u32, index: u8, stitch: bool) {

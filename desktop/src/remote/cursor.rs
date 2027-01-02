@@ -257,7 +257,7 @@ impl Remote {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cursor.receive(&packet).is_none() {
+        if self.cursor.receive(&packet).is_none() || !self.selected {
             return;
         }
         self.sync_mouse(false, w, cx);

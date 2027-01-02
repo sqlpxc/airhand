@@ -356,7 +356,11 @@ Uninstall the app in the system: the settings, saved devices and this phone's co
 
 ## Controller
 
-In the native desktop app, enter the other device’s six-digit control code under **Quick connect**, select **Control** and click **Connect** or press Enter. For an existing device, select it under **My devices**. Other actions include **View only**, [Extend display](#wireless-second-display), [Remote app](#remote-app) and [Terminal](#remote-terminal). Each session opens in its own window. Closing the session window disconnects that session, not sessions on other devices. A [detached terminal](#remote-terminal) can keep running.
+In the native desktop app, enter the other device’s six-digit control code under **Quick connect**, select **Control** and click **Connect** or press Enter. For an existing device, select it under **My devices**. Other actions include **View only**, [Extend display](#wireless-second-display), [Remote app](#remote-app) and [Terminal](#remote-terminal). A [detached terminal](#remote-terminal) can keep running.
+
+**Session tabs**: The first control or view-only connection opens a separate session window. Subsequent connections add tabs. When the tabs no longer fit, use the mouse wheel over the tab strip to scroll sideways. Drag a tab sideways to reorder it, out of the tab strip to detach it, or onto another session window to merge it without reconnecting. You can also right-click a tab and choose **Move to new window** or **Move to main session window** (use the menu to move back on Wayland). Closing a tab disconnects just that session. Closing a window disconnects all its tabs.
+
+**All sessions**: Click **All** on the left of the tab strip for live previews, including detached sessions. One to four sessions use a 2×2 grid. Five or more use a 3×3 grid. Scroll down for sessions beyond the first nine. Clicking a preview selects its tab without sending that click to the host.
 
 To view multiple monitors on one device, use the [display controls](#multiple-displays) in its session window.
 
