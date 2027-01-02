@@ -16,7 +16,8 @@
   System::Call '*(&w16 "${VERB}") p .r5'
   ; SHELLEXECUTEINFOW: NOCLOSEPROCESS | NOASYNC | FLAG_NO_UI.
   System::Call '*(i 60, i 0x540, p $HWNDPARENT, p r5, p r4, p r3, p 0, i 1, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p .r6'
-  System::Call 'shell32::ShellExecuteExW(p r6) i .r7'
+  System::Call 'shell32::ShellExecuteExW(p r6) i .r7 ?e'
+  Pop $9
   System::Call '*$6(i,i,p,p,p,p,p,i,p,p,p,p,i,p,p .r8)'
   System::Free $6
   System::Free $5

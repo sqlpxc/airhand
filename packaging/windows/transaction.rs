@@ -143,6 +143,52 @@ struct Install {
     machine: bool,
 }
 
+#[derive(Debug)]
+struct NotStarted(String);
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotStarted {}
+
+fn confirm_retry(message: &str) -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, title: *const u16, flags: u32) -> i32;
+    }
+    let text: Vec<u16> = format!(
+        "{}\n{message}\n\nWindows did not start this process. Have you confirmed that Windows now permits it? Choose Yes to retry once, or No to stop this step.\n\n进程未启动。请先确认 Windows 已允许本次操作。是否重试一次？选择“否”将停止此步骤。",
+        STEP.get()
+    ).encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = "Airhand - Setup".encode_utf16().chain([0]).collect();
+    // Yes/No, default No, warning icon, foreground.
+    unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), 0x10134) == 6 }
+}
+
+fn launch<T>(
+    exe: &Path,
+    arg: &str,
+    interactive: bool,
+    mut spawn: impl FnMut() -> Result<T>,
+    ask: impl FnOnce(&str) -> bool,
+) -> Result<T> {
+    let describe = |e: &Error| format!("CreateProcess {} {arg}: {e}", exe.display());
+    match spawn() {
+        Ok(child) => Ok(child),
+        Err(e)
+            if interactive
+                && matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1260))
+                && ask(&describe(&e)) =>
+        {
+            spawn().map_err(|e| Error::other(NotStarted(describe(&e))))
+        }
+        Err(e) => Err(Error::other(NotStarted(describe(&e)))),
+    }
+}
+
 impl Install {
     fn check(&self) -> Result<()> {
         security::check_root(&self.root, self.machine, &self.host)?;
@@ -216,7 +262,7 @@ impl Install {
         result
     }
 
-    fn run(root: &Path, arg: &str) -> Result<()> {
+    fn run(root: &Path, arg: &str, interactive: bool) -> Result<()> {
         if !matches!(
             arg,
             "--check-host"
@@ -231,13 +277,41 @@ impl Install {
         ) {
             return Err(Error::other("unexpected installation step"));
         }
-        let status = Command::new(root.join("airhand.exe"))
+        let exe = root.join("airhand.exe");
+        let mut command = Command::new(&exe);
+        command
             .arg(arg)
             .current_dir(root)
-            .creation_flags(0x08000000) // CREATE_NO_WINDOW
-            .status()?;
-        if !status.success() {
-            return Err(Error::other(format!("setup step {arg} failed ({status})")));
+            .creation_flags(0x08000000)
+            .stderr(std::process::Stdio::piped());
+        let child = launch(
+            &exe,
+            arg,
+            interactive && STEP.get() != "Rollback",
+            || command.spawn(),
+            confirm_retry,
+        )?;
+        // Waiting and interpreting the result must never re-enter launch.
+        let output = child
+            .wait_with_output()
+            .map_err(|e| Error::other(format!("Wait for {arg}: {e}")))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let reason = stderr
+                .lines()
+                .rev()
+                .find(|line| line.contains(" failed:"))
+                .or_else(|| stderr.lines().last())
+                .unwrap_or("");
+            let hint = if matches!(arg, "--check-host" | "--check-host-user") {
+                " Check config.toml syntax, required fields and read access."
+            } else {
+                ""
+            };
+            return Err(Error::other(format!(
+                "{arg} ({}): {reason}{hint}",
+                output.status
+            )));
         }
         Ok(())
     }
@@ -275,6 +349,7 @@ impl Install {
         let mut stopped = false;
         let mut registering = false;
         let attempt = (|| {
+            STEP.set("Stage payload");
             // Prepare the complete payload on the destination volume first.
             // Extraction errors or lack of space must not interrupt the host.
             for name in files() {
@@ -284,14 +359,17 @@ impl Install {
             }
             // The staged app reads only this scope's host configuration.
             // Check it before --stop, then revalidate during registration.
+            STEP.set("Validate host configuration");
             if self.check_host(self.machine)? && self.host.join(CONFIG).try_exists()? {
                 security::check_entry(&stage, self.machine, true)?;
                 run(&stage, preflight)?;
             }
             if upgrade && root.join("airhand.exe").try_exists()? {
+                STEP.set("Stop previous version");
                 run(root, "--stop")?;
                 stopped = true;
             }
+            STEP.set("Back up host data");
             // Registration may create or change host files. Save the final
             // state after --stop, never the surrounding application data.
             self.check_host(self.machine)?;
@@ -301,6 +379,7 @@ impl Install {
                     old.join("host").join(name),
                 )?);
             }
+            STEP.set("Replace application files");
             for name in files() {
                 let dest = root.join(name);
                 let backup = old.join(name);
@@ -321,12 +400,15 @@ impl Install {
                     moved.push((name, true));
                 }
             }
+            STEP.set("Register host");
             registering = true;
             run(root, register)
         })();
         if let Err(error) = attempt {
+            let failed_step = STEP.replace("Rollback");
             eprintln!("Install failed: {error}. Rolling back…");
-            let restored = if registering {
+            let started = !error.get_ref().is_some_and(|e| e.is::<NotStarted>());
+            let restored = if registering && started {
                 let _ = run(root, if upgrade { "--stop" } else { "--uninstall" });
                 self.restore_data(&backups)
             } else {
@@ -349,6 +431,7 @@ impl Install {
             if !upgrade {
                 self.remove_empty_directories();
             }
+            STEP.set(failed_step);
             return Err(error);
         }
         // Registration succeeded: never report a successful install as a
@@ -434,8 +517,40 @@ impl Install {
     }
 }
 
-fn main() -> Result<()> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
+thread_local! {
+    static STEP: std::cell::Cell<&'static str> = const { std::cell::Cell::new("Validate installation") };
+}
+
+fn report(error: &Error) -> Result<()> {
+    let hint = match error.raw_os_error() {
+        Some(32 | 33) => "File in use. Close applications using Airhand files.",
+        Some(5 | 1260 | 225) => "Check Windows Security and access permissions with IT.",
+        _ => "",
+    };
+    let message = format!("{}: {error} {hint}", STEP.get()).replace(['\r', '\n'], " ");
+    let path = std::env::current_exe()?.with_file_name("transaction-error.txt");
+    let mut file = File::create_new(path)?;
+    file.write_all(
+        &message
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn main() {
+    if let Err(error) = execute() {
+        let _ = report(&error);
+        std::process::exit(1);
+    }
+}
+
+fn execute() -> Result<()> {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    let interactive = args.last().is_some_and(|arg| arg == "--interactive");
+    if interactive {
+        args.pop();
+    }
     if !matches!(args.len(), 4 | 5) || (args[1] != "AllUsers" && args[1] != "CurrentUser") {
         return Err(Error::other("invalid installer arguments"));
     }
@@ -460,7 +575,7 @@ fn main() -> Result<()> {
             let source = std::env::current_exe()?.with_file_name("payload");
             let mut stopped = false;
             let result = install.install(&source, upgrade, |root, arg| {
-                Install::run(root, arg)?;
+                Install::run(root, arg, interactive)?;
                 stopped |= arg == "--stop";
                 Ok(())
             });
@@ -471,6 +586,9 @@ fn main() -> Result<()> {
                 && !install.root.join(WORK).try_exists()?
                 && install.root.join("airhand.exe").try_exists()?
             {
+                if let Err(error) = &result {
+                    let _ = report(error);
+                }
                 std::process::exit(2);
             }
             result
@@ -491,7 +609,10 @@ fn main() -> Result<()> {
                 }
                 _ => return Err(Error::other("unknown or expired removal choice")),
             };
-            install.remove(keep, components, |arg| Install::run(&install.root, arg))
+            STEP.set("Uninstall");
+            install.remove(keep, components, |arg| {
+                Install::run(&install.root, arg, interactive)
+            })
         }
         _ => Err(Error::other("unknown installer operation")),
     }
@@ -532,10 +653,146 @@ mod tests {
 
     const PROFILE: &[u8] = b"autostart = false\n";
 
+    #[test]
+    fn registration_retry_does_not_replay_transaction() {
+        fixture("retry-register", |app, source| {
+            let mut calls = Vec::new();
+            let mut attempts = 0;
+            let mut prompts = 0;
+            app.install(source, true, |dir, arg| {
+                calls.push(arg.to_owned());
+                if arg == "--install-user" {
+                    launch(
+                        &dir.join("airhand.exe"),
+                        arg,
+                        true,
+                        || {
+                            attempts += 1;
+                            if attempts == 1 {
+                                Err(Error::from_raw_os_error(5))
+                            } else {
+                                Ok(())
+                            }
+                        },
+                        |_| {
+                            prompts += 1;
+                            true
+                        },
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(calls, ["--stop", "--install-user"]);
+            assert_eq!((attempts, prompts), (2, 1));
+            assert!(!app.root.join(WORK).exists());
+        });
+    }
+
+    #[test]
+    fn cancelled_or_denied_registration_restores_old_host() {
+        for consent in [false, true] {
+            fixture("cancel-register", |app, source| {
+                save_host(app);
+                let mut attempts = 0;
+                let mut calls = Vec::new();
+                let result = app.install(source, true, |dir, arg| {
+                    calls.push(arg.to_owned());
+                    if arg == "--install-user" && fs::read(dir.join("airhand.exe"))? == b"new" {
+                        return launch(
+                            &dir.join("airhand.exe"),
+                            arg,
+                            true,
+                            || {
+                                attempts += 1;
+                                Err(Error::from_raw_os_error(5))
+                            },
+                            |_| consent,
+                        );
+                    }
+                    Ok(())
+                });
+                assert!(result.is_err());
+                assert_eq!(attempts, if consent { 2 } else { 1 });
+                assert_eq!(
+                    calls,
+                    [
+                        "--check-host-user",
+                        "--stop",
+                        "--install-user",
+                        "--install-user"
+                    ]
+                );
+                assert_eq!(fs::read(app.root.join("airhand.exe")).unwrap(), b"old");
+                assert_eq!(fs::read(app.host.join(CONFIG)).unwrap(), PROFILE);
+                assert!(!app.root.join(WORK).exists());
+            });
+        }
+    }
+
+    #[test]
+    fn only_creation_failure_can_prompt() {
+        let exe = Path::new("airhand.exe");
+        for (interactive, code) in [(false, 5), (true, 2)] {
+            assert!(
+                launch::<()>(
+                    exe,
+                    "--install",
+                    interactive,
+                    || Err(Error::from_raw_os_error(code)),
+                    |_| panic!("unexpected prompt")
+                )
+                .is_err()
+            );
+        }
+        let mut calls = 0;
+        let exit = launch(
+            exe,
+            "--install",
+            true,
+            || {
+                calls += 1;
+                Ok(37)
+            },
+            |_| panic!("already started"),
+        )
+        .unwrap();
+        assert_eq!((calls, exit), (1, 37));
+    }
+
+    #[test]
+    fn fresh_install_stages_and_registers() {
+        fixture("fresh-success", |app, source| {
+            fs::remove_dir_all(&app.root).unwrap();
+            let mut steps = Vec::new();
+            app.install(source, false, |_, arg| {
+                steps.push(arg.to_owned());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(steps, ["--install-user"]);
+            for name in files() {
+                assert_eq!(fs::read(app.root.join(name)).unwrap(), b"new");
+            }
+            assert!(!app.root.join(WORK).exists());
+        });
+    }
+
     fn save_host(app: &Install) {
         fs::create_dir_all(&app.host).unwrap();
         fs::write(app.host.join(CONFIG), PROFILE).unwrap();
         fs::write(app.host.join("privacy.png"), b"image").unwrap();
+    }
+
+    #[test]
+    fn old_install_directory_config_is_preserved_but_not_imported() {
+        fixture("legacy", |app, source| {
+            let old = b"autostart = true\n[host]\n";
+            fs::write(app.root.join(CONFIG), old).unwrap();
+            app.install(source, true, |_, _| Ok(())).unwrap();
+            assert_eq!(fs::read(app.root.join(CONFIG)).unwrap(), old);
+            assert!(!app.host.join(CONFIG).exists());
+        });
     }
 
     #[test]

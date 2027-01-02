@@ -47,8 +47,14 @@ LangString UserOnly 1033 "For a current-user installation, run Setup as that use
 LangString UserOnly 2052 "仅为当前用户安装时，请以该用户的身份运行安装程序，不要以管理员身份运行。"
 LangString BadInstall 1033 "Setup couldn't verify the existing installation or its location. Repair it before continuing."
 LangString BadInstall 2052 "无法确认已有的安装或其位置。请先修复已有的安装。"
-LangString Failed 1033 "Airhand setup failed. Check permissions, free space, config.toml and the installation details. If .airhand-unregistered exists, retry the uninstall. Keep .airhand-transaction for recovery."
-LangString Failed 2052 "安装或卸载失败。请检查文件夹权限、可用空间、config.toml 和安装详情。如果有 .airhand-unregistered 文件，请重试卸载。请保留 .airhand-transaction 文件夹以便恢复。"
+LangString Busy 1033 "Setup lock (Windows $1). Close other Airhand installers and retry."
+LangString Busy 2052 "安装锁错误（Windows $1）。请关闭其他 Airhand 安装程序后重试。"
+LangString Extract 1033 "Payload extraction failed. Check temporary storage and free space."
+LangString Extract 2052 "释放安装文件失败。请检查临时目录权限和剩余空间。"
+LangString PublishError 1033 "Could not write installation registration. Check permissions for this installation scope."
+LangString PublishError 2052 "写入安装记录失败。请检查所选安装范围的权限。"
+LangString ChoiceError 1033 "Uninstall cancelled. Select whether to keep host data."
+LangString ChoiceError 2052 "卸载已取消。请选择是否保留被控端数据。"
 LangString DesktopLink 1033 "Create a desktop shortcut"
 LangString DesktopLink 2052 "创建桌面快捷方式"
 LangString UpgradeWelcome 2052 "直接安装即可升级，无需先卸载。$\r$\n$\r$\n安装程序会关闭 Airhand 并保留本机控制码和配对记录。正在进行的远程连接会断开。"
@@ -85,6 +91,84 @@ UninstPage custom un.Components un.ComponentsLeave
   Quit
 !macroend
 
+Var FailureText
+Var FailureCode
+Var LaunchError
+Var RetryUsed
+LangString RetryHelp 1033 "Review any Windows Security notification. Retry once only if Windows allows it. Otherwise cancel and contact IT."
+LangString RetryHelp 2052 "请查看 Windows 安全中心通知。仅在系统允许后重试一次，否则请取消并联系 IT。"
+LangString Denied 1033 "Helper not started. Check permissions and policy with IT."
+LangString Denied 2052 "辅助程序未启动。请联系 IT 检查权限和策略。"
+LangString Recovery 1033 "Keep any .airhand-transaction recovery folder. If .airhand-unregistered exists, finish removal before reinstalling."
+LangString Recovery 2052 "保留 .airhand-transaction 恢复目录。若存在 .airhand-unregistered，请先完成卸载。"
+LangString CancelUAC 1033 "Administrator approval cancelled (Windows 1223). Run setup again when ready."
+LangString CancelUAC 2052 "管理员授权已取消（Windows 1223）。需要时可重新运行安装程序。"
+
+; Stock Win32 stub. Only a failed CreateProcess permits a manual retry.
+!macro RunTransaction ACTION EXTRA
+  StrCpy $FailureCode 1603
+  StrCpy $RetryUsed 0
+  StrCpy $3 "$PLUGINSDIR\transaction.exe"
+  StrCpy $4 '"$3" ${ACTION} $Mode "$INSTDIR" $2 ${EXTRA}'
+  ${If} $PassiveMode != 1
+    StrCpy $4 "$4 --interactive"
+  ${EndIf}
+  launch_${ACTION}:
+  ; STARTUPINFOW and PROCESS_INFORMATION
+  System::Call '*(i 68,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0,i 0) p .r5'
+  System::Call '*(p 0,p 0,i 0,i 0) p .r6'
+  System::Call 'kernel32::CreateProcessW(w r3,w r4,p 0,p 0,i 0,i 0x08000000,p 0,p 0,p r5,p r6) i .r7 ?e'
+  Pop $LaunchError
+  System::Call '*$6(p .r8,p .r9)'
+  System::Free $6
+  System::Free $5
+  ${If} $7 == 0
+    System::Call 'kernel32::FormatMessageW(i 0x1200,p 0,i $LaunchError,i 0,w .r5,i 512,p 0)'
+    StrCpy $0 -1
+    StrCpy $FailureText "${ACTION} / CreateProcessW ($LaunchError) $5$\r$\n$3"
+    DetailPrint "$FailureText"
+    ${If} $PassiveMode != 1
+    ${AndIf} $RetryUsed == 0
+      ${If} $LaunchError == 5
+      ${OrIf} $LaunchError == 32
+      ${OrIf} $LaunchError == 33
+      ${OrIf} $LaunchError == 1260
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$FailureText$\r$\n$(RetryHelp)" /SD IDCANCEL IDCANCEL cancel_${ACTION}
+        StrCpy $RetryUsed 1
+        Goto launch_${ACTION}
+        cancel_${ACTION}:
+        StrCpy $FailureCode 1602
+      ${EndIf}
+    ${EndIf}
+    StrCpy $FailureText "$FailureText$\r$\n$(Denied)"
+  ${Else}
+    System::Call 'kernel32::CloseHandle(p r9)'
+    System::Call 'kernel32::WaitForSingleObject(p r8,i -1) i .r7 ?e'
+    Pop $LaunchError
+    ${If} $7 == 0
+      System::Call 'kernel32::GetExitCodeProcess(p r8,*i .r0) i .r7 ?e'
+      Pop $LaunchError
+    ${Else}
+      StrCpy $7 0
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r8)'
+    ${If} $7 == 0
+      !insertmacro Fail 1603 "${ACTION} / transaction.exe status unknown (Windows $LaunchError). $(Recovery)"
+    ${EndIf}
+    ${If} $0 != 0
+      StrCpy $5 ""
+      ClearErrors
+      FileOpen $6 "$PLUGINSDIR\transaction-error.txt" r
+      ${IfNot} ${Errors}
+        FileReadUTF16LE $6 $5
+        FileClose $6
+      ${EndIf}
+      StrCpy $FailureText "${ACTION} / transaction.exe ($0)$\r$\n$5$\r$\n$(Recovery)"
+      DetailPrint "$FailureText"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 !macro Option NAME TARGET
   ClearErrors
   ${GetOptions} $CMDLINE "${NAME}" $0
@@ -118,7 +202,7 @@ UninstPage custom un.Components un.ComponentsLeave
   Pop $1
   ${If} $0 P= 0
   ${OrIf} $1 == 183
-    !insertmacro Fail 1618 "$(Failed)"
+    !insertmacro Fail 1618 "$(Busy)"
   ${EndIf}
 !macroend
 
@@ -175,7 +259,7 @@ Function SetMode
         ${If} $AirhandExisting != ""
         ${AndIf} $PassiveMode != 1
           MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(AirhandUpgradeNeedsAdmin)" IDOK elevate
-          SetErrorLevel 740
+          SetErrorLevel 1602
           Quit
         ${EndIf}
         elevate:
@@ -192,6 +276,10 @@ Function SetMode
         !insertmacro WaitForSetup "runas"
         ${IfNot} ${Errors}
           Call FinishElevation
+        ${ElseIf} $9 == 1223
+          !insertmacro Fail 1602 "$(CancelUAC)"
+        ${Else}
+          !insertmacro Fail 740 "UAC / ShellExecuteExW ($9) $(AirhandNoAdmin)"
         ${EndIf}
       ${EndIf}
       !insertmacro Fail 740 "$(AirhandNoAdmin)"
@@ -310,6 +398,7 @@ Function LaunchAirhand
     Return
   ${EndIf}
   StrCpy $Launched 1
+  ClearErrors
   ${If} $AirhandAdmin != 1
     ExecShell "open" "$INSTDIR\airhand.exe"
   ${ElseIf} $ReturnToUser == 1
@@ -320,6 +409,10 @@ Function LaunchAirhand
     ${If} $0 P<> 0
       Exec '"$WINDIR\explorer.exe" "$INSTDIR\airhand.exe"'
     ${EndIf}
+  ${EndIf}
+  ${If} ${Errors}
+  ${AndIf} $PassiveMode != 1
+    MessageBox MB_ICONEXCLAMATION "Airhand tray launch failed. Open Airhand manually from the Start menu. / 托盘启动失败，请从开始菜单手动打开 Airhand。"
   ${EndIf}
 FunctionEnd
 
@@ -378,7 +471,7 @@ Section "Airhand" InstallSection
   WriteUninstaller "$PLUGINSDIR\payload\uninstall.exe"
   SetOutPath "$PLUGINSDIR"
   ${If} ${Errors}
-    !insertmacro Fail 1603 "$(Failed)"
+    !insertmacro Fail 1603 "$(Extract)"
   ${EndIf}
   StrCpy $2 "fresh"
   ${If} $AirhandExisting != ""
@@ -391,22 +484,25 @@ Section "Airhand" InstallSection
   Call Publish
   ${If} ${Errors}
     Call UndoPublish
-    !insertmacro Fail 1603 "$(Failed)"
+    !insertmacro Fail 1603 "$(PublishError)"
   ${EndIf}
   DetailPrint "Installing Airhand ${VERSION}…"
-  nsExec::ExecToLog '"$PLUGINSDIR\transaction.exe" install $Mode "$INSTDIR" $2'
-  Pop $0
+  !insertmacro RunTransaction install ""
   ${If} $0 != 0
     Call UndoPublish
+    ${If} $FailureCode == 1602
+      SetErrorLevel 1602
+      Quit
+    ${EndIf}
     ${If} $0 == 2
     ${AndIf} $AirhandRelaunch == 1
       ${If} $AirhandAdmin == 1
       ${AndIf} $ReturnToUser == 1
-        !insertmacro Fail ${AH_RESTORED_RUN} "$(Failed)"
+        !insertmacro Fail ${AH_RESTORED_RUN} "$FailureText"
       ${EndIf}
       Call LaunchAirhand
     ${EndIf}
-    !insertmacro Fail 1603 "$(Failed)"
+    !insertmacro Fail 1603 "$FailureText"
   ${EndIf}
   SetOutPath "$INSTDIR"
   WriteRegStr SHCTX "${AIRHAND_UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
@@ -435,9 +531,14 @@ Function un.onInit
     ${If} $AirhandAdmin != 1
       ${If} $PassiveMode != 1
         ClearErrors
-        ExecShell "runas" "$INSTDIR\uninstall.exe"
-        ${IfNot} ${Errors}
+        System::Call 'shell32::ShellExecuteW(p $HWNDPARENT,w "runas",w "$INSTDIR\uninstall.exe",p 0,p 0,i 1) p .r7 ?e'
+        Pop $9
+        ${If} $7 > 32
           Quit
+        ${ElseIf} $9 == 1223
+          !insertmacro Fail 1602 "$(CancelUAC)"
+        ${Else}
+          !insertmacro Fail 740 "UAC / ShellExecuteW ($9) $(AirhandUninstallNeedsAdmin)"
         ${EndIf}
       ${EndIf}
       !insertmacro Fail 740 "$(AirhandUninstallNeedsAdmin)"
@@ -457,11 +558,15 @@ Section Uninstall
   !insertmacro VerifyBinding
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
+  ClearErrors
   File "${WORK}\transaction.exe"
+  ${If} ${Errors}
+    !insertmacro Fail 1603 "$(Extract)"
+  ${EndIf}
   StrCpy $2 "uninstall"
   ${If} $PassiveMode != 1
   ${AndIf} $KeepHost == ""
-    !insertmacro Fail 1603 "$(Failed)"
+    !insertmacro Fail 1603 "$(ChoiceError)"
   ${ElseIf} $KeepHost == "resume"
     StrCpy $2 "resume"
   ${ElseIf} $KeepHost == ${BST_CHECKED}
@@ -469,10 +574,13 @@ Section Uninstall
   ${EndIf}
   ; --uninstall is scoped by the host to its own executable. Do not fall
   ; back to deleting an arbitrary service by name if that check fails.
-  nsExec::ExecToLog '"$PLUGINSDIR\transaction.exe" remove $Mode "$INSTDIR" $2 $ComponentMask'
-  Pop $0
+  !insertmacro RunTransaction remove "$ComponentMask"
   ${If} $0 != 0
-    !insertmacro Fail 1603 "$(Failed)"
+    ${If} $FailureCode == 1602
+      SetErrorLevel 1602
+      Quit
+    ${EndIf}
+    !insertmacro Fail 1603 "$FailureText"
   ${EndIf}
   !insertmacro RemoveShortcut "$SMPROGRAMS\Airhand.lnk"
   !insertmacro RemoveShortcut "$DESKTOP\Airhand.lnk"
