@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::{Pad, SLOTS, Sample, changes, neutralize};
-use crate::gaming::native;
+use crate::gaming::{GamepadFocusLost, native};
 use airhand_proto::session::InputEvent;
 use anyhow::{Result, ensure};
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
@@ -50,10 +50,7 @@ impl Gamepads {
         parent: isize,
         send: impl Fn(Vec<InputEvent>) + Send + Sync + 'static,
     ) -> Result<Self> {
-        ensure!(
-            native::focused(HWND(parent as _)),
-            "game window does not have focus"
-        );
+        ensure!(native::focused(HWND(parent as _)), GamepadFocusLost);
         let control = Arc::new(Control::default());
         let poll = control.clone();
         let worker = thread::Builder::new()
@@ -63,6 +60,10 @@ impl Gamepads {
             control,
             worker: Some(worker),
         })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.worker.as_ref().is_some_and(JoinHandle::is_finished)
     }
 
     pub fn rumble(&self, pad: u8, large: u8, small: u8) {

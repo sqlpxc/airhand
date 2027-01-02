@@ -15,9 +15,11 @@ import {
   type Session,
 } from "../lib/store";
 import {
+  IconCamera,
   IconClose,
   IconEye,
   IconGrid,
+  IconMic,
   IconPlus,
   IconMonitor,
   IconSettings,
@@ -184,7 +186,10 @@ function SessionTab({
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
+  const mic = !terminal && s.micEnabled;
+  const camera = !terminal && s.cameraEnabled;
+  const label = [app && s.appWindow && tabName, name, mode, fmtCode(s.code),
+    mic && t("session.micSharing"), camera && t("camera.sharing")].filter(Boolean).join(" · ");
   const closeTitle = t(terminal ? "terminal.disconnect" : "session.disconnect");
   return (
     <div
@@ -205,8 +210,13 @@ function SessionTab({
         aria-current={active ? "page" : undefined}
         onClick={(e) => { if (e.detail === 0) store.setView(s.id); }}
       >
-        <span className="tab-icon">
-          {BUSY.has(s.state) ? (
+        <span className={mic || camera ? "tab-forwarding" : "tab-icon"}>
+          {mic || camera ? (
+            <>
+              {mic && <IconMic size={16} />}
+              {camera && <IconCamera size={16} />}
+            </>
+          ) : BUSY.has(s.state) ? (
             <span className="spinner tiny" />
           ) : s.state === "closed" ? (
             <IconWarn size={14} className="tab-warn" />

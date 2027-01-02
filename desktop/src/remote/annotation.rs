@@ -421,7 +421,6 @@ impl Remote {
                     this.stop_annotation();
                 } else {
                     this.release();
-                    this.stop_capture();
                     this.dock.panel = Some(Panel::More);
                     this.annotation.board = Some(Board::new(target));
                 }

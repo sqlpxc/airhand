@@ -230,7 +230,7 @@ function set(patch: Partial<State>) {
   for (const l of listeners) l();
 }
 
-/** 视频还要看窗口是否隐藏；声音、麦克风和手柄归属只跟随标签。 */
+/** 视频还要看窗口是否隐藏；声音播放和手柄归属只跟随标签。 */
 function syncVisibility() {
   for (const s of state.sessions) {
     if (isDesktop(s)) s.setVisible(state.view === "grid" || state.view === s.id, state.consoleHidden);

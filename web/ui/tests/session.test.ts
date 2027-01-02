@@ -132,7 +132,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
     sandbox.ViewScroll = class { detach() {} };
     sandbox.AudioOutput = class { enable() {} disable() {} };
-    sandbox.MicCapture = class {};
+    sandbox.MicCapture = class {
+      async start() { calls.push(["micStart"]); }
+      stop() { calls.push(["micStop"]); }
+    };
     sandbox.CameraCapture = class {
       start(generation: number) { calls.push(["cameraStart", generation]); }
       stop() { calls.push(["cameraStop"]); }
@@ -1132,7 +1135,7 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["viewReady", "view", "audio", "settings", "disconnect"]));
 });
 
-test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和切换连接后的请求无效", () => {
+test("USB 视频：切到后台不撤销转发，仍按需采集；旧代和关闭后的请求无效", () => {
   const h = sessionHarness();
   const s = h.create("desktop");
   Object.assign(s, { state: "live", sid: 7, foreground: true });
@@ -1151,13 +1154,68 @@ test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和�
   s.setCameraEnabled(true);
   status(1, "streaming");
   status(2, "streaming");
+  const before = h.calls.length;
   s.setVisible(false, true);
   s.setForeground(false);
   status(2, "streaming");
-  assert.equal(s.cameraEnabled, false);
+  assert.equal(s.cameraEnabled, true);
   assert.equal(s.videoMode, "paused");
-  assert.deepEqual(h.calls.filter(c => c[0] === "cameraStart"), [["cameraStart", 1], ["cameraStart", 2]]);
+  assert.ok(!h.calls.slice(before).some(c => c[0].startsWith("camera")));
+  status(2, "ready");
+  assert.equal(s.cameraEnabled, true);
+  assert.deepEqual(h.calls.at(-1), ["cameraStop"]);
+  status(1, "streaming");
+  status(2, "streaming");
+  s.setForeground(true);
+  s.setCameraEnabled(false);
+  status(2, "streaming");
+  assert.equal(s.cameraEnabled, false);
+  assert.deepEqual(h.calls.filter(c => c[0] === "cameraStart"), [["cameraStart", 1], ["cameraStart", 2], ["cameraStart", 2]]);
   assert.deepEqual(h.calls.filter(c => c[0] === "camera").map(c => c[2]), [1, 0, 2, 0]);
+});
+
+test("后台会话不能新增授权；撤回能力、仅观看、断开和关标签都停止已开启的麦克风和摄像头", async () => {
+  for (const end of ["unsupported", "viewOnly", "closed", "dispose"]) {
+    const h = sessionHarness(async () => granted);
+    const s = h.create("desktop");
+    await s.start();
+    h.event(windowsHello);
+    const ready = () => {
+      h.event({ type: "mic", state: "ready" });
+      h.event({ type: "camera", state: "available", generation: 0 });
+    };
+    ready();
+    s.setMicEnabled(true);
+    s.setCameraEnabled(true);
+    assert.ok(!s.micEnabled && !s.cameraEnabled);
+    s.setForeground(true);
+    s.setInteractive(true);
+    s.setMicEnabled(true);
+    s.setCameraEnabled(true);
+    s.setForeground(false);
+    s.setInteractive(false);
+    h.event({ type: "camera", state: "streaming", generation: 1 });
+    assert.ok(s.micLive && s.cameraEnabled);
+    if (end === "unsupported") {
+      h.event({ type: "mic", state: "unsupported" });
+      assert.ok(!s.micEnabled && s.cameraEnabled);
+      h.event({ type: "camera", state: "unsupported", generation: 0 });
+    } else if (end === "viewOnly") h.event({ type: "viewOnly", on: true, locked: true });
+    else if (end === "closed") h.event(relayLost);
+    else s.dispose();
+    assert.ok(!s.micEnabled && !s.micLive && !s.cameraEnabled);
+    if (end === "closed") {
+      await s.start();
+      h.event(windowsHello);
+    }
+    s.setForeground(true);
+    ready();
+    h.event({ type: "camera", state: "streaming", generation: 1 });
+    for (const name of ["micStart", "micStop", "cameraStart", "cameraStop"]) {
+      assert.equal(h.calls.filter(c => c[0] === name).length, 1, `${end}: ${name}`);
+    }
+    if (end !== "dispose") s.dispose();
+  }
 });
 
 test("会话内切换仅观看：立即收回输入，等对方确认才恢复，不能绕过本机限制", async () => {
@@ -1812,16 +1870,22 @@ test("手柄：对方说了能不能接、正在查看并可以操作时才交�
   assert.deepEqual(hub(), ["claim", "resync", "resync", "release", "claim", "release"]);
 });
 
-test("foreground reconnect restores microphone and gamepad exactly once regardless of grant order", async () => {
+test("重连前后都在前台：能力早到或晚到都只接手一次手柄，不恢复旧连接的麦克风", async () => {
   for (const early of [true, false]) {
     const h = sessionHarness();
-    const s = h.session;
-    delete s.syncMic;
-    Object.assign(s, {
-      foreground: true, interactive: true, micEnabled: true, gamepadEnabled: true,
-      mic: { start: async () => h.calls.push(["micStart"]), stop() {} },
-    });
-    s.attempt.granted();
+    const s = h.create("desktop");
+    s.setForeground(true);
+    const first = s.start();
+    h.resolve();
+    await first;
+    h.event(windowsHello);
+    s.setInteractive(true);
+    h.event({ type: "mic", state: "ready" });
+    s.setMicEnabled(true);
+    assert.equal(s.micLive, true);
+    h.event(relayLost);
+    assert.equal(s.micEnabled, false);
+    h.calls.length = 0;
     const opening = s.start();
     const ready = () => {
       h.event({ type: "mic", state: "ready" });
@@ -1830,22 +1894,23 @@ test("foreground reconnect restores microphone and gamepad exactly once regardle
     if (early) ready();
     h.resolve();
     await opening;
+    h.event(windowsHello);
     ready();
-    assert.equal(s.micLive, true);
+    assert.equal(s.micLive, false);
     assert.equal(s.gamepadClaimed, true);
-    for (const name of ["mic", "micStart", "claim"]) {
-      assert.equal(h.calls.filter((c) => c[0] === name).length, 1, name);
-    }
+    assert.equal(h.calls.filter((c) => c[0] === "claim").length, 1);
+    assert.ok(!h.calls.some(c => c[0] === "mic" || c[0] === "micStart"));
+    s.dispose();
   }
 });
 
-test("麦克风：对方说了能接、开关打开、正在查看时才告诉对方打开；对方 ready 才采集；切走、断开、本机不允许时关掉", async () => {
+test("麦克风：用户开启且对方 ready 才采集；切换标签不中断，断开或本机不允许时停止", async () => {
   const h = sessionHarness();
   const s = h.session;
   const capture: string[] = [];
   let refuse: string | null = null;
   Object.assign(s, {
-    sid: 7, foreground: true, micEnabled: false, micState: null, micDetail: null, micError: null,
+    sid: 7, state: "live", foreground: true, micEnabled: false, micState: null, micDetail: null, micError: null,
     micOn: false, micCapturing: false,
     mic: {
       start: async () => {
@@ -1878,13 +1943,16 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   s.onEvent({ type: "mic", state: "failed", detail: "0x8889000A" });
   assert.deepEqual(capture, ["start", "stop"]);
   assert.equal(s.micDetail, "0x8889000A");
-  s.onEvent({ type: "mic", state: "ready", detail: null });
-  // 切到别的标签：对方放开设备，切回来再打开
   s.setForeground(false);
-  assert.deepEqual(mics(), [true, false]);
-  assert.deepEqual(capture, ["start", "stop", "start", "stop"]);
+  s.onEvent({ type: "mic", state: "ready", detail: null });
+  assert.equal(s.micLive, true);
+  // 后台就绪仍会开始采集。来回切换不释放设备，也不重复打开。
   s.setForeground(true);
-  assert.deepEqual(mics(), [true, false, true]);
+  s.setForeground(false);
+  assert.equal(s.micLive, true);
+  s.setForeground(true);
+  assert.deepEqual(mics(), [true]);
+  assert.deepEqual(capture, ["start", "stop", "start"]);
   // 本机不允许用麦克风：开关关掉、告诉对方，原因留着；再打开时清掉
   s.setMicEnabled(false);
   refuse = "denied";
@@ -1893,7 +1961,7 @@ test("麦克风：对方说了能接、开关打开、正在查看时才告诉�
   assert.equal(s.micError, "denied");
   assert.equal(s.micEnabled, false);
   assert.equal(s.micLive, false);
-  assert.deepEqual(mics(), [true, false, true, false, true, false]);
+  assert.deepEqual(mics(), [true, false, true, false]);
   refuse = null;
   s.setMicEnabled(true);
   assert.equal(s.micError, null);

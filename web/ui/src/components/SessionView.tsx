@@ -231,6 +231,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const canSendCamera = !s.viewOnly && s.cameraState !== null && s.cameraState !== "unsupported";
   const videoProblem = s.cameraError || (s.cameraState && !["available", "ready", "streaming"].includes(s.cameraState));
   const videoLabel = t(s.cameraEnabled ? "camera.sharing" : "camera.title");
+  const micLabel = t(s.micLive ? "session.micOn" : s.micEnabled ? "session.micSharing" : "session.mic");
   const notice = s.privacyWarning ? privacyHint(s) : s.notice && noticeText(s.notice, s.hostPlatform);
   const privacyLabel = s.privacyState === "screenOnly" ? t("privacy.screenOnly")
     : s.privacyState === "on" ? t("session.privacyOn") : t("session.privacy");
@@ -673,13 +674,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {s.micState !== null && s.micState !== "unsupported" && (
+          {live && s.micState !== null && s.micState !== "unsupported" && (
             // 支持麦克风转发时才显示，Windows 缺驱动时也能打开开关触发安装
             <div className="menu-anchor">
               <button
-                className="tb-btn icon" aria-expanded={menu === "mic"}
-                title={s.micLive ? t("session.micOn") : t("session.mic")}
-                aria-label={s.micLive ? t("session.micOn") : t("session.mic")}
+                type="button" className={`tb-btn icon ${s.micEnabled ? "on" : ""}`}
+                aria-expanded={menu === "mic"} title={micLabel} aria-label={micLabel}
                 onClick={() => toggleMenu("mic")}
               >
                 {s.micEnabled ? <IconMic size={17} /> : <IconMicOff size={17} />}

@@ -319,7 +319,7 @@ export default {
   "camera.title": "USB 视频",
   "camera.sharing": "USB 视频（已开启摄像头转发）",
   "camera.send": "把本机摄像头发给对方",
-  "camera.hint": "对方电脑上的程序可以读取摄像头画面。切换连接或断线时关闭。",
+  "camera.hint": "开启后，切到后台时对方的程序仍可读取摄像头画面。关闭开关或断开连接即可停止。",
   "camera.starting": "正在创建 USB 摄像头…",
   "camera.ready": "请在对方的程序里选择 Airhand Camera。有人读取时才会打开本机摄像头。",
   "camera.live": "对方正在读取 Airhand Camera。如有提示，请允许使用本机摄像头。",
@@ -332,6 +332,7 @@ export default {
   "camera.local.noDevice": "本机没有可用的摄像头。",
   "camera.local.failed": "无法采集或编码摄像头画面，请检查摄像头是否被占用。",
   "session.micOn": "麦克风（正在发给对方）",
+  "session.micSharing": "麦克风转发已开启",
   "session.privacy": "防窥模式",
   "session.privacyOn": "防窥模式已打开",
   "session.gamepad": "手柄",
@@ -429,7 +430,7 @@ export default {
 
   // 麦克风：对方电脑上的程序从这个录音设备读到你的声音
   "mic.send": "把本机麦克风发给对方",
-  "mic.ready": "打开后，在对方电脑的程序里选 {device} 作为录音设备。只在查看这个连接时发送",
+  "mic.ready": "打开后，在对方的程序里选 {device} 作为录音设备。切到后台仍会转发，断开连接后停止。",
   "mic.live": "正在发送，请在对方的程序里选择 {device} 录音",
   "mic.macPermission": "Mac 可能会要求允许使用这个设备的程序录制系统音频。",
   "mic.noDriver": "转发麦克风前，请在对方电脑的 Airhand「设置 → 组件」安装 usbip-win2。",

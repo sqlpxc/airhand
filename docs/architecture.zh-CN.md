@@ -348,11 +348,11 @@ RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，A
 | 环节 | 做法 |
 |---|---|
 | 状态 | 被控端在 `Hello` 之后说它能不能接（`HostMsg::Mic`：不支持 / 缺驱动 / 在准备 / 能接 / 别的控制端在用 / 出错了，带技术信息），之后有变化再说。控制台只在能接时显示麦克风按钮 |
-| 采集 | 桌面端：CPAL 混音、重采样后写入有界队列（`desktop/player/src/microphone.rs`）。网页端：只在用户打开、而且正在查看这个会话时：`getUserMedia`，打开浏览器的回声消除、降噪和自动增益（远程的声音从这台电脑的扬声器放出来，不会再被录回去）→ AudioWorklet 混成单声道、换成 48 kHz，每 20 ms 一块直接交给控制台的 Worker（`web/ui/src/lib/mic.ts`、`mic-worklet.ts`） |
+| 采集 | 桌面端和网页端按连接手动开启，切换窗口或标签不中断，失去控制权或连接结束时停止。桌面端：CPAL 混音、重采样后写入有界队列（`desktop/player/src/microphone.rs`）。网页端：`getUserMedia` 打开浏览器的回声消除、降噪和自动增益 → AudioWorklet 混成单声道、换成 48 kHz，每 20 ms 一块直接交给控制台的 Worker（`web/ui/src/lib/mic.ts`、`mic-worklet.ts`） |
 | 编码 | 桌面端：Opus 包直接交给 Rust 控制端。网页端：Worker 里用 WebCodecs 或 libopus 编 Opus，48 kHz 单声道 32 kbps，每包 20 ms；和被控端的声音包同一个格式（`media.ts` 的 `audioPacket`），以二进制 WebSocket 消息 `2 \| sid \| 声音包` 交给控制端服务（`mic-encoder.ts`） |
 | 传输 | 控制端服务和被控端一样给每个数据报带上之前几包的副本、加密成声音数据报（控制端 → 被控端用自己的密钥），走被控端当前选用的媒体路径（直连或中转）。控制端服务、中转跟不上时丢包 |
 | 播放 | 被控端的读任务解密、去掉副本，直接交给平台（`airhand_link::host::MicSink`）。各桌面平台共用的播放线程解码（连着丢了不超过 3 包时用 Opus 的丢包补偿补上），抖动缓冲 60 ms（卡了一阵之后积压的丢掉，延迟不会越积越多），设备里一直排着 40 ms（`desktop/host/src/runtime/mic/`） |
-| Windows 虚拟麦克风 | **Airhand Microphone**：[airhand-dock](https://github.com/sqlpxc/airhand-dock) 提供、经 usbip-win2 插上的 USB Audio Class 1.0 麦克风（48 kHz 单声道 16 位），和手柄插在同一个 dock 上（`desktop/host/src/runtime/mic/usb.rs`）。系统用自带的 `usbaudio.sys`：除了 usbip-win2 不用装驱动，不要管理员权限，不用独占模式，不改声音设置。它的队列按时间清空，不管有没有程序在录，排着的就是延迟。控制端第一次打开麦克风时插上；Windows 发布了录音设备（按接口名找，不按随系统语言变的显示名）才算能接：一秒左右，一台电脑第一次插上时约 6 秒（Windows 要装好设备，录音设备会停用一下再回来）。关掉麦克风（或者切到别的连接）时不拔，选了它的程序不会换成别的麦克风：它就是一个静音的麦克风。打开过它的会话都结束了才拔：正常结束的马上拔，断掉的等 30 秒没连回来再拔。USB 序列号固定，Windows 每次都认得它，程序里的选择、默认设备的设置都还在 |
+| Windows 虚拟麦克风 | **Airhand Microphone**：[airhand-dock](https://github.com/sqlpxc/airhand-dock) 提供、经 usbip-win2 插上的 USB Audio Class 1.0 麦克风（48 kHz 单声道 16 位），和手柄插在同一个 dock 上（`desktop/host/src/runtime/mic/usb.rs`）。系统用自带的 `usbaudio.sys`：除了 usbip-win2 不用装驱动，不要管理员权限，不用独占模式，不改声音设置。它的队列按时间清空，不管有没有程序在录，排着的就是延迟。控制端第一次打开麦克风时插上；Windows 发布了录音设备（按接口名找，不按随系统语言变的显示名）才算能接：一秒左右，一台电脑第一次插上时约 6 秒（Windows 要装好设备，录音设备会停用一下再回来）。关掉麦克风时不拔，选了它的程序不会换成别的麦克风：它就是一个静音的麦克风。打开过它的会话都结束了才拔：正常结束的马上拔，断掉的等 30 秒没连回来再拔。USB 序列号固定，Windows 每次都认得它，程序里的选择、默认设备的设置都还在 |
 | Mac / Linux 虚拟麦克风 | Mac 只截取本进程的单声道输出，用 `CATapMuted` 静音扬声器，并将 tap 作为 Airhand Microphone 的输入。Linux 通过 PipeWire 发布客户端持有的 `Audio/Source` 节点。录音回调从有界缓冲区取样，欠载时填静音。 |
 
 `e2e_mic` 让协议级控制端通过真实中转发送 1 kHz 测试音，并故意丢弃一些数据报。测试从各平台的系统录音设备录回声音，检查频率和连续性。`native_mic_cleanup` 检查 Mac 和 Linux 的强退恢复、断开和卸载。
@@ -360,7 +360,7 @@ RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，A
 ## USB 视频
 
 - **[Airhand Screen](usage.zh-CN.md#airhand-screen-输出到-obs)（控制端 → 本机 OBS）**：Windows 和 Linux 原生控制端可将解码后的第 0 路画面输出为本机 USB/IP 视频设备。需安装本机驱动并在会话工具中手动开启，使用时可能从 GPU 回读画面。不合并多路画面。
-- **Airhand Camera（控制端 → 被控端）**：普通桌面会话里 `HostMsg::Camera(0, available)` 公布能力，`ControllerMsg::Camera` 用新的非零代号打开、0 关闭。必须已确认握手、允许控制并且有输入权限。被控端在工作线程插入 720p30 MJPEG 摄像头；没有读者时报告 `ready`，有读者时报告 `streaming`。只有本机开关打开、代号匹配且当前会话在前台时才允许采集。收回控制权或结束连接即拔出。
+- **Airhand Camera（控制端 → 被控端）**：普通桌面会话里 `HostMsg::Camera(0, available)` 公布能力，`ControllerMsg::Camera` 用新的非零代号打开、0 关闭。必须已确认握手、允许控制并且有输入权限。被控端在工作线程插入 720p30 MJPEG 摄像头；没有读者时报告 `ready`，有读者时报告 `streaming`。用户在前台开启后，同一连接收到代号匹配的 `streaming` 即可按需采集，不依赖窗口焦点或桌面视频是否暂停。收回控制权或结束连接即拔出。
 - 网页控制台将 `VideoFrame` 移交给 Worker，每次只编码一张 JPEG。`web/src/protocol.rs` 解析 WebSocket 二进制消息 `4 | sid u32 LE | generation u32 LE | JPEG`，再把画面交给共用的摄像头传输模块（`crates/airhand-link/src/camera.rs`）。反向 `Video(0)` 有独立的密钥和计数，按媒体选路发一帧一条 QUIC 流，密封单元中是代号和 JPEG。每张不超过 512 KiB；最多 4 条发送流和 8 条接收流，超时丢弃，不重放旧帧。不和输入或剪贴板共用有序队列。
 - Windows 原生控制端在 `desktop/player/src/camera.rs` 里按需采集并编码 JPEG，直接交给同一套 Rust 链路，不把已解码的桌面画面送到本机 WebSocket。
 

@@ -161,7 +161,6 @@ impl Remote {
                     }
                     this.stop_annotation();
                     this.release();
-                    this.stop_capture();
                     this.dock.cancel_interaction();
                 } else if this.tabs.is_none() {
                     cx.set_global(Foreground(window.window_handle().window_id()));
@@ -186,7 +185,6 @@ impl Remote {
                 this.visible = visibility.is_visible();
                 if !this.visible {
                     this.release();
-                    this.stop_capture();
                 }
                 this.refresh_visibility(None);
             }),
@@ -212,7 +210,6 @@ impl Remote {
         cx.observe_global::<Foreground>(|this, cx| {
             if this.selected && cx.global::<Foreground>().0 != this.window.window_id() {
                 this.leave_clipboard(cx);
-                this.stop_capture();
                 cx.notify();
             }
         })
@@ -917,6 +914,7 @@ impl Remote {
         }
     }
 
+    // Release foreground input, not the session's device forwarding choices.
     fn release(&mut self) {
         self.pan.stop();
         self.cursor.cancel();
@@ -927,7 +925,7 @@ impl Remote {
             self.send(command);
         }
         self.release_mouse();
-        self.tools.gamepads = None;
+        self.tools.release_input();
         let events = self.keyboard.release();
         if let Some(sid) = self.sid()
             && self.terminal.is_none()
@@ -1244,6 +1242,7 @@ impl Render for Remote {
         };
         self.check_clipboard(window);
         self.check_keyboard(window, cx);
+        self.check_gamepads(window, cx);
         let body = column()
             .flex_1()
             .min_w_0()

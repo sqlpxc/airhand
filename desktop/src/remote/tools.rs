@@ -1,7 +1,7 @@
 //! Session-only tools. Each connection needs a fresh clipboard lease; input
 //! capture and peripheral forwarding always require a deliberate action.
 use super::*;
-use crate::gaming::{Gamepads, MouseLock};
+use crate::gaming::{GamepadFocusLost, Gamepads, MouseLock};
 use crate::playback::CaptureDevice;
 use airhand_link::files::RemoteOffer;
 use airhand_player::microphone::Microphone;
@@ -65,6 +65,8 @@ pub(super) struct Tools {
     microphone: Option<Microphone>,
     mic_generation: u32,
     gamepad_offer: Option<Offer>,
+    // The switch belongs to the session, the input devices to the focused window.
+    gamepad_enabled: bool,
     pub gamepads: Option<Gamepads>,
     #[cfg(not(windows))]
     gaming_task: Option<Task<()>>,
@@ -115,12 +117,37 @@ impl Tools {
         };
     }
 
-    pub(super) fn capture_active(&self) -> bool {
-        #[cfg(windows)]
-        if self.camera_enabled {
-            return true;
+    pub(super) fn release_input(&mut self) {
+        self.gamepads = None;
+        #[cfg(not(windows))]
+        {
+            // A tab may next resume in a different native window.
+            self.gaming_task = None;
         }
-        self.gamepads.is_some() || self.microphone.is_some()
+    }
+
+    fn stop_gamepads(&mut self) -> bool {
+        self.gamepads = None;
+        std::mem::take(&mut self.gamepad_enabled)
+    }
+
+    pub(super) fn mic_enabled(&self) -> bool {
+        self.microphone.is_some()
+    }
+
+    pub(super) fn camera_enabled(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.camera_enabled
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    pub(super) fn forwarding_enabled(&self) -> bool {
+        self.gamepad_enabled || self.mic_enabled() || self.camera_enabled()
     }
 }
 
@@ -141,12 +168,17 @@ impl Remote {
         let interactive = self.interactive();
         let mut actions = Vec::new();
         let mut hints = Vec::new();
-        if interactive && self.in_control_mode() {
+        if self.in_control_mode() {
             for &device in Device::ALL {
-                let Some(action) = self.tools.action(device, stop_only, self.platform) else {
+                // An existing grant must remain stoppable during annotation or
+                // while waiting for a new picture after a display change.
+                let Some(action) =
+                    self.tools
+                        .action(device, stop_only || !interactive, self.platform)
+                else {
                     continue;
                 };
-                actions.push(self.device_button(sid, action, cx));
+                actions.push(action.button(sid, cx));
                 if let Some(hint) = action.hint(self.platform)
                     && !hints.contains(&hint)
                 {
@@ -510,49 +542,44 @@ impl Remote {
         }
     }
 
+    // Only session teardown or loss of control revokes all forwarding grants.
     pub(super) fn stop_sharing(&mut self) {
         self.disable_clipboard();
-        self.stop_capture();
-    }
-
-    pub(super) fn stop_capture(&mut self) {
+        self.tools.stop_gamepads();
         self.stop_mic();
         #[cfg(windows)]
         self.stop_camera();
     }
 
     pub(super) fn mic_button(&self, sid: u32, cx: &Context<Self>) -> Option<Button> {
-        if !self.in_control_mode() || !self.interactive() {
+        let on = self.tools.mic_enabled();
+        if !self.in_control_mode() || (!on && !self.interactive()) {
             return None;
         }
-        let on = self.tools.microphone.is_some();
         let title = self.tools.mic_offer?.mic_title(on);
-        let generation = self.tools.mic_generation;
-        Some(
+        let button =
             toolbar::glass::action(cx, "mic-toolbar", if on { "mic" } else { "mic-off" }, title)
-                .when(on, |b| toolbar::glass::selected(b, cx))
-                .toggled(on)
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    if this.sid() != Some(sid)
-                        || this.tools.mic_generation != generation
-                        || !w.is_window_active()
-                        || !this.in_control_mode()
-                    {
-                        return;
-                    }
-                    w.focus(&this.focus, cx);
-                    if on {
-                        // Never turn a queued Stop click into a new capture after blur.
-                        this.stop_mic();
-                    } else if this.tools.mic_offer.is_some() && this.interactive() {
-                        // Open, don't toggle: closing More would also stop any other
-                        // shared devices. Only the explicit menu action starts audio.
-                        this.switch_panel(w);
-                        this.dock.panel = Some(Panel::More);
-                    }
-                    cx.notify();
-                })),
-        )
+                .toggled(on);
+        if on {
+            let action = self.tools.action(Device::Mic, true, self.platform)?;
+            return Some(action.bind(sid, toolbar::glass::selected(button, cx), cx));
+        }
+        // Only the explicit menu switch starts audio.
+        let generation = self.tools.mic_generation;
+        Some(button.on_click(cx.listener(move |this, _, w, cx| {
+            if this.sid() == Some(sid)
+                && this.tools.mic_generation == generation
+                && this.tools.mic_offer.is_some()
+                && w.is_window_active()
+                && this.in_control_mode()
+                && this.interactive()
+            {
+                w.focus(&this.focus, cx);
+                this.switch_panel(w);
+                this.dock.panel = Some(Panel::More);
+                cx.notify();
+            }
+        })))
     }
 
     fn start_mic(&mut self, sid: u32) {
@@ -649,6 +676,24 @@ impl Remote {
     }
 
     #[cfg(windows)]
+    pub(super) fn camera_button(&self, sid: u32, cx: &Context<Self>) -> Option<Button> {
+        let action = self.tools.action(Device::Camera, true, self.platform)?;
+        let title = if self.tools.camera.is_some() {
+            tr(
+                "关闭摄像头转发（使用中）",
+                "Stop camera forwarding (streaming)",
+            )
+        } else {
+            tr(
+                "关闭摄像头转发（待用）",
+                "Stop camera forwarding (on standby)",
+            )
+        };
+        let button = toolbar::glass::action(cx, "camera-toolbar", "video", title);
+        Some(action.bind(sid, toolbar::glass::selected(button, cx), cx))
+    }
+
+    #[cfg(windows)]
     fn start_camera(&mut self, sid: u32) {
         let generation = self.tools.camera_generation.wrapping_add(1).max(1);
         if self
@@ -686,7 +731,11 @@ impl Remote {
             return;
         }
         match state {
-            CameraState::Streaming if self.tools.camera.is_none() && self.interactive() => {
+            // A reader can arrive while the video is paused or being remapped.
+            // The user already armed this generation on a live picture.
+            CameraState::Streaming
+                if self.tools.camera.is_none() && self.access.control_ready(self.launch.mode) =>
+            {
                 let Some(media) = self.media.upgrade() else {
                     return;
                 };
@@ -721,7 +770,7 @@ impl Remote {
     pub(super) fn gamepad_status(&mut self, state: GamepadSupport) {
         self.tools.gamepad_offer = Offer::gamepad(state);
         if state != GamepadSupport::Ready
-            && self.tools.gamepads.take().is_some()
+            && self.tools.stop_gamepads()
             && (self.dock.panel != Some(Panel::More) || self.tools.gamepad_offer.is_none())
         {
             self.notice = Some(tr("手柄转发已停止", "Gamepad forwarding stopped.").into());
@@ -729,7 +778,8 @@ impl Remote {
     }
 
     fn can_capture_input(&self, window: &Window) -> bool {
-        self.interactive()
+        self.selected
+            && self.interactive()
             && self.access.control_ready(self.launch.mode)
             && !self.settings.video_paused
             && self.tiles.iter().any(Option::is_some)
@@ -741,6 +791,17 @@ impl Remote {
     pub(super) fn can_lock(&self, window: &Window) -> bool {
         self.access.desktop_control(self.launch.mode, self.platform)
             && self.can_capture_input(window)
+    }
+
+    pub(super) fn check_gamepads(&mut self, w: &Window, cx: &mut Context<Self>) {
+        // XInput can see a brief native focus change between two GPUI frames.
+        #[cfg(windows)]
+        if self.tools.gamepads.as_ref().is_some_and(Gamepads::finished) {
+            self.tools.gamepads = None;
+        }
+        if self.tools.gamepad_enabled && self.tools.gamepads.is_none() {
+            self.start_input(w, GameInput::Pads, cx);
+        }
     }
 
     pub(super) fn check_mouse(&mut self, w: &Window) {
@@ -771,7 +832,12 @@ impl Remote {
         }
         let Some(sid) = self.sid() else { return };
         if let Err(e) = self.open_input(w, sid, kind) {
-            if !pads {
+            if pads {
+                if self.tools.gamepad_enabled && e.is::<GamepadFocusLost>() {
+                    return;
+                }
+                self.tools.stop_gamepads();
+            } else {
                 self.mouse.disarm();
                 self.cursor.cancel();
             }
@@ -812,6 +878,7 @@ impl Remote {
         };
         if kind == GameInput::Pads {
             self.tools.gamepads = Some(Gamepads::start(parent, send)?);
+            self.tools.gamepad_enabled = true;
             return Ok(());
         }
         let scale = w.scale_factor();
@@ -936,8 +1003,15 @@ impl Remote {
                 self.input(events);
             }
         }
-        if let Some(pads) = &mut self.tools.gamepads {
-            pads.poll()?;
+        if let Some(pads) = &mut self.tools.gamepads
+            && let Err(e) = pads.poll()
+        {
+            if !e.is::<GamepadFocusLost>() {
+                // Don't retry a broken backend on every render.
+                self.tools.stop_gamepads();
+                return Err(e);
+            }
+            self.release();
         }
         Ok(())
     }

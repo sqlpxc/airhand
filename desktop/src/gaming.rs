@@ -1,7 +1,19 @@
-//! Opt-in input for one foreground GPUI window. The view owns these guards;
-//! losing focus ends capture, and returning to the window never re-arms it.
+//! Input guards for one foreground GPUI window. Losing focus drops both
+//! guards. A session with gamepads enabled can acquire new ones on return.
 mod gamepads;
 pub use gamepads::Gamepads;
+
+// Native focus can change before GPUI delivers its activation event. This
+// suspends an existing gamepad grant; a device error instead requires retry.
+#[derive(Debug)]
+pub struct GamepadFocusLost;
+
+impl std::fmt::Display for GamepadFocusLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("game window does not have focus")
+    }
+}
+impl std::error::Error for GamepadFocusLost {}
 
 #[cfg_attr(windows, path = "gaming/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "gaming/macos.rs")]

@@ -355,7 +355,7 @@ impl Remote {
             || self.dock.panel.is_some()
             || self.access.confirming()
             || self.access.pending()
-            || self.tools.capture_active()
+            || self.tools.forwarding_enabled()
             || self.mouse.capturing()
             || self.screen_state().is_some()
             || self.has_notice()
@@ -656,12 +656,12 @@ impl Remote {
         title: &'static str,
         cx: &Context<Self>,
     ) -> Button {
-        let active = self.dock.panel.map(Panel::root) == Some(panel)
-            || (panel == Panel::More && self.dock.panel.is_none() && self.tools.capture_active());
+        let active = self.dock.panel.map(Panel::root) == Some(panel);
         action(cx, id, glyph, title)
             .aria_expanded(active)
             .when(
                 active
+                    || (panel == Panel::More && self.tools.forwarding_enabled())
                     || (panel == Panel::Mouse && self.mouse.capturing())
                     || (panel == Panel::Keyboard
                         && self.keyboard.locked()
@@ -907,6 +907,10 @@ impl Remote {
         }
         if let Some(mic) = self.mic_button(sid, cx) {
             bar.push(mic);
+        }
+        #[cfg(windows)]
+        if let Some(camera) = self.camera_button(sid, cx) {
+            bar.push(camera);
         }
         if self.in_control_mode()
             && let Some(state @ (PrivacyState::On | PrivacyState::Off | PrivacyState::ScreenOnly)) =

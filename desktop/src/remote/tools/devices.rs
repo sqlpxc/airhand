@@ -127,12 +127,8 @@ impl Tools {
         _host: Option<Platform>,
     ) -> Option<Action> {
         let (offer, on, generation) = match device {
-            Device::Gamepad => (self.gamepad_offer?, self.gamepads.is_some(), 0),
-            Device::Mic => (
-                self.mic_offer?,
-                self.microphone.is_some(),
-                self.mic_generation,
-            ),
+            Device::Gamepad => (self.gamepad_offer?, self.gamepad_enabled, 0),
+            Device::Mic => (self.mic_offer?, self.mic_enabled(), self.mic_generation),
             #[cfg(windows)]
             Device::Camera => (
                 self.camera_offer?,
@@ -221,30 +217,30 @@ impl Action {
             (Reason::Preparing, ..) => return None,
         })
     }
-}
 
-impl Remote {
-    pub(super) fn device_button(&self, sid: u32, action: Action, cx: &Context<Self>) -> Button {
-        let Action {
+    pub(super) fn button(self, sid: u32, cx: &Context<Remote>) -> Button {
+        let Self {
             device, offer, on, ..
-        } = action;
-        let (id, glyph, name, hint) = match device {
+        } = self;
+        let (id, glyph, name, title, hint) = match device {
             Device::Gamepad => (
                 "gamepad",
                 "gamepad-2",
                 tr("手柄", "Gamepad"),
+                tr("转发手柄", "Forward gamepad"),
                 tr(
-                    "手柄和振动，失焦自动停用",
-                    "Gamepad & rumble · stops on focus loss",
+                    "手柄和振动仅在前台生效，切回后恢复",
+                    "Input and rumble pause while unfocused.",
                 ),
             ),
             Device::Mic => (
                 "mic",
                 "mic",
                 tr("麦克风", "Mic"),
+                tr("转发麦克风", "Forward mic"),
                 tr(
-                    "转发本机默认麦克风，失焦自动关闭",
-                    "Forward default mic · stops on focus loss",
+                    "默认麦克风在后台仍会转发，断开后停止",
+                    "Default mic stays on in the background until disconnect.",
                 ),
             ),
             #[cfg(windows)]
@@ -252,9 +248,10 @@ impl Remote {
                 "camera",
                 "video",
                 tr("摄像头", "Camera"),
+                tr("转发摄像头", "Forward camera"),
                 tr(
-                    "首个摄像头按需启用，失焦关闭",
-                    "First camera on demand. Stops on focus loss.",
+                    "对方按需使用首个摄像头，后台仍可用",
+                    "First camera on demand, even in the background.",
                 ),
             ),
         };
@@ -262,51 +259,38 @@ impl Remote {
         if !on && let Offer::Blocked(reason) = offer {
             return menu::unavailable(cx, id, glyph, name, reason.label());
         }
-        let title = match (device, on, offer) {
-            (Device::Gamepad, true, _) => tr("停用手柄", "Stop gamepad"),
-            (Device::Gamepad, _, Offer::Retry(_)) => tr("重试手柄转发", "Retry gamepad"),
-            (Device::Gamepad, ..) => tr("转发手柄", "Forward gamepad"),
-            (Device::Mic, true, _) => offer.mic_title(true),
-            (Device::Mic, ..) => tr("转发麦克风", "Forward mic"),
-            #[cfg(windows)]
-            (Device::Camera, true, _) if self.tools.camera.is_none() => {
-                tr("摄像头待用", "Camera armed")
+        self.bind(sid, help(setting(cx, id, title, on), hint, cx), cx)
+    }
+
+    pub(super) fn bind(self, sid: u32, button: Button, cx: &Context<Remote>) -> Button {
+        button.on_click(cx.listener(move |this, _, w, cx| {
+            // Never turn a queued Stop click into a new grant, or use an
+            // old button after the host retracts its offer.
+            if this.sid() != Some(sid)
+                || !w.is_window_active()
+                || !this.in_control_mode()
+                || !self.current(&this.tools, this.platform)
+            {
+                return;
             }
-            #[cfg(windows)]
-            (Device::Camera, true, _) => tr("关闭摄像头", "Stop camera"),
-            #[cfg(windows)]
-            (Device::Camera, _, Offer::Retry(_)) => tr("重试摄像头转发", "Retry camera"),
-            #[cfg(windows)]
-            (Device::Camera, ..) => tr("转发摄像头", "Forward camera"),
-        };
-        help(command(cx, id, glyph, title, on).toggled(on), hint, cx).on_click(cx.listener(
-            move |this, _, w, cx| {
-                // Never turn a queued Stop click into a new grant after blur,
-                // or use an old button after the host retracts its offer.
-                if this.sid() != Some(sid)
-                    || !w.is_window_active()
-                    || !this.in_control_mode()
-                    || !action.current(&this.tools, this.platform)
-                {
-                    return;
+            w.focus(&this.focus, cx);
+            if !self.on && !this.can_capture_input(w) {
+                return;
+            }
+            match (self.device, self.on) {
+                (Device::Gamepad, false) => this.start_input(w, GameInput::Pads, cx),
+                (Device::Gamepad, true) => {
+                    this.tools.stop_gamepads();
                 }
-                w.focus(&this.focus, cx);
-                if !on && !this.can_capture_input(w) {
-                    return;
-                }
-                match (device, on) {
-                    (Device::Gamepad, false) => this.start_input(w, GameInput::Pads, cx),
-                    (Device::Gamepad, true) => this.tools.gamepads = None,
-                    (Device::Mic, false) => this.start_mic(sid),
-                    (Device::Mic, true) => this.stop_mic(),
-                    #[cfg(windows)]
-                    (Device::Camera, false) => this.start_camera(sid),
-                    #[cfg(windows)]
-                    (Device::Camera, true) => this.stop_camera(),
-                }
-                cx.notify();
-            },
-        ))
+                (Device::Mic, false) => this.start_mic(sid),
+                (Device::Mic, true) => this.stop_mic(),
+                #[cfg(windows)]
+                (Device::Camera, false) => this.start_camera(sid),
+                #[cfg(windows)]
+                (Device::Camera, true) => this.stop_camera(),
+            }
+            cx.notify();
+        }))
     }
 }
 
@@ -349,6 +333,44 @@ mod tests {
     }
 
     #[test]
+    fn releasing_foreground_input_keeps_session_switches_but_revocation_clears_them() {
+        let mut tools = Tools {
+            mic_offer: Some(Offer::Ready),
+            mic_generation: 3,
+            gamepad_offer: Some(Offer::Ready),
+            gamepad_enabled: true,
+            #[cfg(windows)]
+            camera_offer: Some(Offer::Ready),
+            #[cfg(windows)]
+            camera_generation: 7,
+            #[cfg(windows)]
+            camera_enabled: true,
+            ..Default::default()
+        };
+        let mic = tools.action(Device::Mic, false, None).unwrap();
+        let stop_pads = tools.action(Device::Gamepad, true, None).unwrap();
+        #[cfg(windows)]
+        let stop_camera = tools.action(Device::Camera, true, None).unwrap();
+
+        tools.release_input();
+        tools.release_input(); // blur and visibility can arrive together
+        assert!(tools.forwarding_enabled());
+        assert!(mic.current(&tools, None));
+        assert!(stop_pads.current(&tools, None));
+        assert!(tools.stop_gamepads());
+        assert!(!stop_pads.current(&tools, None));
+        #[cfg(windows)]
+        assert!(stop_camera.current(&tools, None));
+
+        tools.clear_offers();
+        assert!(!tools.forwarding_enabled());
+        tools.mic_offer = Some(Offer::Ready);
+        assert!(!mic.current(&tools, None));
+        #[cfg(windows)]
+        assert!(!stop_camera.current(&tools, None));
+    }
+
+    #[test]
     fn temporary_reports_are_visible_but_cannot_enable_capture() {
         for (state, reason) in [
             (MicState::Preparing, Reason::Preparing),
@@ -377,7 +399,7 @@ mod tests {
         let retry = tools.action(Device::Gamepad, false, linux).unwrap();
         assert_eq!(retry.offer, Offer::Retry(Reason::Failed));
         assert!(retry.current(&tools, linux));
-        assert!(!tools.capture_active());
+        assert!(!tools.forwarding_enabled());
     }
 
     #[cfg(windows)]
@@ -447,6 +469,6 @@ mod tests {
                 .offer
                 .can_start()
         );
-        assert!(!tools.capture_active());
+        assert!(!tools.forwarding_enabled());
     }
 }

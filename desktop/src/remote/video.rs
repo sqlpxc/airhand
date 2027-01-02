@@ -82,7 +82,6 @@ impl Remote {
             self.stop_annotation();
             if !self.screens.shown.is_empty() {
                 self.release();
-                self.stop_capture();
             }
         }
         if self.screens.shown != next.shown || self.screens.bindings != next.bindings {

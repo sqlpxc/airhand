@@ -123,7 +123,6 @@ impl Remote {
     fn hide_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.release();
         self.leave_clipboard(cx);
-        self.stop_capture();
         self.access.cancel_confirmation();
         self.switch_panel(w);
         self.dock.cancel_interaction();

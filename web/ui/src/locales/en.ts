@@ -311,7 +311,7 @@ const en: Record<MsgKey, Msg> = {
   "camera.title": "USB video",
   "camera.sharing": "USB video (camera forwarding on)",
   "camera.send": "Send this computer’s camera",
-  "camera.hint": "Apps on the remote computer can read your camera. Switching connections or disconnecting turns it off.",
+  "camera.hint": "Remote apps can access your camera even in the background. Turn forwarding off or disconnect to stop.",
   "camera.starting": "Creating a USB camera…",
   "camera.ready": "Choose Airhand Camera in the remote app. Your camera opens only when an app requests video.",
   "camera.live": "A remote app is reading Airhand Camera. Allow camera access if prompted.",
@@ -324,6 +324,7 @@ const en: Record<MsgKey, Msg> = {
   "camera.local.noDevice": "No local camera available.",
   "camera.local.failed": "Can’t capture or encode the camera. Check whether another app is using it.",
   "session.micOn": "Microphone (sending to the remote computer)",
+  "session.micSharing": "Microphone forwarding on",
   "session.privacy": "Privacy mode",
   "session.privacyOn": "Privacy mode is on",
   "session.gamepad": "Gamepads",
@@ -419,7 +420,7 @@ const en: Record<MsgKey, Msg> = {
 
   // Microphone: this computer's microphone goes to the virtual microphone on the remote computer
   "mic.send": "Send this computer's microphone",
-  "mic.ready": "Turn on forwarding, then choose {device} as the input in the remote app. Audio is sent while you’re viewing this connection.",
+  "mic.ready": "Turn on forwarding, then choose {device} in the remote app. Audio is sent even in the background until you turn it off or disconnect.",
   "mic.live": "Sending. Choose {device} as the input in the remote app.",
   "mic.macPermission": "macOS may ask you to allow the app using this device to record system audio.",
   "mic.noDriver": "To forward your microphone, install usbip-win2 in Airhand → Settings → Components on the remote PC.",

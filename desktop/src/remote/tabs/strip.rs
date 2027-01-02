@@ -321,6 +321,21 @@ impl Tabs {
         let active = self.active == Some(id) && self.overview.is_none();
         let remote = view.read(cx);
         let title = SharedString::from(remote.launch.title());
+        // The tab remains visible when its toolbar is not. Include armed
+        // cameras too: a remote reader can start using one at any time.
+        let mic = remote.tools.mic_enabled();
+        let camera = remote.tools.camera_enabled();
+        let mut label = title.clone();
+        if mic {
+            label = format!("{label} · {}", tr("麦克风转发已开启", "Mic forwarding on")).into();
+        }
+        if camera {
+            label = format!(
+                "{label} · {}",
+                tr("摄像头转发已开启", "Camera forwarding on")
+            )
+            .into();
+        }
         let tint = match remote.phase {
             Phase::Live => rgb(GREEN),
             Phase::Failed(_) => rgb(ORANGE),
@@ -345,7 +360,7 @@ impl Tabs {
                 row()
                     .id(("select-tab", id.as_u64()))
                     .role(Role::Tab)
-                    .aria_label(title.clone())
+                    .aria_label(label)
                     .aria_selected(active)
                     .focusable()
                     .tab_stop(true)
@@ -357,6 +372,12 @@ impl Tabs {
                     .cursor_pointer()
                     .child(div().size(px(6.)).rounded_full().flex_none().bg(tint))
                     .child(div().truncate().min_w_0().child(title.clone()))
+                    .when(mic, |tab| {
+                        tab.child(icon("mic", 13.).text_color(shade(BLUE)))
+                    })
+                    .when(camera, |tab| {
+                        tab.child(icon("video", 13.).text_color(shade(BLUE)))
+                    })
                     .on_click(cx.listener(move |tabs, e: &ClickEvent, w, cx| {
                         if !matches!(e, ClickEvent::Mouse(_)) {
                             tabs.select(id, w, cx);

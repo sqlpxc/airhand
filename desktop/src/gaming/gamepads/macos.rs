@@ -1,4 +1,5 @@
 use super::{Pad, SLOTS, Sample};
+use crate::gaming::GamepadFocusLost;
 use anyhow::{Context, Result, bail, ensure};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 use std::ffi::c_void;
@@ -23,13 +24,13 @@ impl Devices {
         // The borrowed NSView is only used during open. The retained
         // GameController bridge has a weak reference to the owning window.
         let pads = unsafe { ah_pads_open(handle.ns_view.as_ptr()) };
-        Ok(Self(NonNull::new(pads).context("game window not focused")?))
+        Ok(Self(NonNull::new(pads).context(GamepadFocusLost)?))
     }
 
     pub(super) fn sample(&mut self) -> Result<Sample> {
         let mut states = [Pad::default(); SLOTS];
         let mask = unsafe { ah_pads_read(self.0.as_ptr(), states.as_mut_ptr()) };
-        ensure!(mask >= 0, "game window lost focus");
+        ensure!(mask >= 0, GamepadFocusLost);
         Ok(std::array::from_fn(|i| {
             (mask & (1 << i) != 0).then_some(states[i])
         }))

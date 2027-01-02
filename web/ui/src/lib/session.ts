@@ -16,7 +16,7 @@
 //   见 popout.ts）。那一路画面的 canvas 换到那个窗口里，还是同一个 Worker 画；主窗口里拼的是剩下的几路，至少留一路；
 // * 本地缩小时在 Worker 里用显卡重采样；画面增强（可选）还会处理放大和锐化（见 enhance.ts）；
 // * 只有当前正在查看的会话播放声音，其余会话通知被控端停止采集声音；
-// * 本机麦克风（可选，默认关）：也只发给当前正在查看的会话，被控端放进它的虚拟麦克风（见 mic.ts）；
+// * 本机麦克风和摄像头按连接单独开启，切换标签不改变转发目标或开关；
 // * 本机的手柄（对方说了能接时，默认开）：只交给正在操作的会话，对方插成虚拟的 Xbox 360 手柄，游戏让它震动时这里跟着震（见 gamepad.ts）；
 // * 防窥模式（Windows、macOS 被控端）：新建桌面时可按设备请求开启。实际状态由对方整台电脑共享，
 //   断线重连时带上本次的开关，不用它覆盖设备偏好；
@@ -211,7 +211,7 @@ export class RemoteSession implements GamepadTarget {
   micState: MicState | null = null;
   /** 对方打不开虚拟麦克风的原因（英文技术信息） */
   micDetail: string | null = null;
-  /** 把本机麦克风发给对方（用户开关，默认关；实际只在当前查看的会话上发） */
+  /** 把本机麦克风发给对方（默认关，仅本次连接有效） */
   micEnabled = false;
   /** 本机采集不了麦克风的原因（用户再打开时清掉） */
   micError: MicError | null = null;
@@ -564,9 +564,10 @@ export class RemoteSession implements GamepadTarget {
     this.audioError = null;
     this.hostMute = null;
     this.hostMuteFailed = false;
-    // 新的会话：对方在 hello 之后重新说它能不能接麦克风，打开了的话那时再告诉它
+    // 新的会话：对方在 hello 之后重新说它能不能接麦克风。
     this.micState = null;
     this.micDetail = null;
+    this.micError = null;
     this.micOn = false;
     this.cameraState = this.cameraError = null;
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
@@ -662,9 +663,7 @@ export class RemoteSession implements GamepadTarget {
     if (audio) this.audio.enable();
     this.applySyncState();
     this.syncAudio();
-    // On reconnect the tab can stay focused. Capabilities delivered before
-    // the grant could not acquire either device without a session id.
-    this.syncMic();
+    // 手柄能力可能先于 sid 到达。麦克风和摄像头则要在新连接里手动开启。
     this.syncGamepads();
     // 静音能力可能比 connect 的返回值先到，拿到 sid 才能恢复请求。
     if (this.hostMute === false && this.hostMuteWanted) this.setHostMute(true);
@@ -696,9 +695,8 @@ export class RemoteSession implements GamepadTarget {
     if (!plan && (reason.kind === "codeChanged" || reason.kind === "kicked")) this.resume = null;
     this.revokeFiles();
     this.sid = null;
-    this.setCameraEnabled(false);
+    this.stopMediaForwarding();
     this.syncAudio();
-    this.syncMic();
     this.syncGamepads();
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
@@ -755,7 +753,7 @@ export class RemoteSession implements GamepadTarget {
     this.disposed = true;
     this.annotating = false;
     this.annotationGeneration = 0;
-    this.setCameraEnabled(false);
+    this.stopMediaForwarding();
     this.resetVirtualDisplays();
     this.attempt.invalidate();
     this.revokeFiles();
@@ -767,7 +765,6 @@ export class RemoteSession implements GamepadTarget {
     this.sid = null;
     this.state = "closed";
     this.audio.disable();
-    this.syncMic();
     this.syncGamepads();
     this.detach();
     for (const name of [...this.popouts.keys()]) this.dropPopout(name);
@@ -860,16 +857,20 @@ export class RemoteSession implements GamepadTarget {
         if (this.viewOnly) return;
         this.micState = ev.state;
         this.micDetail = ev.detail;
+        if (ev.state === "unsupported") this.micEnabled = false;
         this.syncMic();
         break;
       case "camera":
         if (this.mode !== "desktop") return;
         if (ev.generation === 0) {
-          if (!this.cameraEnabled && ev.state === "available") this.cameraState = ev.state;
+          if (ev.state === "unsupported") {
+            this.cameraState = ev.state;
+            this.setCameraEnabled(false);
+          } else if (!this.cameraEnabled && ev.state === "available") this.cameraState = ev.state;
           break;
         }
-        // 迟到的 Ready / Streaming 绝不能自行打开本机摄像头。
-        if (!this.cameraEnabled || ev.generation !== this.cameraGeneration || !this.foreground || this.sid === null) return;
+        // 后台也可按需采集，但只接受用户在本次连接中开启的这一代。
+        if (!this.cameraEnabled || ev.generation !== this.cameraGeneration || this.sid === null) return;
         if (this.cameraState === ev.state) return;
         this.cameraState = ev.state;
         if (ev.state === "streaming") void this.camera.start(ev.generation);
@@ -1581,14 +1582,12 @@ export class RemoteSession implements GamepadTarget {
     if (mode === "active" || previous === "paused") this.view.requestKeyframe();
   }
 
-  /** 是否为当前正在查看的会话（只有它播放声音、只有它收本机的麦克风） */
+  /** 播放声音和手柄跟随前台标签，已开启的麦克风和摄像头仍属于原连接。 */
   setForeground(v: boolean) {
     if (this.foreground === v) return;
     this.foreground = v;
-    if (!v) this.setCameraEnabled(false);
     if (this.virtualDisplayChoice?.follow) this.syncVirtualDisplay();
     this.syncAudio();
-    this.syncMic();
     this.syncGamepads();
   }
 
@@ -1637,19 +1636,31 @@ export class RemoteSession implements GamepadTarget {
     }
   }
 
+  /** 只在前台接受新的授权；切到后台不撤销已有授权。 */
+  private get canEnableForwarding() {
+    return this.foreground && !this.disposed && !this.viewOnly && this.state === "live" && this.sid !== null;
+  }
+
+  private stopMediaForwarding() {
+    this.micEnabled = false;
+    this.syncMic();
+    this.setCameraEnabled(false);
+  }
+
   /** 把本机麦克风发给对方（第一次打开时浏览器会问能不能用麦克风） */
-  setMicEnabled(v: boolean) {
-    if (this.viewOnly) return;
-    this.micEnabled = v;
-    if (v) this.micError = null;
+  setMicEnabled(on: boolean) {
+    if (on === this.micEnabled) return;
+    if (on && (!this.canEnableForwarding || this.micState === "unsupported")) return;
+    this.micEnabled = on;
+    if (on) this.micError = null;
     this.syncMic();
     this.emit();
   }
 
   setCameraEnabled(on: boolean) {
     if (on === this.cameraEnabled) return;
-    if (on && (this.disposed || !this.foreground || this.state !== "live" || this.sid === null ||
-      this.mode !== "desktop" || !this.cameraState || this.cameraState === "unsupported")) return;
+    if (on && (!this.canEnableForwarding || this.mode !== "desktop" ||
+      !this.cameraState || this.cameraState === "unsupported")) return;
     this.cameraEnabled = on;
     if (on) {
       this.cameraGeneration = (this.cameraGeneration + 1) >>> 0 || 1;
@@ -1803,12 +1814,12 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /**
-   * 麦克风：开关打开、正在查看这个会话、对方能接（不是 unsupported）时告诉对方打开（对方没有设备、别人占着的时候
+   * 麦克风：开关打开、对方能接（不是 unsupported）时告诉对方打开（对方没有设备、别人占着的时候
    * 它会一直等着，能用了自动接上）；对方说 ready 时才采集本机的麦克风。不满足了就停止采集、告诉对方关掉（放开设备）
    */
   private syncMic() {
     const want =
-      this.micEnabled && this.foreground && this.sid !== null && !this.disposed
+      this.micEnabled && !this.viewOnly && this.sid !== null && !this.disposed
       && this.micState !== null && this.micState !== "unsupported";
     if (want !== this.micOn && this.sid !== null) this.command({ cmd: "mic", sid: this.sid, enabled: want });
     this.micOn = want;
@@ -2217,7 +2228,7 @@ export class RemoteSession implements GamepadTarget {
     if (on) {
       this.annotationGeneration = 0;
       this.annotating = false;
-      this.setCameraEnabled(false);
+      this.stopMediaForwarding();
       this.cameraState = this.cameraError = null;
       for (const input of this.inputs) input.reset();
       this.cursorVisible = true;
@@ -2226,11 +2237,10 @@ export class RemoteSession implements GamepadTarget {
       this.revokeFiles();
       this.resumeClipboard = this.clipboardSync;
       this.clipboardSync = false;
-      this.micEnabled = this.privacyWanted = this.hostMuteWanted = false;
+      this.privacyWanted = this.hostMuteWanted = false;
       this.micState = this.gamepadState = this.privacyState = this.hostMute = null;
       this.resetVirtualDisplays();
       this.hostMuteFailed = this.privacyWarning = false;
-      this.syncMic();
       if (this.notice?.kind === "androidNoInput" || this.notice?.kind === "gamepadUnavailable"
         || (this.notice?.kind === "missingPermissions" && !this.notice.screen)) this.notice = null;
     } else {

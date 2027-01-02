@@ -350,6 +350,12 @@ p {
   place-items: center;
   flex-shrink: 0;
 }
+.tab-forwarding {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  color: var(--primary);
+}
 .tab-warn {
   color: var(--warn);
 }

@@ -107,14 +107,8 @@ enum Page {
 }
 
 impl Page {
-    // A persistent stop control only occludes its own rectangle. A menu
-    // opened above it still owns the click that dismisses that menu.
-    fn blocks_picture(self, forwarding: bool) -> bool {
-        match self {
-            Self::Notice | Self::Annotation => false,
-            Self::Panel(Panel::More) => !forwarding,
-            _ => true,
-        }
+    fn blocks_picture(self) -> bool {
+        !matches!(self, Self::Notice | Self::Annotation)
     }
 
     fn title(self, keys: &keymap::Editor) -> (&'static str, f32) {
@@ -180,7 +174,6 @@ impl Remote {
         self.access.cancel_confirmation();
         if closing && panel == Panel::More {
             self.release();
-            self.stop_capture();
         } else if !closing {
             self.dock.panel = Some(panel);
         }
@@ -225,9 +218,6 @@ impl Remote {
                 Page::Panel(panel)
             });
         }
-        if self.tools.capture_active() {
-            return Some(Page::Panel(Panel::More));
-        }
         self.has_notice().then_some(Page::Notice)
     }
 
@@ -255,7 +245,6 @@ impl Remote {
             Some(Page::Panel(Panel::More) | Page::Annotation) => {
                 self.switch_panel(w);
                 self.release();
-                self.stop_capture();
             }
             Some(Page::Panel(_) | Page::Virtual) => self.switch_panel(w),
             Some(Page::Notice) | None => return false,
@@ -266,8 +255,7 @@ impl Remote {
     }
 
     pub(in crate::remote) fn blocking_panel(&self) -> bool {
-        self.panel_page()
-            .is_some_and(|page| page.blocks_picture(self.tools.capture_active()))
+        self.panel_page().is_some_and(Page::blocks_picture)
     }
 
     pub(in crate::remote) fn click_away(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -294,7 +282,7 @@ impl Remote {
         // controls when the dock selector is sharing the panel with them.
         let compact = page == Page::Panel(Panel::Position)
             && !self.has_notice()
-            && !self.tools.capture_active();
+            && !self.tools.forwarding_enabled();
         let pad = if compact {
             6.
         } else if page == Page::Panel(Panel::More) {
@@ -365,7 +353,7 @@ impl Remote {
             Page::Virtual => body.child(self.display_panel(sid, cx)),
             Page::Annotation => body.child(self.annotation_panel(sid, cx)),
         };
-        if page != Page::Panel(Panel::More) && self.tools.capture_active() {
+        if page != Page::Panel(Panel::More) && self.tools.forwarding_enabled() {
             body = self.input_actions(sid, body, true, cx);
         }
         let has_header = page != Page::Notice && !compact;
@@ -481,15 +469,12 @@ mod tests {
     use crate::ui::CAPTION;
 
     #[test]
-    fn forwarding_does_not_swallow_pan_or_let_menu_dismissal_clicks_through() {
-        assert!(!Page::Panel(Panel::More).blocks_picture(true));
-        assert!(Page::Panel(Panel::More).blocks_picture(false));
-        for forwarding in [false, true] {
-            assert!(Page::Panel(Panel::Quality).blocks_picture(forwarding));
-            assert!(Page::Control.blocks_picture(forwarding));
-            assert!(!Page::Annotation.blocks_picture(forwarding));
-            assert!(!Page::Notice.blocks_picture(forwarding));
-        }
+    fn menu_dismissal_clicks_stay_local_even_when_forwarding() {
+        assert!(Page::Panel(Panel::More).blocks_picture());
+        assert!(Page::Panel(Panel::Quality).blocks_picture());
+        assert!(Page::Control.blocks_picture());
+        assert!(!Page::Annotation.blocks_picture());
+        assert!(!Page::Notice.blocks_picture());
     }
 
     #[test]
