@@ -100,6 +100,7 @@ impl Shell {
             s.host.view_only = Some(true);
             s.host.lock_on_end = Some(false);
             s.host.remote_terminal = Some(false);
+            s.host.remote_files = Some(true);
             s.user_autostart = Some(false);
         });
         Self {

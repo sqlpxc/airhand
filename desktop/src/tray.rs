@@ -348,6 +348,17 @@ fn headline(st: &AppStatus) -> String {
 
 fn controlled_by(st: &AppStatus) -> String {
     let n = st.host.controllers.len();
+    let files = st.host.controllers.iter().filter(|c| c.files).count();
+    if files > 0 {
+        return match (files, n - files) {
+            (1, 0) => tr!("1 个文件传输会话", "1 file transfer session"),
+            (_, 0) => tr!("{files} 个文件传输会话", "{files} file transfer sessions"),
+            _ => tr!(
+                "已连接 {n} 个会话，含 {files} 个文件传输",
+                "{n} connected sessions · File transfers: {files}"
+            ),
+        };
+    }
     if st.host.controllers.iter().all(|c| c.view_only) {
         return match n {
             1 => tr!("1 个设备正在观看", "1 device is viewing this screen"),

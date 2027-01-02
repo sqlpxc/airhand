@@ -331,6 +331,10 @@ pub enum SessionMode {
     #[n(5)]
     #[serde(skip_deserializing)]
     DeviceAction(#[n(0)] DeviceAction),
+    /// Native file manager. Never fall back to desktop control or the clipboard.
+    #[n(6)]
+    #[serde(skip_deserializing)]
+    Files,
 }
 
 // serde 对内部标签的无字段变体会忽略多余字段，即使枚举标了 deny_unknown_fields。
@@ -369,6 +373,7 @@ open_enum! {
         TerminalUnavailable = 2 => "terminalUnavailable",
         ApplicationUnavailable = 3 => "applicationUnavailable",
         ExtensionUnavailable = 4 => "extensionUnavailable",
+        FilesUnavailable = 5 => "filesUnavailable",
     }
 }
 
@@ -438,6 +443,7 @@ mod tests {
             json!({"kind": "extension", "size": size}),
             json!({"kind": "extension", "size": size, "position": "left", "extra": true}),
             json!({"kind": "deviceAction", "action": "shutdown"}),
+            json!({"kind": "files"}),
             json!({"kind": "unknown"}),
         ] {
             assert!(from_value::<SessionMode>(invalid).is_err());

@@ -818,6 +818,10 @@ pub trait Gate: Send + Sync + 'static {
     fn terminal(&self) -> bool {
         false
     }
+    /// Separate grant. A clipboard-capable desktop or a phone is not a file server.
+    fn file_manager(&self) -> bool {
+        false
+    }
     /// 必须有独立窗口采集路径，不能退回显示器采集。
     fn application(&self) -> bool {
         false
@@ -1027,6 +1031,7 @@ where
     }
     let refused = refused.or_else(|| match intro.mode {
         SessionMode::Terminal if locked || !gate.terminal() => Some(Refusal::TerminalUnavailable),
+        SessionMode::Files if locked || !gate.file_manager() => Some(Refusal::FilesUnavailable),
         SessionMode::Application if locked || !gate.application() => {
             Some(Refusal::ApplicationUnavailable)
         }
@@ -1109,6 +1114,7 @@ mod tests {
         failures: AtomicU32,
         known: Mutex<HashSet<PublicKey>>,
         terminal: std::sync::atomic::AtomicBool,
+        files: std::sync::atomic::AtomicBool,
         extension: std::sync::atomic::AtomicBool,
         view_only: tokio::sync::watch::Sender<bool>,
     }
@@ -1121,6 +1127,7 @@ mod tests {
                 failures: AtomicU32::new(0),
                 known: Mutex::default(),
                 terminal: Default::default(),
+                files: Default::default(),
                 extension: Default::default(),
                 view_only: tokio::sync::watch::Sender::new(false),
             }
@@ -1147,6 +1154,9 @@ mod tests {
         }
         fn terminal(&self) -> bool {
             self.terminal.load(Ordering::Relaxed)
+        }
+        fn file_manager(&self) -> bool {
+            self.files.load(Ordering::Relaxed)
         }
         fn extension(&self) -> bool {
             self.extension.load(Ordering::Relaxed)
@@ -1290,6 +1300,26 @@ mod tests {
         let (c, h) = run_with(&gate, &me, None, None, app).await;
         assert!(h.is_err());
         assert_eq!(problem(c), Problem::ApplicationUnavailable);
+    }
+
+    #[tokio::test]
+    async fn files_require_an_explicit_host_capability_and_control() {
+        let gate = TestGate::new(Some("123456"));
+        let me = Identity::generate();
+        let files = || ControllerIntro {
+            mode: SessionMode::Files,
+            ..test_intro()
+        };
+        let (c, h) = run_with(&gate, &me, None, Some("123456"), files()).await;
+        assert!(c.is_err() && h.is_err());
+        gate.files.store(true, Ordering::Relaxed);
+        gate.view_only.send_replace(true);
+        let (c, h) = run_with(&gate, &me, None, None, files()).await;
+        assert!(c.is_err() && h.is_err());
+        gate.view_only.send_replace(false);
+        let (c, h) = run_with(&gate, &me, None, None, files()).await;
+        assert!(c.is_ok());
+        assert_eq!(h.unwrap().intro.mode, SessionMode::Files);
     }
 
     #[tokio::test]

@@ -1,14 +1,17 @@
 //! 控制端剪贴板。同步策略与 UI 技术、视频解码和帧确认方式无关。
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
+use airhand_proto::files::FileError;
 use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::session::{ControllerMsg, MAX_CLIPBOARD_TEXT};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
-use crate::files::{Files, LocalFs, RemoteOffer};
+use super::{ControllerService, Inner, SessionHandle};
+use crate::files::{FileSend, Files, LocalFs, RemoteOffer, Selection};
 
 /// 桌面版检查本机剪贴板变化的间隔。
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
@@ -75,6 +78,86 @@ impl ClipboardGate {
 
     fn can_publish(&self, generation: u64) -> bool {
         self.enabled && self.generation == generation
+    }
+}
+
+/// Permission captured before a native file picker opens. Neither a reconnected
+/// session with the same id nor a later clipboard lease may use this selection.
+pub struct FileSendPermit {
+    service: Weak<Inner>,
+    sid: u32,
+    gate: Weak<Mutex<ClipboardGate>>,
+    generation: u64,
+}
+
+impl SessionHandle {
+    fn file_access(&self) -> Option<MutexGuard<'_, ClipboardGate>> {
+        let gate = self.clipboard_gate.as_ref()?.lock().unwrap();
+        (gate.enabled && !self.terminal && !self.tx.view_only() && !self.files.paused())
+            .then_some(gate)
+    }
+}
+
+impl ControllerService {
+    pub fn begin_file_send(&self, sid: u32) -> Option<FileSendPermit> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let session = sessions.get(&sid)?;
+        let gate = session.file_access()?;
+        Some(FileSendPermit {
+            service: Arc::downgrade(&self.inner),
+            sid,
+            gate: Arc::downgrade(session.clipboard_gate.as_ref()?),
+            generation: gate.generation,
+        })
+    }
+
+    /// The panel must compare this exact offer again after choosing a folder.
+    pub fn incoming_files(&self, sid: u32) -> Option<RemoteOffer> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        let session = sessions.get(&sid)?;
+        let _lease = session.file_access()?;
+        session
+            .remote
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|o| o.is_current() && !o.is_bitmap() && !o.items().is_empty())
+            .cloned()
+    }
+}
+
+impl FileSendPermit {
+    /// Blocking: read metadata on a worker, never on the UI or session thread.
+    pub fn send(self, paths: &[PathBuf]) -> Result<FileSend, FileError> {
+        self.send_while(paths, || true)
+    }
+
+    /// The cancellation predicate must be a cheap, nonblocking flag check.
+    pub fn send_while(
+        self,
+        paths: &[PathBuf],
+        active: impl Fn() -> bool,
+    ) -> Result<FileSend, FileError> {
+        let expected = self.gate.upgrade().ok_or(FileError::Expired)?;
+        let selection = Selection::prepare(paths, || {
+            active() && expected.lock().unwrap().can_publish(self.generation)
+        })?;
+        let service = self.service.upgrade().ok_or(FileError::Closed)?;
+        let sessions = service.sessions.lock().unwrap();
+        let session = sessions.get(&self.sid).ok_or(FileError::Closed)?;
+        let mut gate = session.file_access().ok_or(FileError::Denied)?;
+        if !active()
+            || !gate.can_publish(self.generation)
+            || !session
+                .clipboard_gate
+                .as_ref()
+                .is_some_and(|g| Arc::ptr_eq(g, &expected))
+        {
+            return Err(FileError::Expired);
+        }
+        // Supersede any older in-flight local clipboard metadata lookup.
+        gate.invalidate();
+        selection.publish(&session.files)
     }
 }
 
@@ -247,6 +330,14 @@ mod tests {
         .unwrap();
         let mut gate = local.gate.lock().unwrap();
         let lease = gate.generation;
+        let picker = FileSendPermit {
+            // No live service or valid path is needed: an expired picker
+            // must fail before accessing either one.
+            service: Weak::new(),
+            sid: 1,
+            gate: Arc::downgrade(&local.gate),
+            generation: lease,
+        };
         assert!(gate.can_publish(lease));
         gate.set(false);
         assert!(!gate.can_publish(gate.generation));
@@ -254,6 +345,10 @@ mod tests {
         assert!(!gate.can_publish(lease));
         let lease = gate.generation;
         drop(gate);
+        assert!(matches!(
+            picker.send(&[PathBuf::new()]),
+            Err(FileError::Expired)
+        ));
         local.reset();
         assert!(!local.gate.lock().unwrap().can_publish(lease));
     }

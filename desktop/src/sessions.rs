@@ -1,9 +1,16 @@
 //! The hub may be closed while sessions keep running. Keep weak references
 //! at app scope, and reserve the target *before* waiting on GPUI to open it.
-use crate::{launch::ConnectionMode, remote::Remote};
+use crate::{
+    controller::Controller,
+    launch::{ConnectionMode, SessionLaunch},
+    remote::Remote,
+    ui::{open_glass, window},
+    workspace::Workspace,
+};
 use airhand_profile::Device;
-use gpui_kit::{AnyWindowHandle, App, Entity, Global, WeakEntity};
+use gpui_kit::{AnyWindowHandle, App, AppContext, Entity, Global, Task, WeakEntity};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(PartialEq, Eq)]
 struct Target {
@@ -16,6 +23,9 @@ struct Target {
 impl Target {
     fn matches(&self, d: &Device, mode: ConnectionMode, pending: bool) -> bool {
         !matches!(mode, ConnectionMode::Application | ConnectionMode::Terminal)
+            // A file window never changes role. In particular, launching
+            // from an active Remote must not read that already-borrowed view.
+            && (self.mode == ConnectionMode::Files) == (mode == ConnectionMode::Files)
             // Only a pending window has no live mode yet. An established
             // desktop may have switched between viewing and controlling.
             && (!pending || (self.mode == mode && self.host_key == d.host_key))
@@ -45,9 +55,9 @@ pub(super) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(super) struct Ticket(Rc<Target>);
+struct Ticket(Rc<Target>);
 
-pub(super) fn open(device: &Device, mode: ConnectionMode, cx: &mut App) -> Option<Ticket> {
+fn open(device: &Device, mode: ConnectionMode, cx: &mut App) -> Option<Ticket> {
     let mut found = None;
     for entry in &cx.global::<Sessions>().0 {
         if !entry.target.matches(device, mode, entry.window.is_none()) {
@@ -86,7 +96,7 @@ pub(super) fn open(device: &Device, mode: ConnectionMode, cx: &mut App) -> Optio
 }
 
 impl Ticket {
-    pub(super) fn finish(self, opened: Option<&(AnyWindowHandle, Entity<Remote>)>, cx: &mut App) {
+    fn finish(self, opened: Option<&(AnyWindowHandle, Entity<Remote>)>, cx: &mut App) {
         cx.global_mut::<Sessions>().0.retain_mut(|entry| {
             if !Rc::ptr_eq(&entry.target, &self.0) {
                 return true;
@@ -95,6 +105,28 @@ impl Ticket {
             entry.window.is_some()
         });
     }
+}
+
+/// The hub and a live desktop both launch the same file window. Reserve
+/// its target before awaiting the native window on either route.
+pub(super) fn launch(
+    launch: SessionLaunch,
+    controller: Arc<Controller>,
+    workspace: Entity<Workspace>,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    let Some(ticket) = open(&launch.device, launch.mode, cx) else {
+        return Task::ready(Ok(()));
+    };
+    let title = launch.window_title();
+    let task = open_glass(window(&title, 1120., 720., cx), cx, move |window, cx| {
+        cx.new(|cx| Remote::new(launch, controller, workspace, window, cx))
+    });
+    cx.spawn(async move |cx| {
+        let result = task.await;
+        cx.update(|cx| ticket.finish(result.as_ref().ok(), cx));
+        result.map(drop)
+    })
 }
 
 #[test]
@@ -112,6 +144,14 @@ fn sessions_do_not_cross_role_or_relay_boundaries() {
     };
     assert!(t.matches(&device, ConnectionMode::Control, true));
     assert!(!t.matches(&device, ConnectionMode::Watch, true));
+    assert!(!t.matches(&device, ConnectionMode::Files, true));
+    assert!(!t.matches(&device, ConnectionMode::Files, false));
+    t.mode = ConnectionMode::Files;
+    assert!(t.matches(&device, ConnectionMode::Files, true));
+    assert!(t.matches(&device, ConnectionMode::Files, false));
+    assert!(!t.matches(&device, ConnectionMode::Control, true));
+    assert!(!t.matches(&device, ConnectionMode::Control, false));
+    t.mode = ConnectionMode::Control;
     assert!(t.matches(&device, ConnectionMode::Watch, false));
     device.host_key = Some("ab".repeat(32));
     assert!(!t.matches(&device, ConnectionMode::Control, true));

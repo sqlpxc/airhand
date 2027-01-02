@@ -237,12 +237,18 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>, session_id: u64) -> Resu
         },
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
+            #[cfg(any(windows, target_os = "macos"))]
+            if admitted.mode == SessionMode::Files {
+                return Either::Right(Either::Right(super::file_manager::FileSession::new(
+                    session_id, senders, identity,
+                )));
+            }
             if admitted.mode == SessionMode::Terminal {
-                return Either::Right(super::terminal::TerminalSession::new(
-                    session_id,
-                    senders.out,
-                    identity,
-                ));
+                let terminal =
+                    super::terminal::TerminalSession::new(session_id, senders.out, identity);
+                #[cfg(any(windows, target_os = "macos"))]
+                let terminal = Either::Left(terminal);
+                return Either::Right(terminal);
             }
             #[cfg(windows)]
             if admitted.mode == SessionMode::Application {

@@ -940,6 +940,7 @@ mod tests {
             kick: kick.subscribe(),
             direct: None,
             file_limit: None,
+            manager_limit: None,
         };
         let mut calls = Vec::new();
         let mut handle = |_: &Admitted, action| {

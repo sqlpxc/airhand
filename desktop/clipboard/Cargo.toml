@@ -13,12 +13,18 @@ png = "0.18"
 tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 tracing = "0.1"
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+sha2 = "0.10"
+tempfile = "3"
+
 [target.'cfg(windows)'.dependencies]
+airhand-paths.workspace = true
+anyhow = "1"
 clipboard-win = "5"
 # #[implement] for the OLE virtual files' IDataObject and IStream.
 windows-core = "0.62"
 windows = { version = "0.62", features = [
-    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem",
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_Security",
     "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange",
     "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Threading",
     "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging",

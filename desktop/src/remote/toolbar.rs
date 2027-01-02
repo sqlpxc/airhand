@@ -136,6 +136,8 @@ pub(super) enum Panel {
     Quality,
     Keyboard,
     Mouse,
+    #[cfg(any(windows, target_os = "macos"))]
+    Files,
     More,
     Performance,
     FrameDetails,
@@ -602,6 +604,10 @@ impl Remote {
         if self.dock.panel == Some(Panel::More) && !self.panel_allowed(Panel::More) {
             self.switch_panel(w);
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.dock.panel == Some(Panel::Files) && !self.panel_allowed(Panel::Files) {
+            self.switch_panel(w);
+        }
         let toolbar = self.dock.toolbar;
         let handle = !self.expanded();
         if handle {
@@ -813,6 +819,15 @@ impl Remote {
                     mouse_title,
                     mouse_label,
                     92.,
+                ),
+                #[cfg(any(windows, target_os = "macos"))]
+                (
+                    Panel::Files,
+                    "file-transfer",
+                    "arrow-right-left",
+                    tr("文件传输", "File transfer"),
+                    tr("文件", "Files"),
+                    80.,
                 ),
                 (
                     Panel::More,

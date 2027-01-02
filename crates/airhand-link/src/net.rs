@@ -263,6 +263,7 @@ pub struct Signal {
     pub recv: RecvStream,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    pub manager_limit: Option<u64>,
     /// 连服务器的 endpoint：直连也用它（同一个 socket，见模块说明的"直连"）
     pub endpoint: Endpoint,
     /// 从这个 socket 发打洞包
@@ -550,6 +551,7 @@ async fn handshake(
         send,
         recv,
         file_limit: resp.file_limit,
+        manager_limit: resp.manager_limit,
         endpoint,
         punch,
     })

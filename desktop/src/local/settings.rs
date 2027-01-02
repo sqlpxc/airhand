@@ -122,10 +122,34 @@ impl Local {
             card = card.child(self.toggle(
                 tr("仅允许观看", "Allow viewing only"),
                 tr(
-                    "对方只能看画面、听声音，不能操作本机或同步剪贴板。开启后立即结束远程终端、应用和扩展屏会话。",
-                    "Allow video and audio, but block remote input and clipboard sync. Turning this on ends all terminals, remote apps and wireless display sessions.",
+                    "对方只能看画面、听声音，不能操作本机或同步剪贴板。开启后立即结束文件管理、远程终端、应用和扩展屏会话。",
+                    "Allow video and audio, but block remote input and clipboard sync. This ends all file manager, terminal, remote app and wireless display sessions.",
                 ),
                 view, true, Action::SetViewOnly { on: !view }, cx,
+            ));
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(allowed) = h.remote_files {
+            shown = true;
+            let restricted = h.view_only != Some(false);
+            let hint = if restricted {
+                tr(
+                    "仅观看模式下不能使用文件管理器。解除限制后恢复原设置。",
+                    "The file manager is unavailable in view-only mode. Your previous setting will apply when you allow control.",
+                )
+            } else {
+                tr(
+                    "已配对设备可访问本机常用文件夹、双向传输文件、新建文件夹和重命名。关闭后立即结束文件管理器会话，不影响远程桌面复制粘贴。",
+                    "Paired devices can browse shared folders, transfer files, create folders and rename items. Turning this off ends file manager sessions and leaves desktop copy and paste unchanged.",
+                )
+            };
+            card = card.child(self.toggle(
+                tr("允许文件管理器", "Allow file manager"),
+                hint,
+                !restricted && allowed,
+                !restricted && !self.pending(Field::View),
+                Action::SetRemoteFiles { on: !allowed },
+                cx,
             ));
         }
         if let Some(allowed) = h.remote_terminal {

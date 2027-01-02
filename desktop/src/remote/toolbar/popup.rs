@@ -131,6 +131,8 @@ impl Page {
             }
             Self::Panel(Panel::Keyboard) => (keys.title(), width(404., 440.)),
             Self::Panel(Panel::Mouse) => (tr("鼠标模式", "Mouse mode"), width(256., 308.)),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Panel(Panel::Files) => (tr("文件传输", "File transfer"), width(350., 398.)),
             Self::Panel(Panel::Performance) => {
                 (tr("网络与性能", "Network & performance"), width(384., 440.))
             }
@@ -164,6 +166,8 @@ impl Remote {
             Panel::Mouse => {
                 self.access.desktop_control(self.launch.mode, self.platform) && self.interactive()
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            Panel::Files => self.files_available(),
             Panel::More => {
                 video
                     && (self.in_control_mode()
@@ -356,6 +360,8 @@ impl Remote {
             Page::Panel(Panel::Quality) => body.child(self.quality_panel(sid, cx)),
             Page::Panel(Panel::Keyboard) => body.child(self.keyboard_panel(sid, w, cx)),
             Page::Panel(Panel::Mouse) => body.child(self.mouse_panel(sid, cx)),
+            #[cfg(any(windows, target_os = "macos"))]
+            Page::Panel(Panel::Files) => body.child(self.files_panel(sid, cx)),
             Page::Panel(Panel::Performance) => body.child(self.performance.panel(cx)),
             Page::Panel(Panel::FrameDetails) => {
                 body.child(self.performance.details(self.encoder.as_deref()))

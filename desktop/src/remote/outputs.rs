@@ -6,7 +6,7 @@ use airhand_proto::session::CameraState;
 impl Remote {
     pub(super) fn refresh_visibility(&mut self, joined: Option<u8>) {
         let Some(sid) = self.sid() else { return };
-        if self.terminal.is_some() {
+        if !self.launch.mode.has_video() {
             return;
         }
         let pause = !self.visible && !self.media.upgrade().is_some_and(|m| m.has_output());

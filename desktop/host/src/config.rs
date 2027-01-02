@@ -13,7 +13,7 @@
 //!   `[lan]` 独立设置 `enabled`（默认关闭）和 `port`（默认 UDP 4434），有自己的身份和配对记录，没有控制码。
 //!   整台机器共用的设置（见 [`Settings`]）包括
 //!   Windows 上的开机自动启动（macOS 上是登录时自动启动的记录，见 `autostart_default_pending`），
-//!   结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
+//!   结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、允许文件管理器（`remote_files`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
 //!   更新通道、加速源和自动检查（`update_channel`、`update_proxy`、`check_updates`，见 [`airhand_updater`]）。主窗口大小和防窥图片另存。配置文件位置（见 [`path`]）：
 //!   * Windows：系统服务使用 ProgramData 下的 `Airhand/host`，托盘只能通过管道修改。
 //!     普通用户使用 LocalAppData 下的 `Airhand/host`，不写安装目录。
@@ -191,6 +191,8 @@ pub struct Settings {
     /// 允许远程终端（`remote_terminal`，被控端，见 `runtime::terminal`）。模板里没有它：在托盘菜单里切换时写入
     /// （[`save_remote_terminal`]，马上生效）
     pub remote_terminal: bool,
+    /// 独立的文件管理会话，与桌面剪贴板同步分开管理。
+    pub remote_files: bool,
     /// 本机仅允许观看。优先于远程终端等单项授权。
     pub host_view_only: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
@@ -235,6 +237,7 @@ impl Default for Settings {
             virtual_display_gpu: None,
             lock_on_end: false,
             remote_terminal: true,
+            remote_files: true,
             host_view_only: false,
             terminal_shell: None,
             prevent_sleep: false,
@@ -337,6 +340,9 @@ fn settings_from_doc(doc: &DocumentMut) -> Settings {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("remote_files").and_then(|v| v.as_bool()) {
+        s.remote_files = v;
     }
     if let Some(v) = doc.get("host_view_only").and_then(Item::as_bool) {
         s.host_view_only = v;
@@ -747,6 +753,24 @@ fn put_host_view_only(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 仅允许观看本机：禁止远程操作、剪贴板同步、远程终端、应用和扩展屏。\n",
             "# View only: block remote input, clipboard sync, terminals, apps and wireless displays.\n"
+        )
+    });
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn save_remote_files(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_remote_files(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn put_remote_files(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "remote_files", toml_edit::value(on), || {
+        tr!(
+            "# 允许已配对设备通过文件管理器访问本机常用文件夹。桌面剪贴板同步单独设置。\n",
+            "# Allow paired devices to access shared folders in the file manager. Desktop clipboard sync is separate.\n"
         )
     });
 }

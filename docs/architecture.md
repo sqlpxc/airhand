@@ -388,6 +388,16 @@ With **A/V sync** turned on (speaker menu in the toolbar):
 
 The delay from painting to the Canvas to the pixels lighting up is estimated at 8 ms (not measured with a camera).
 
+## Standalone file sessions
+
+The native manager requests `SessionMode::Files` (6) during the handshake. The host must allow control and file management. Directory operations start after handshake confirmation. An unsupported mode fails without falling back to desktop control. Disabling file management, revoking pairing or enforcing view-only access ends the session.
+
+`FileMsg::Manager` shares the ordered bulk lane with file offers. A request ID identifies each operation and an offer ID binds the selection. Listings are paginated. The host pulls uploads and acknowledges publication. The controller checks download names against the selection and releases the offer after saving. The initial listing request and reply negotiate the optional feature version and relay budgets. Older peers keep the original batch limit.
+
+Frames still carry up to 256 KiB. When both endpoints advertise `auto_segment`, the smaller `ServerHello.file_limit` determines the payload per stream. Zero disables relaying. Separate batch budgets also use the smaller value. The relay accounts for framing overhead with `wire_size`. When both peers advertise `stream_extensions`, the receiver can request a direct stream to EOF. If the sender has lost the direct route, it rejects that request and the receiver retries with bounded ranges at the consumed offset. Older peers keep fixed segment boundaries. Every range and retry has a fresh fetch ID. Reads resume from the number of bytes already on disk. The sender samples QUIC RTT, congestion events and packet loss to pace file writes.
+
+Checkpoints bind the authenticated peer, a random task ID, direction, destination folder and selection. The receiver reads back each staged file and compares its SHA-256 digest to the source before publishing. Receipts prevent duplicate top-level items after a lost acknowledgement. The first directory reply carries an opaque `resume_scope` bound to the host process, profile and Windows logon. Replaying a write requires the original peer, the same scope and a live checkpoint. The sender checks the complete upload snapshot before reoffering it and the receiver compares previously listed trees. Cancelling a suspended transfer discards its partial data by task and folder. Only increasing source byte counts in `HashProgress` reset the 30-minute idle timeout. Create and rename operations are never replayed.
+
 ## Files on the clipboard
 
 Copy files or folders on one side and paste them on the other, in either direction. **Copying only sends a list; the contents travel when you paste**: copying a huge folder doesn't start a transfer, and nothing is sent unless you paste. The protocol is in `airhand_proto::files`, and the implementation shared by both ends is in `airhand_link::files` (one `Files` per session; host and controller can both give and take). It follows the clipboard sync switch: when the controller turns sync off, files aren't synced either.

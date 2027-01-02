@@ -221,6 +221,8 @@ pub struct HostStatus {
     pub prevent_sleep: Option<bool>,
     /// 允许远程终端（见 `runtime::terminal`）。`None`：还没收到被控端的设置。
     pub remote_terminal: Option<bool>,
+    #[serde(default)]
+    pub remote_files: Option<bool>,
     pub view_only: Option<bool>,
     /// 本机仍在运行的终端（包含没有控制端连着的）。不包含输出和接回凭证。
     pub terminals: Vec<LocalTerm>,
@@ -268,6 +270,8 @@ pub struct Controller {
     pub safety: Option<String>,
     /// 开的是远程终端（不看画面，见 `runtime::terminal`）
     pub terminal: bool,
+    #[serde(default)]
+    pub files: bool,
     pub application: bool,
     pub extension: bool,
     pub view_only: bool,
@@ -368,6 +372,7 @@ pub struct HostView {
     pub autostart: Option<AutostartView>,
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
+    pub remote_files: Option<bool>,
     pub view_only: Option<bool>,
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
@@ -398,6 +403,7 @@ pub struct ControllerView {
     pub ip: String,
     pub safety: Option<String>,
     pub terminal: bool,
+    pub files: bool,
     pub application: bool,
     pub extension: bool,
     pub view_only: bool,
@@ -472,6 +478,7 @@ impl HostView {
                     ip: c.peer.ip.to_string(),
                     safety: c.safety.as_ref().filter(|_| st.ready(&c.relay)).cloned(),
                     terminal: c.terminal,
+                    files: c.files,
                     application: c.application,
                     extension: c.extension,
                     view_only: c.view_only,
@@ -480,6 +487,7 @@ impl HostView {
             autostart: autostart(st),
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
+            remote_files: h.remote_files,
             view_only: h.view_only,
             #[cfg(target_os = "linux")]
             wayland_mode: crate::runtime::wayland::active().then(crate::config::wayland::current),
@@ -651,6 +659,7 @@ mod tests {
             },
             safety: Some("123 456".into()),
             terminal: false,
+            files: false,
             application: false,
             extension: false,
             view_only: true,
@@ -785,6 +794,7 @@ mod tests {
     fn ipc_requires_the_relay_list_and_keeps_sessions_flat() {
         let mut host = HostStatus {
             relays: vec![relay(A), relay(B)],
+            remote_files: Some(false),
             controllers: vec![Controller {
                 relay: B.to_owned(),
                 session_id: 7,
@@ -794,6 +804,7 @@ mod tests {
                 },
                 safety: Some("123 456".into()),
                 terminal: false,
+                files: true,
                 application: false,
                 extension: false,
                 view_only: true,
@@ -816,6 +827,8 @@ mod tests {
         };
         let view = HostView::of(&app);
         assert_eq!(view.controllers[0].relay, B);
+        assert_eq!(view.remote_files, Some(false));
+        assert!(view.controllers[0].files);
         assert!(view.controllers[0].safety.is_none());
         app.host.relays[1].server = ServerState::Connected;
         assert_eq!(

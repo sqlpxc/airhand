@@ -26,6 +26,8 @@ pub struct DesktopGate {
     pairing: Pairing,
     unsaved: Arc<AtomicBool>,
     hub: StatusHub,
+    #[cfg(any(windows, target_os = "macos"))]
+    file_revoked: watch::Sender<()>,
 }
 
 /// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
@@ -115,6 +117,8 @@ impl DesktopGate {
             pairing,
             unsaved,
             hub,
+            #[cfg(any(windows, target_os = "macos"))]
+            file_revoked: watch::channel(()).0,
         })
     }
 
@@ -166,11 +170,20 @@ impl DesktopGate {
     /// 忘掉所有配对过的控制端（托盘菜单）：它们下次要重新输入配对码
     pub fn forget_paired(&self) {
         self.pairing.forget();
+        #[cfg(any(windows, target_os = "macos"))]
+        self.file_revoked.send_replace(());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn file_revocation(&self) -> watch::Receiver<()> {
+        self.file_revoked.subscribe()
     }
 
     /// 更换控制码：配对码也换一个，配对过的控制端全部忘掉
     pub fn reset(&self) {
         self.pairing.reset();
+        #[cfg(any(windows, target_os = "macos"))]
+        self.file_revoked.send_replace(());
     }
 
     pub(super) fn view_only_enabled() -> bool {
@@ -216,6 +229,7 @@ impl DesktopGate {
                 },
                 safety: Some(a.safety.clone()),
                 terminal: a.mode == SessionMode::Terminal,
+                files: a.mode == SessionMode::Files,
                 application: a.mode == SessionMode::Application,
                 extension: matches!(a.mode, SessionMode::Extension { .. }),
                 view_only: a.mode == SessionMode::ViewOnly,
@@ -244,6 +258,11 @@ impl Gate for DesktopGate {
     /// 远程终端：本机用户没关掉就提供（见 `runtime::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn file_manager(&self) -> bool {
+        !Self::view_only_enabled() && super::file_access::allowed()
     }
 
     fn extension(&self) -> bool {
@@ -304,7 +323,11 @@ mod tests {
                 assert!(gate.begin_pairing().unwrap().complete(key, "PC"));
                 let previous = std::fs::read(path).unwrap();
                 std::fs::write(path, "invalid = [").unwrap();
+                #[cfg(any(windows, target_os = "macos"))]
+                let revoked = gate.file_revocation();
                 gate.forget_paired();
+                #[cfg(any(windows, target_os = "macos"))]
+                assert!(revoked.has_changed().unwrap());
                 assert!(!gate.is_known(&key));
                 assert!(hub.borrow().host.relays[0].pairing_unsaved);
                 gate.new_pairing_code();

@@ -70,7 +70,7 @@ impl Remote {
     }
 
     pub(super) fn set_screens(&mut self, next: DisplayMap, window: &mut Window) {
-        if self.terminal.is_some() || self.launch.mode == ConnectionMode::Application {
+        if !self.launch.mode.has_video() || self.launch.mode == ConnectionMode::Application {
             return;
         }
         if self.screens.bindings != next.bindings {

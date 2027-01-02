@@ -4,6 +4,8 @@ mod app;
 #[cfg(windows)]
 mod components;
 mod controller;
+#[cfg(any(windows, target_os = "macos"))]
+mod file_manager;
 mod gaming;
 mod hub;
 mod input;

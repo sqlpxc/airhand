@@ -175,6 +175,7 @@ async fn exercise_session() -> (HostStreams, Established) {
             kick: kick.subscribe(),
             direct: None,
             file_limit: None,
+            manager_limit: None,
         };
         let (host, control) = tokio::join!(
             HostStreams::open(&inc, 2, 2, &gate),

@@ -118,6 +118,10 @@ pub struct ServerHello {
     /// 仅回答 Role::Observe：这个 QUIC 连接自己的来源地址。
     #[n(2)]
     pub observed: Option<SocketAddr>,
+    /// Optional larger batch budget for negotiated, segmented file-manager
+    /// sessions. Each stream is still subject to file_limit.
+    #[n(3)]
+    pub manager_limit: Option<u64>,
 }
 
 impl ServerHello {
@@ -126,6 +130,7 @@ impl ServerHello {
             version: SIGNAL_VERSION,
             file_limit,
             observed: None,
+            manager_limit: None,
         }
     }
 }

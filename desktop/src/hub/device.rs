@@ -15,6 +15,7 @@ fn mode_icon(mode: ConnectionMode) -> &'static str {
     match mode {
         ConnectionMode::Control => "mouse-pointer",
         ConnectionMode::Watch => "eye",
+        ConnectionMode::Files => "folder-open",
         ConnectionMode::Terminal => "square-terminal",
         ConnectionMode::Application => "app-window",
         ConnectionMode::Extend => "screen-share",
@@ -30,6 +31,10 @@ fn mode_hint(mode: ConnectionMode) -> &'static str {
         ConnectionMode::Watch => tr(
             "只看画面和听声音，不发送键鼠操作。",
             "Watch and listen without sending input.",
+        ),
+        ConnectionMode::Files => tr(
+            "浏览两台电脑上的文件并双向传输，无需共享屏幕。",
+            "Browse and transfer files between computers without sharing the screen.",
         ),
         ConnectionMode::Terminal => tr(
             "打开远程命令行。可在同一窗口新建多个终端标签，断开后程序继续运行。",
@@ -135,8 +140,20 @@ impl Hub {
             .and_then(|(server, code)| launch::find_device(&profile.devices, server, &code));
         let mode = self.manual_mode;
         let quick_key = self.quick_key.clone();
-        let mut modes = row().w_full().gap(px(10.));
-        for option in ConnectionMode::ALL {
+        // Keep all six modes legible in a narrow window, including the
+        // longer English labels and the selection check mark.
+        let narrow = !self.collapsed && w.viewport_size().width < px(1020.);
+        let mut modes = if cfg!(any(windows, target_os = "macos")) && narrow {
+            div().grid().grid_cols(3)
+        } else {
+            row()
+        }
+        .w_full()
+        .gap(px(10.));
+        for option in ConnectionMode::ALL
+            .into_iter()
+            .filter(|mode| mode.offered(""))
+        {
             let glyph = mode_icon(option);
             let selected = option == mode;
             let entry = column()
@@ -179,8 +196,7 @@ impl Hub {
                     this.notice = None;
                     if option == ConnectionMode::Extend {
                         this.options = Options::Display;
-                    } else if this.options == Options::Display || option == ConnectionMode::Terminal
-                    {
+                    } else if this.options == Options::Display || !option.has_video() {
                         this.options = Options::Connection;
                     }
                     cx.focus_view(&this.code, w);
@@ -333,7 +349,12 @@ impl Hub {
                     .children(self.quick_relay(cx)),
             )
             .child(connect)
-            .child(self.preference_panel(None, w, cx))
+            .child(if mode == ConnectionMode::Files {
+                section("network", tr("网络路径", "Network route"))
+                    .child(self.route_options(self.manual_preferences, cx))
+            } else {
+                self.preference_panel(None, w, cx)
+            })
     }
 
     fn actions(&self, cx: &mut Context<Self>) -> Div {

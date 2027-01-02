@@ -494,11 +494,16 @@ fn controller_row(device: &ControllerView, cx: &App) -> Div {
     let mut badges = row().flex_wrap().gap_1();
     for (shown, label) in [
         (device.terminal, tr("终端", "Terminal")),
+        (device.files, tr("文件传输", "Files")),
         (device.application, tr("远程应用", "Remote app")),
         (device.extension, tr("扩展屏", "Wireless display")),
         (device.view_only, tr("仅观看", "View only")),
         (
-            !device.terminal && !device.application && !device.extension && !device.view_only,
+            !device.terminal
+                && !device.files
+                && !device.application
+                && !device.extension
+                && !device.view_only,
             tr("远程控制", "Control"),
         ),
     ] {

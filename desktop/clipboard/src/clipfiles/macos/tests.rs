@@ -10,8 +10,8 @@ use airhand_proto::files::{FileEntry, FileKind};
 use tempfile::{TempDir, tempdir};
 use tokio::sync::oneshot;
 
-use super::super::staging::{Stage, Storage, receive, recover};
-use super::save;
+use super::{Stage, Storage, receive, recover};
+use crate::clipfiles::receive::transfer::save;
 
 fn profile() -> (TempDir, Storage) {
     let root = tempdir().unwrap();
@@ -72,6 +72,7 @@ async fn saves_a_tree_without_overwriting_or_following_links() {
                 f.write_all(path.join("/").as_bytes())?;
                 Ok(())
             },
+            |_| {},
         )
         .await
     })
@@ -109,6 +110,7 @@ async fn invalid_listing_discards_current_tree_and_keeps_completed_items() {
             stage,
             async |_| Ok(vec![entry(&["..", "outside"], FileKind::File)]),
             async |_, _, _| Ok(()),
+            |_| {},
         )
         .await
     })

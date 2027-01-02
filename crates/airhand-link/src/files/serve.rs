@@ -22,8 +22,11 @@ use tokio::sync::{OnceCell, Semaphore, watch};
 use tokio::task::AbortHandle;
 use tracing::debug;
 
+use super::send::{SendState, Tracking};
 use super::{Inner, Provider, RemoteFile, RemoteOffer, matches_offered_root};
 use crate::lanes::open_lane;
+
+mod pacing;
 
 /// 最多留着这么多个本端的公告（最新的和之前的：对方可能还在从之前的那个复制）
 const KEEP_OFFERS: usize = 2;
@@ -42,6 +45,23 @@ pub(super) struct Local {
     /// 最近一次取用的编号（必须递增，见 `airhand_proto::files`）
     last_fetch: Option<u32>,
     serving: HashMap<u32, Serving>,
+    /// Shared across ranges (and simultaneous reads) on this manager session.
+    pacer: Option<Arc<Mutex<pacing::Pacer>>>,
+}
+
+/// A normal request keeps its negotiated EOF even if the route changes.
+/// An explicitly direct request instead runs to EOF and may never use relay.
+pub(super) fn range_end(inner: &Inner, offset: u64, size: u64) -> u64 {
+    match inner.segment_limit() {
+        Some(n) if n > 0 => offset.saturating_add(n).min(size),
+        _ => size,
+    }
+}
+
+/// Additional application pacing in bytes per second, when active.
+pub(super) fn rate_limit(inner: &Inner) -> Option<u64> {
+    let pacer = inner.local.lock().unwrap().pacer.clone()?;
+    pacer.lock().unwrap().rate_limit()
 }
 
 /// A forwarded selection is never interpreted as a path on the controller.
@@ -54,14 +74,15 @@ pub(super) enum Source {
 /// 本端的一个公告
 pub(super) struct Offer {
     clip: u32,
-    source: Source,
+    pub(super) source: Source,
+    tracking: Option<Tracking>,
     items: Vec<FileEntry>,
     /// 整个公告不超过中转的上限（第一次要经中转发时才算，见模块说明）
     relay_ok: OnceCell<bool>,
     /// 列过的树（分页时接着用）
     trees: Mutex<VecDeque<Tree>>,
     listings: Arc<Semaphore>,
-    revoked: watch::Sender<bool>,
+    pub(super) revoked: watch::Sender<bool>,
     // Only allocated for forwarding: keep metadata that B actually offered,
     // independently of the last few directory pages in the listing cache.
     forwarded: Option<tokio::sync::Mutex<ForwardIndex>>,
@@ -99,6 +120,7 @@ type Tree = (Vec<String>, bool, Arc<Vec<FileEntry>>);
 
 /// 正在给的一次取用
 struct Serving {
+    clip: u32,
     credit: watch::Sender<u64>,
     cancel: watch::Sender<bool>,
     task: AbortHandle,
@@ -113,9 +135,15 @@ pub(super) struct Request {
     pub size: u64,
     pub mtime: Option<u64>,
     pub until: u64,
+    pub direct: bool,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, source: Source, png: bool) -> Option<u32> {
+pub(super) fn offer(
+    inner: &Arc<Inner>,
+    source: Source,
+    png: bool,
+    tracking: Option<Tracking>,
+) -> Option<u32> {
     if inner.is_closed() {
         return None;
     }
@@ -123,6 +151,11 @@ pub(super) fn offer(inner: &Arc<Inner>, source: Source, png: bool) -> Option<u32
         Source::Local(provider) => provider.items(),
         Source::Forward(copy) => copy.items().to_vec(),
     };
+    if inner.manager.get().is_some()
+        && (items.len() > MAX_OFFER || encoded_len(&items) > airhand_proto::MAX_BULK_MSG / 2)
+    {
+        return None;
+    }
     items.truncate(MAX_OFFER);
     // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
     let budget = airhand_proto::MAX_BULK_MSG / 2;
@@ -137,12 +170,16 @@ pub(super) fn offer(inner: &Arc<Inner>, source: Source, png: bool) -> Option<u32
         if inner.is_closed() {
             return None;
         }
+        // A new local copy replaces the panel's selection. Don't leave
+        // a hidden file grant in the ordinary clipboard's two-offer cache.
+        revoke_send(inner, &mut l, None);
         l.next_clip = l.next_clip.wrapping_add(1).max(1);
         let clip = l.next_clip;
         l.offers.push_back(Arc::new(Offer {
             clip,
             forwarded: matches!(source, Source::Forward(_)).then(Default::default),
             source,
+            tracking: tracking.clone(),
             items: items.clone(),
             relay_ok: OnceCell::new(),
             trees: Mutex::default(),
@@ -151,14 +188,24 @@ pub(super) fn offer(inner: &Arc<Inner>, source: Source, png: bool) -> Option<u32
         }));
         while l.offers.len() > KEEP_OFFERS {
             if let Some(old) = l.offers.pop_front() {
-                old.revoked.send_replace(true);
+                old.revoke();
             }
         }
         inner.pending.send_replace(Some(clip));
         clip
     };
     debug!(clip, items = items.len(), "offering clipboard files");
-    inner.send(FileMsg::Offer { clip, items, png });
+    let message = FileMsg::Offer { clip, items, png };
+    if tracking.is_some() || inner.manager.get().is_some() {
+        // A deferred retry could overwrite another copy after cancellation.
+        // The picker can report a full queue and let the user explicitly retry.
+        if !inner.peer.send(message) {
+            revoke_clip(inner, clip);
+            return None;
+        }
+    } else {
+        inner.send(message);
+    }
     Some(clip)
 }
 
@@ -173,11 +220,68 @@ pub(super) fn encoded_len(items: &[FileEntry]) -> usize {
 }
 
 pub(super) fn withdraw(inner: &Arc<Inner>) {
+    let mut local = inner.local.lock().unwrap();
+    revoke_send(inner, &mut local, None);
     inner.pending.send_replace(None);
 }
 
+/// The remote clipboard now contains something else. A paste already in
+/// progress may keep pulling, but a waiting offer is no longer actionable.
+pub(super) fn supersede_pending(inner: &Inner) {
+    let mut local = inner.local.lock().unwrap();
+    if local
+        .offers
+        .back()
+        .and_then(|o| o.tracking.as_ref())
+        .is_some_and(|t| t.lock().unwrap().progress().state == SendState::Waiting)
+    {
+        revoke_send(inner, &mut local, None);
+    }
+}
+
+pub(super) fn cancel_send(inner: &Inner, tracking: &Tracking) {
+    revoke_send(inner, &mut inner.local.lock().unwrap(), Some(tracking));
+}
+
+fn revoke_send(inner: &Inner, local: &mut Local, expected: Option<&Tracking>) {
+    let Some(index) = local.offers.iter().position(|o| {
+        o.tracking
+            .as_ref()
+            .is_some_and(|t| expected.is_none_or(|e| Arc::ptr_eq(t, e)))
+    }) else {
+        return;
+    };
+    remove_offer(inner, local, index);
+}
+
+pub(super) fn revoke_clip(inner: &Inner, clip: u32) {
+    let mut local = inner.local.lock().unwrap();
+    if let Some(index) = local.offers.iter().position(|o| o.clip == clip) {
+        remove_offer(inner, &mut local, index);
+    }
+}
+
+fn remove_offer(inner: &Inner, local: &mut Local, index: usize) {
+    let offer = local.offers.remove(index).unwrap();
+    offer.revoke();
+    inner.pending.send_if_modified(|pending| {
+        if *pending != Some(offer.clip) {
+            return false;
+        }
+        *pending = None;
+        true
+    });
+    local.serving.retain(|&fetch, task| {
+        if task.clip != offer.clip {
+            return true;
+        }
+        task.stop(inner, fetch);
+        false
+    });
+}
+
 /// 在仍保留的公告里找允许这次列目录或读文件的顶层项。
-fn find(
+pub(super) fn find(
     inner: &Inner,
     clip: u32,
     path: &[String],
@@ -223,7 +327,7 @@ pub(super) fn list(
         let mut revoked = offer.revoked.subscribe();
         let tree = tokio::select! {
             biased;
-            _ = revoked.wait_for(|v| *v) => return,
+            _ = revoked.wait_for(|v| *v) => return inner.send(listing_error(req, FileError::Expired)),
             result = offer.tree(&path, recursive) => result,
         };
         if !inner
@@ -232,9 +336,9 @@ pub(super) fn list(
             .unwrap()
             .offers
             .iter()
-            .any(|o| o.clip == clip)
+            .any(|o| Arc::ptr_eq(o, &offer))
         {
-            return;
+            return inner.send(listing_error(req, FileError::Expired));
         }
         let msg = match tree {
             Ok(all) => page(req, &all, cursor as usize),
@@ -278,6 +382,13 @@ fn page(req: u32, all: &[FileEntry], cursor: usize) -> FileMsg {
 }
 
 impl Offer {
+    fn revoke(&self) {
+        self.revoked.send_replace(true);
+        if let Some(tracking) = &self.tracking {
+            tracking.lock().unwrap().revoke();
+        }
+    }
+
     /// Ask the source for the whole tree in pages, not one RTT per folder.
     async fn tree(
         &self,
@@ -347,7 +458,7 @@ impl Offer {
 
     /// Each hop enforces its own whole-offer limit. Concurrent file reads
     /// share one size check; directory metadata is reused on the forwarding hop.
-    async fn within(&self, limit: u64) -> Result<bool, FileError> {
+    pub(super) async fn within(&self, limit: u64) -> Result<bool, FileError> {
         self.relay_ok
             .get_or_try_init(|| async {
                 let mut remaining = limit;
@@ -440,15 +551,19 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
             }
         }
         let offer = find(inner, req.clip, &req.path, FileKind::File)?;
-        if req.offset > req.size {
+        if req.offset > req.size || (req.direct && !inner.stream_extensions()) {
             return Err(FileError::Invalid);
         }
         let (credit, credit_rx) = watch::channel(req.until);
         let (cancel, cancel_rx) = watch::channel(false);
         // 拿着锁开任务、登记：任务结束时才删得掉自己（很快就结束的任务不会留下一个删不掉的登记）
         let mut l = inner.local.lock().unwrap();
-        if !l.offers.iter().any(|o| o.clip == req.clip) {
+        if !l.offers.iter().any(|o| Arc::ptr_eq(o, &offer)) {
             return Err(FileError::Expired);
+        }
+        let clip = req.clip;
+        if let Some(t) = &offer.tracking {
+            t.lock().unwrap().start();
         }
         let task = inner
             .rt
@@ -456,6 +571,7 @@ pub(super) fn fetch(inner: &Arc<Inner>, req: Request) {
         l.serving.insert(
             fetch,
             Serving {
+                clip,
                 credit,
                 cancel,
                 task: task.abort_handle(),
@@ -493,11 +609,10 @@ pub(super) fn cancel(inner: &Inner, fetch: u32) {
     }
 }
 
-pub(super) fn close(inner: &Inner) {
-    let mut l = inner.local.lock().unwrap();
-    for (fetch, s) in l.serving.drain() {
-        s.cancel.send_replace(true);
-        s.task.abort();
+impl Serving {
+    fn stop(&self, inner: &Inner, fetch: u32) {
+        self.cancel.send_replace(true);
+        self.task.abort();
         if !*inner.closed.borrow() {
             // A reader can be waiting for the first byte, before any QUIC
             // stream exists to reset. Only send the id and terminal status.
@@ -507,8 +622,15 @@ pub(super) fn close(inner: &Inner) {
             });
         }
     }
+}
+
+pub(super) fn close(inner: &Inner) {
+    let mut l = inner.local.lock().unwrap();
+    for (fetch, s) in l.serving.drain() {
+        s.stop(inner, fetch);
+    }
     for offer in l.offers.drain(..) {
-        offer.revoked.send_replace(true);
+        offer.revoke();
     }
 }
 
@@ -547,6 +669,23 @@ async fn serve_one(
         _ = cancel.wait_for(|c| *c) => Err(Stop::Cancelled),
     };
     let code = |c: u32| VarInt::from_u32(c);
+    let error = match &r {
+        Ok(()) => None,
+        // The manager's reader retries transient errors from its last
+        // position. Do not retire its upload grant ahead of that retry.
+        Err(Stop::Broken | Stop::Failed(FileError::Closed | FileError::Busy))
+            if inner.manager.get().is_some() =>
+        {
+            None
+        }
+        Err(Stop::Cancelled) => Some(SendState::Cancelled),
+        Err(Stop::Failed(e)) => Some(SendState::Failed(*e)),
+        Err(Stop::Stopped(c)) if *c == code(reset::RELAY_LIMIT) => {
+            Some(SendState::Failed(FileError::TooLarge))
+        }
+        Err(Stop::Stopped(_)) if inner.manager.get().is_some() => None,
+        Err(_) => Some(SendState::Failed(FileError::Closed)),
+    };
     match r {
         Ok(()) => debug!(fetch, "a clipboard file was sent"),
         Err(Stop::Cancelled) => {
@@ -574,10 +713,21 @@ async fn serve_one(
         Err(Stop::Stopped(_) | Stop::Broken) => {
             if let Some(s) = &mut stream {
                 let _ = s.reset(code(0));
+            } else {
+                // There is no stream id at the peer to observe a reset yet.
+                inner.send(FileMsg::Failed {
+                    fetch,
+                    error: FileError::Closed,
+                });
             }
         }
     }
-    inner.local.lock().unwrap().serving.remove(&fetch);
+    let mut local = inner.local.lock().unwrap();
+    if local.serving.remove(&fetch).is_some()
+        && let Some(t) = &offer.tracking
+    {
+        t.lock().unwrap().finished(error);
+    }
 }
 
 enum Reader {
@@ -689,38 +839,100 @@ async fn send_file(
         let active = transport.as_ref().ok_or(Stop::Cancelled)?;
         (active.paths.clone(), active.keys.sealer(req.fetch))
     };
-    // 直连通着就走直连；只能走中转时整个公告不能超过服务器的上限
-    let conn = match paths.direct() {
+    let end = if req.direct {
+        req.size
+    } else {
+        range_end(inner, req.offset, req.size)
+    };
+    let segmented = inner.segment_limit().is_some();
+    // The broker's byte budget on each stream and the host's whole-offer
+    // budget are independent. Neither a seek nor a retry resets the latter.
+    let conn = match paths.direct().filter(|conn| conn.close_reason().is_none()) {
         Some(direct) => direct,
+        // A direct request may exceed the stream cap. The reader will
+        // request a fresh bounded range at its last consumed offset.
+        None if req.direct => return Err(Stop::Broken),
         None => {
-            if let Some(limit) = inner.limit
-                && (req.size > limit || !offer.within(limit).await?)
-            {
-                return Err(FileError::TooLarge.into());
+            if !paths.is_lan() {
+                if inner
+                    .limit
+                    .is_some_and(|cap| cap == 0 || end - req.offset > cap)
+                {
+                    return Err(FileError::TooLarge.into());
+                }
+                if let Some(limit) = inner.batch_limit()
+                    && (req.size > limit || !offer.within(limit).await?)
+                {
+                    return Err(FileError::TooLarge.into());
+                }
             }
             paths.primary().clone()
         }
     };
+    let pacer = inner.manager.get().map(|_| {
+        inner
+            .local
+            .lock()
+            .unwrap()
+            .pacer
+            .get_or_insert_with(Default::default)
+            .clone()
+    });
     let s = stream.insert(
         open_lane(&conn, inner.session_id, SessionLane::File)
             .await
-            .map_err(|_| Stop::Broken)?,
+            .map_err(|_| {
+                paths.report_broken(&conn);
+                Stop::Broken
+            })?,
     );
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
     let mut pos = req.offset;
-    while pos < req.size {
+    if pos != 0
+        && pacer.is_some()
+        && let Some(t) = &offer.tracking
+    {
+        // Unlike clipboard previews the file manager seeks only to resume.
+        // The prefix tracker also handles retries starting before this point.
+        t.lock().unwrap().wrote(&req.path, 0, pos);
+    }
+    while pos < end {
         // 取的一方给了额度才发（见 airhand_proto::files 的"额度"）
+        // A segmented relay counts the framing overhead of ceil(len/CHUNK)
+        // packets. Don't emit a short non-final frame if a read grants just
+        // part of the next chunk. WINDOW is larger than two chunks.
+        let frame_size = (end - pos).min(CHUNK as u64);
+        let needed = if segmented { frame_size } else { 1 };
         let until = *credit
-            .wait_for(|u| *u > pos)
+            .wait_for(|u| *u >= pos + needed)
             .await
             .map_err(|_| Stop::Broken)?;
-        let n = (until - pos).min(CHUNK as u64).min(req.size - pos) as usize;
+        let n = (until - pos).min(frame_size) as usize;
         let (next, mut frame) = reader.frame(n).await?;
         reader = next;
         sealer
             .seal_frame(&mut frame)
             .map_err(|_| Stop::Failed(FileError::Io))?;
-        write(s, Bytes::from(frame)).await?;
+        let mut bytes = Bytes::from(frame);
+        if let Some(pacer) = &pacer {
+            // Slice the sealed frame, not the plaintext. This keeps both the
+            // authenticated framing and relay wire-size accounting unchanged.
+            while !bytes.is_empty() {
+                let (part, delay, report) = pacer.lock().unwrap().reserve(&conn, bytes.len());
+                if let Some(rate) = report {
+                    inner.report_rate(rate);
+                }
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                write(s, bytes.split_to(part)).await?;
+            }
+        } else {
+            write(s, bytes).await?;
+        }
+        if let Some(t) = &offer.tracking {
+            t.lock().unwrap().wrote(&req.path, pos, pos + n as u64);
+        }
         pos += n as u64;
     }
     s.finish().map_err(|_| Stop::Broken)?;

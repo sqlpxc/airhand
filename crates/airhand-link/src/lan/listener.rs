@@ -237,6 +237,7 @@ pub(crate) async fn listen<E, S, F>(
                         kick,
                         direct: None,
                         file_limit: None,
+                        manager_limit: None,
                     }).await;
                     // Dropping the last Connection immediately can discard an
                     // unacknowledged refusal (e.g. PairingRequired).

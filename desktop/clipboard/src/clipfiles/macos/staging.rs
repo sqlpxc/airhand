@@ -2,6 +2,7 @@
 //! item is published. Before creating any partial content, leave a recovery link in the app's
 //! private configuration directory. A forced quit therefore needs no scan of user folders.
 
+use super::super::receive::available_name;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -12,13 +13,16 @@ use std::path::{Path, PathBuf};
 const PREFIX: &str = ".airhand-receive-";
 const RECORD_PREFIX: &str = "pending-receive-";
 
-pub(super) struct Storage {
+pub(in crate::clipfiles) struct Storage {
     pub(super) controller: PathBuf,
     protected: Vec<PathBuf>,
 }
 
 impl Storage {
-    pub(super) fn new(paths: &airhand_paths::DesktopPaths, exe: Option<PathBuf>) -> Self {
+    pub(in crate::clipfiles) fn new(
+        paths: &airhand_paths::DesktopPaths,
+        exe: Option<PathBuf>,
+    ) -> Self {
         // Recovery links must outlive the updater cache, logout and remounts.
         // Don't let a received filename become an application setting or put
         // a completed transfer where the app may subsequently remove it.
@@ -105,11 +109,11 @@ fn recovery_lock(config: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-pub(super) struct Stage {
+pub(in crate::clipfiles) struct Stage {
     record: PathBuf,
     dir: PathBuf,
     /// Random name inside the private directory. Only this item can be recursively removed.
-    pub(super) item: PathBuf,
+    pub(in crate::clipfiles) item: PathBuf,
 }
 
 impl Stage {
@@ -147,7 +151,7 @@ impl Stage {
         Ok(stage)
     }
 
-    pub(super) fn publish(&self, name: &str) -> io::Result<()> {
+    pub(in crate::clipfiles) fn publish(&self, name: &str) -> io::Result<()> {
         if self.dir.canonicalize()?.as_os_str() != self.dir.as_os_str() {
             return Err(io::Error::other("receive staging directory was replaced"));
         }
@@ -229,7 +233,7 @@ pub(super) fn recover(storage: &Storage) -> io::Result<()> {
 }
 
 /// Runs on the receive worker. Cancelling drops any outstanding network read before cleanup.
-pub(super) async fn receive<T>(
+pub(in crate::clipfiles) async fn receive<T>(
     storage: &Storage,
     dest: &Path,
     cancel: tokio::sync::oneshot::Receiver<()>,
@@ -247,43 +251,11 @@ pub(super) async fn receive<T>(
     result
 }
 
-pub(super) fn private_dir(path: &Path) -> io::Result<()> {
+pub(in crate::clipfiles) fn private_dir(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new().mode(0o700).create(path)
 }
 
-/// Let the destination filesystem arbitrate case, Unicode normalization, and concurrent copies.
-/// Every operation passed here creates a new entry exclusively (including the final rename).
-pub(super) fn available_name<T>(
-    parent: &Path,
-    name: &str,
-    mut create: impl FnMut(&Path) -> io::Result<T>,
-) -> io::Result<T> {
-    if !airhand_proto::files::valid_name(name) {
-        return Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "invalid remote filename",
-        ));
-    }
-    let name = name.replace(':', "_");
-    let (stem, ext) = name
-        .rfind('.')
-        .filter(|&i| i > 0)
-        .map_or((name.as_str(), ""), |i| name.split_at(i));
-    for n in 1u32.. {
-        let path = if n == 1 {
-            parent.join(&name)
-        } else {
-            parent.join(format!("{stem} ({n}){ext}"))
-        };
-        match create(&path) {
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-            result => return result,
-        }
-    }
-    Err(io::Error::other("too many filename collisions"))
-}
-
-fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
@@ -292,3 +264,7 @@ fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

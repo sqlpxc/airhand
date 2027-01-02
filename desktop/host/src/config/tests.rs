@@ -194,6 +194,7 @@ fn bad_config_is_not_a_fresh_profile_or_a_source_for_recovery() {
         "autostart = true",
         "autostart = 'false'\nrelays = []",
         "autostart = false\nrelays = []\nremote_terminal = 'no'",
+        "autostart = false\nrelays = []\nremote_files = 'no'",
         "autostart = false\nrelays = [{}]",
         "autostart = false\n[relays]",
         "autostart = false\n[[relays]]",
@@ -509,6 +510,21 @@ fn host_view_only_is_opt_in_and_survives_regeneration() {
     assert!(parse(&again.to_string()).unwrap().host_view_only);
     put_host_view_only(&mut doc, false);
     assert!(!parse(&doc.to_string()).unwrap().host_view_only);
+}
+
+#[test]
+fn file_manager_permission_is_persistent_and_independent() {
+    let mut doc: DocumentMut = template().parse().unwrap();
+    assert!(parse(&doc.to_string()).unwrap().remote_files);
+    put_remote_files(&mut doc, false);
+    let saved = regenerate(Some(&doc.to_string())).unwrap();
+    let settings = parse(&saved.to_string()).unwrap();
+    assert!(!settings.remote_files);
+    assert!(settings.remote_terminal);
+    assert!(!settings.host_view_only);
+    put_remote_files(&mut doc, true);
+    assert_eq!(doc.to_string().matches("remote_files = ").count(), 1);
+    assert!(parse(&doc.to_string()).unwrap().remote_files);
 }
 
 /// 远程终端默认允许（模板里没有这一项）；在托盘里关掉时记下，带一段说明；文件被删掉重新生成时接着用。

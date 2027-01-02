@@ -137,6 +137,8 @@ open_enum! {
         TooMany = 8 => "tooMany",
         /// 会话结束了、连接断了
         Closed = 9 => "closed",
+        /// The completed file did not match the source SHA-256 digest.
+        Integrity = 10 => "integrity",
     }
 }
 
@@ -235,6 +237,10 @@ pub enum FileMsg {
         mtime: Option<u64>,
         #[n(6)]
         until: u64,
+        /// Negotiated file manager only. Fetch to EOF on a live direct
+        /// connection, or fail this request so the reader can retry by range.
+        #[cbor(n(7), default, skip_if = "crate::session::is_false")]
+        direct: bool,
     },
     /// 取的一方：取用 `fetch` 可以发到 `until` 了（只往后推）
     #[n(5)]
@@ -258,14 +264,209 @@ pub enum FileMsg {
         #[n(1)]
         error: FileError,
     },
+    /// Only in a negotiated Files session. Ordered with Offer on the bulk lane.
+    #[n(8)]
+    Manager(#[n(0)] ManagerMsg, #[n(1)] Option<TransferFeatures>),
+    /// Hashes use the same granted paths and metadata checks as Fetch.
+    #[n(9)]
+    Hash {
+        #[n(0)]
+        req: u64,
+        #[n(1)]
+        clip: u32,
+        #[n(2)]
+        path: Vec<String>,
+        #[n(3)]
+        size: u64,
+        #[n(4)]
+        mtime: Option<u64>,
+    },
+    #[n(10)]
+    Digest {
+        #[n(0)]
+        req: u64,
+        #[n(1)]
+        value: Option<[u8; 32]>,
+        #[n(2)]
+        error: Option<FileError>,
+    },
+    #[n(11)]
+    Rate(#[n(0)] Option<u64>),
+    #[n(12)]
+    StopHash(#[n(0)] u64),
+    /// Source bytes hashed so far. Only increasing values extend the wait.
+    #[n(13)]
+    HashProgress {
+        #[n(0)]
+        req: u64,
+        #[n(1)]
+        bytes: u64,
+    },
+}
+
+/// Appended to the existing bulk envelope so older peers can still decode
+/// List/Listing. Version 1 supports checksums and resumable selections.
+#[derive(Encode, Decode, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferFeatures {
+    #[n(0)]
+    pub version: u8,
+    #[n(1)]
+    pub stream: Option<u64>,
+    #[n(2)]
+    pub batch: Option<u64>,
+    /// Both peers can split on the relay's advertised stream budget even
+    /// when it does not advertise a separate aggregate batch limit.
+    #[cbor(n(3), default, skip_if = "crate::session::is_false")]
+    pub auto_segment: bool,
+    /// Opaque lifetime of the receiver's account and receipt cache.
+    /// Only peers with a scope can request a strict resume or scoped discard.
+    #[n(4)]
+    pub resume_scope: Option<[u8; 16]>,
+    /// Supports direct-only fetches to EOF and monotonic hash progress.
+    #[cbor(n(5), default, skip_if = "crate::session::is_false")]
+    pub stream_extensions: bool,
+}
+
+/// Paths are single components relative to the host's published roots. Only
+/// List accepts an empty directory to enumerate those roots. Upload and
+/// Download use normal encrypted file streams. Done acknowledges publication,
+/// not just the last write to the transport.
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub enum ManagerMsg {
+    #[n(0)]
+    List {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        dir: Vec<String>,
+        #[n(2)]
+        cursor: u32,
+    },
+    #[n(1)]
+    Create {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        dir: Vec<String>,
+        #[n(2)]
+        name: String,
+    },
+    #[n(2)]
+    Rename {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        dir: Vec<String>,
+        #[n(2)]
+        name: String,
+        #[n(3)]
+        new_name: String,
+    },
+    #[n(3)]
+    Download {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        dir: Vec<String>,
+        #[n(2)]
+        names: Vec<String>,
+    },
+    #[n(4)]
+    Upload {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        dir: Vec<String>,
+        #[n(2)]
+        clip: u32,
+        #[n(3)]
+        token: Option<[u8; 16]>,
+        /// Only a retry that may already have published data sets this.
+        #[n(4)]
+        resume: Option<[u8; 16]>,
+    },
+    #[n(5)]
+    Cancel {
+        #[n(0)]
+        id: u32,
+    },
+    #[n(6)]
+    Finish {
+        #[n(0)]
+        id: u32,
+    },
+    #[n(7)]
+    Listing {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        entries: Vec<FileEntry>,
+        #[n(2)]
+        next: Option<u32>,
+    },
+    #[n(8)]
+    Offered {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        clip: u32,
+    },
+    #[n(9)]
+    Progress {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        done: u64,
+        #[n(2)]
+        total: Option<u64>,
+    },
+    #[n(10)]
+    Done {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        error: Option<FileError>,
+        #[n(2)]
+        skipped: u32,
+    },
+    #[n(11)]
+    Checking {
+        #[n(0)]
+        id: u32,
+        #[n(1)]
+        active: bool,
+    },
+    /// Transient failure. Stop work but retain verified checkpoints.
+    #[n(12)]
+    Suspend {
+        #[n(0)]
+        id: u32,
+    },
+    /// Abandon an idle upload from a previous connection to the same account.
+    #[n(13)]
+    Discard {
+        #[n(0)]
+        dir: Vec<String>,
+        #[n(1)]
+        token: [u8; 16],
+        #[n(2)]
+        scope: [u8; 16],
+    },
 }
 
 impl FileMsg {
     /// 走哪条通道：公告、列表可能很大，走大块通道；别的都很小
     pub fn lane(&self) -> SessionLane {
         match self {
-            FileMsg::Offer { .. } | FileMsg::Listing { .. } => SessionLane::Bulk,
+            FileMsg::Offer { .. }
+            | FileMsg::Listing { .. }
+            | FileMsg::Manager(..)
+            | FileMsg::Hash { .. }
+            | FileMsg::StopHash(_) => SessionLane::Bulk,
             FileMsg::Ready { .. }
+            | FileMsg::Digest { .. }
+            | FileMsg::HashProgress { .. }
+            | FileMsg::Rate(_)
             | FileMsg::List { .. }
             | FileMsg::Fetch { .. }
             | FileMsg::Credit { .. }
@@ -362,6 +563,74 @@ mod tests {
     }
 
     #[test]
+    fn verified_peers_predating_auto_segmentation_still_decode_features() {
+        #[derive(Encode, Decode, Debug, PartialEq)]
+        struct Previous {
+            #[n(0)]
+            version: u8,
+            #[n(1)]
+            stream: Option<u64>,
+            #[n(2)]
+            batch: Option<u64>,
+        }
+        let old = Previous {
+            version: 1,
+            stream: Some(50 << 20),
+            batch: None,
+        };
+        let decoded: TransferFeatures = minicbor::decode(&minicbor::to_vec(&old).unwrap()).unwrap();
+        assert!(!decoded.auto_segment);
+        assert_eq!(decoded.resume_scope, None);
+        assert!(!decoded.stream_extensions);
+        let updated = TransferFeatures {
+            auto_segment: true,
+            resume_scope: Some([5; 16]),
+            stream_extensions: true,
+            ..decoded
+        };
+        let back: Previous = minicbor::decode(&minicbor::to_vec(updated).unwrap()).unwrap();
+        assert_eq!(back, old);
+    }
+
+    #[test]
+    fn legacy_manager_messages_ignore_only_the_new_optional_fields() {
+        #[derive(Encode, Decode, PartialEq, Debug)]
+        enum OldRequest {
+            #[n(4)]
+            Upload(#[n(0)] u32, #[n(1)] Vec<String>, #[n(2)] u32),
+        }
+        #[derive(Encode, Decode, PartialEq, Debug)]
+        enum OldFile {
+            #[n(8)]
+            Manager(#[n(0)] OldRequest),
+        }
+        let dir = vec!["Downloads".to_owned()];
+        let old = OldFile::Manager(OldRequest::Upload(1, dir.clone(), 2));
+        let upload = |token| ManagerMsg::Upload {
+            id: 1,
+            dir: dir.clone(),
+            clip: 2,
+            token,
+            resume: token.map(|_| [5; 16]),
+        };
+        let decoded: FileMsg = minicbor::decode(&minicbor::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(decoded, FileMsg::Manager(upload(None), None));
+        let modern = FileMsg::Manager(
+            upload(Some([3; 16])),
+            Some(TransferFeatures {
+                version: 1,
+                stream: Some(50 << 20),
+                batch: Some(2 << 30),
+                auto_segment: true,
+                resume_scope: Some([5; 16]),
+                stream_extensions: true,
+            }),
+        );
+        let decoded: OldFile = minicbor::decode(&minicbor::to_vec(modern).unwrap()).unwrap();
+        assert_eq!(decoded, old);
+    }
+
+    #[test]
     fn messages_roundtrip_and_pick_lanes() {
         let entry = FileEntry {
             path: vec!["photos".into()],
@@ -371,6 +640,42 @@ mod tests {
             target: None,
         };
         let msgs = [
+            FileMsg::Manager(
+                ManagerMsg::Discard {
+                    dir: vec!["Downloads".into()],
+                    token: [3; 16],
+                    scope: [5; 16],
+                },
+                None,
+            ),
+            FileMsg::Hash {
+                req: 7,
+                clip: 3,
+                path: vec!["photo".to_owned()],
+                size: 10,
+                mtime: None,
+            },
+            FileMsg::Digest {
+                req: 7,
+                value: Some([2; 32]),
+                error: None,
+            },
+            FileMsg::Digest {
+                req: 8,
+                value: None,
+                error: Some(FileError::Integrity),
+            },
+            FileMsg::StopHash(9),
+            FileMsg::HashProgress { req: 7, bytes: 5 },
+            FileMsg::Rate(Some(1 << 20)),
+            FileMsg::Manager(
+                ManagerMsg::Checking {
+                    id: 1,
+                    active: true,
+                },
+                None,
+            ),
+            FileMsg::Manager(ManagerMsg::Suspend { id: 1 }, None),
             FileMsg::Offer {
                 clip: 3,
                 items: vec![entry.clone()],
@@ -398,6 +703,7 @@ mod tests {
                 size: 10,
                 mtime: None,
                 until: WINDOW,
+                direct: true,
             },
             FileMsg::Credit {
                 fetch: 9,
@@ -414,7 +720,11 @@ mod tests {
             assert_eq!(back, m);
             let lane = m.lane();
             match m {
-                FileMsg::Offer { .. } | FileMsg::Listing { .. } => {
+                FileMsg::Offer { .. }
+                | FileMsg::Listing { .. }
+                | FileMsg::Hash { .. }
+                | FileMsg::StopHash(_)
+                | FileMsg::Manager(..) => {
                     assert_eq!(lane, SessionLane::Bulk)
                 }
                 _ => assert_eq!(lane, SessionLane::Control),

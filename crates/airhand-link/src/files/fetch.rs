@@ -82,7 +82,7 @@ enum Delivery {
 /// 对方的公告：平台把它放进本机剪贴板，本机有程序粘贴时从这里列目录、取文件。复制出来的是同一个
 #[derive(Clone)]
 pub struct RemoteOffer {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
     clip: u32,
     serial: u64,
     items: Arc<Vec<FileEntry>>,
@@ -244,6 +244,10 @@ impl RemoteOffer {
         &self.items
     }
 
+    pub(crate) fn is_bitmap(&self) -> bool {
+        self.png
+    }
+
     /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。
     pub fn image(&self) -> Option<RemoteFile> {
         use airhand_proto::files::{FileKind, MAX_CLIPBOARD_PNG};
@@ -367,6 +371,7 @@ impl RemoteOffer {
             pos: 0,
             active: None,
             retries: 0,
+            failed_direct: None,
         }
     }
 }
@@ -384,11 +389,17 @@ pub struct RemoteFile {
     pos: u64,
     active: Option<Active>,
     retries: u8,
+    // The peer can lose its direct route before we detect the change.
+    // Avoid trying that same connection again at every relay boundary.
+    failed_direct: Option<usize>,
 }
 
 /// 正在取的一次
 struct Active {
     fetch: u32,
+    direct: Option<usize>,
+    /// Exclusive end of this fetch. The next range gets a fresh stream and id.
+    end: u64,
     rx: mpsc::Receiver<Delivery>,
     /// `buf` 第一个字节在文件里的位置
     at: u64,
@@ -443,16 +454,17 @@ impl RemoteFile {
                 a.at += n as u64;
                 self.pos += n as u64;
                 self.retries = 0;
-                if self.pos >= self.size {
-                    // 读完了：让出同时取的名额（本机程序可能还开着这个文件）
+                if self.pos == a.end {
+                    // Release the permit at a range boundary, not just at EOF.
+                    // The caller sees one continuous file, without a spurious 0.
                     let done = self.active.take().expect("reading from it");
                     self.inner.remote.lock().unwrap().slots.remove(&done.fetch);
                     return Ok(n);
                 }
                 let a = self.active.as_mut().expect("reading from it");
                 // 读走了一半的额度：再给一个窗口
-                if a.granted < self.size && a.granted - a.at < WINDOW / 2 {
-                    a.granted = a.at.saturating_add(WINDOW).min(self.size);
+                if a.granted < a.end && a.granted - a.at < WINDOW / 2 {
+                    a.granted = a.at.saturating_add(WINDOW).min(a.end);
                     self.inner.send(FileMsg::Credit {
                         fetch: a.fetch,
                         until: a.granted,
@@ -472,6 +484,9 @@ impl RemoteFile {
                 Some(Delivery::End) | None => FileError::Closed,
                 Some(Delivery::Error(e)) => e,
             };
+            if error == FileError::Closed && a.direct.is_some() {
+                self.failed_direct = a.direct;
+            }
             self.cancel();
             // 连接出了问题（直连断了）、对方忙：从这里再取
             let retry = matches!(error, FileError::Closed | FileError::Busy)
@@ -508,13 +523,32 @@ impl RemoteFile {
             return Err(FileError::Closed);
         }
         let (tx, rx) = mpsc::channel((WINDOW as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
-        let until = self.pos.saturating_add(WINDOW).min(self.size);
+        let relay_end = super::serve::range_end(&self.inner, self.pos, self.size);
+        let direct = if relay_end < self.size && self.inner.stream_extensions() {
+            self.inner
+                .transport
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|t| t.paths.direct())
+                .filter(|c| c.close_reason().is_none())
+                .map(|c| c.stable_id())
+                .filter(|id| Some(*id) != self.failed_direct)
+        } else {
+            None
+        };
+        let end = if direct.is_some() {
+            self.size
+        } else {
+            relay_end
+        };
+        let until = self.pos.saturating_add(WINDOW).min(end);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
             if !r.offers.contains(&(self.clip, self.serial)) {
                 return Err(FileError::Expired);
             }
-            r.next_fetch = r.next_fetch.wrapping_add(1).max(1);
+            r.next_fetch = r.next_fetch.checked_add(1).ok_or(FileError::TooMany)?;
             let fetch = r.next_fetch;
             let opener = self
                 .inner
@@ -530,7 +564,7 @@ impl RemoteFile {
                 Slot {
                     opener: Some(opener),
                     tx,
-                    expected: self.size - self.pos,
+                    expected: end - self.pos,
                 },
             );
             fetch
@@ -543,9 +577,12 @@ impl RemoteFile {
             size: self.size,
             mtime: self.mtime,
             until,
+            direct: direct.is_some(),
         });
         self.active = Some(Active {
             fetch,
+            direct,
+            end,
             rx,
             at: self.pos,
             buf: Bytes::new(),
@@ -560,7 +597,7 @@ impl RemoteFile {
         let Some(a) = self.active.take() else { return };
         let had = self.inner.remote.lock().unwrap().slots.remove(&a.fetch);
         // 流已经到了（登记没了）、还在路上：都告诉给的一方（流到了的那一边收的任务看到接收端没了也会叫停）
-        if had.is_some() || a.at < self.size {
+        if had.is_some() || a.at < a.end {
             self.inner.send(FileMsg::Cancel { fetch: a.fetch });
         }
     }

@@ -14,6 +14,8 @@ pub(super) enum Field {
     View,
     Lock,
     Terminal,
+    #[cfg(any(windows, target_os = "macos"))]
+    Files,
     Sleep,
     Autostart,
     #[cfg(target_os = "linux")]
@@ -36,6 +38,8 @@ impl Field {
             Action::SetViewOnly { .. } => Self::View,
             Action::SetLockOnEnd { .. } => Self::Lock,
             Action::SetRemoteTerminal { .. } => Self::Terminal,
+            #[cfg(any(windows, target_os = "macos"))]
+            Action::SetRemoteFiles { .. } => Self::Files,
             Action::SetPreventSleep { .. } => Self::Sleep,
             Action::SetAutostart { .. } => Self::Autostart,
             #[cfg(target_os = "linux")]
@@ -70,6 +74,8 @@ impl Field {
             Self::View => before.view_only != after.view_only,
             Self::Lock => before.lock_on_end != after.lock_on_end,
             Self::Terminal => before.remote_terminal != after.remote_terminal,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::Files => before.remote_files != after.remote_files,
             Self::Sleep => before.prevent_sleep != after.prevent_sleep,
             Self::Autostart => before.autostart != after.autostart,
             #[cfg(target_os = "linux")]
@@ -97,6 +103,8 @@ pub(super) enum Progress {
 #[derive(Clone, PartialEq, Eq)]
 enum Target {
     Device,
+    #[cfg(any(windows, target_os = "macos"))]
+    FileAccess,
     Credentials(RelayView),
     Connections {
         choice: HostChoice,
@@ -109,6 +117,13 @@ enum Target {
 impl Target {
     fn of(action: &Action, view: &HostView) -> Option<Self> {
         Some(match action {
+            #[cfg(any(windows, target_os = "macos"))]
+            Action::SetRemoteFiles { on } => {
+                if view.view_only != Some(false) || view.remote_files != Some(!*on) {
+                    return None;
+                }
+                Self::FileAccess
+            }
             Action::NewCode { server }
             | Action::NewPairing { server }
             | Action::ForgetPaired { server } => {
@@ -152,6 +167,8 @@ impl Target {
     fn server(&self) -> Option<&str> {
         match self {
             Self::Device => None,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::FileAccess => None,
             Self::Credentials(relay) => Some(relay.choice.namespace()),
             Self::Connections { choice, .. } => Some(choice.namespace()),
             Self::Terminal(target) => Some(target.choice.namespace()),
@@ -172,6 +189,8 @@ impl Target {
                     && latest.relay_view(relay.choice.namespace()).as_ref() == Some(relay)
             }
             Self::Terminal(target) => local.area == Area::Terminals && target.current(&latest),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::FileAccess => Self::of(action, &HostView::of(&latest)).as_ref() == Some(self),
             Self::Connections { .. } => {
                 Self::of(action, &HostView::of(&latest)).as_ref() == Some(self)
             }
@@ -446,18 +465,36 @@ fn confirmation(action: &Action) -> Option<(String, &'static str, &'static str)>
         Action::SetViewOnly { on: true } => (
             tr("仅允许观看？", "Allow viewing only?"),
             tr(
-                "立即禁用远程操作和剪贴板同步，并结束所有远程终端、应用和扩展屏会话。",
-                "This immediately blocks remote input and clipboard sync and ends all terminals, remote apps and wireless display sessions.",
+                "立即禁用远程操作和剪贴板同步，并结束所有文件管理、远程终端、应用和扩展屏会话。",
+                "This blocks remote input and clipboard sync and ends all file manager, terminal, remote app and wireless display sessions.",
             ),
             tr("仅允许观看", "Allow viewing only"),
         ),
         Action::SetViewOnly { on: false } => (
             tr("恢复远程控制？", "Allow remote control?"),
             tr(
-                "已配对的设备可以操作本机，原先的远程终端设置也会恢复。",
-                "Paired devices will be able to control this computer. The previous remote terminal setting will be restored.",
+                "已配对的设备可以操作本机，文件管理器和远程终端将沿用原有设置。",
+                "Paired devices will be able to control this computer. The previous file manager and terminal settings will apply.",
             ),
             tr("允许控制", "Allow control"),
+        ),
+        #[cfg(any(windows, target_os = "macos"))]
+        Action::SetRemoteFiles { on: true } => (
+            tr("允许文件管理器？", "Allow the file manager?"),
+            tr(
+                "已配对的设备无需打开远程桌面，就能浏览本机共享文件夹、收发文件、新建文件夹和重命名。",
+                "Paired devices can browse shared folders, transfer files, create folders and rename items without opening a remote desktop.",
+            ),
+            tr("允许", "Allow"),
+        ),
+        #[cfg(any(windows, target_os = "macos"))]
+        Action::SetRemoteFiles { on: false } => (
+            tr("停用文件管理器？", "Disable the file manager?"),
+            tr(
+                "将立即断开所有文件管理器会话，停止其中的传输。远程桌面的剪贴板同步不受影响。",
+                "All file manager sessions and their transfers will end immediately. Desktop clipboard sync will stay unchanged.",
+            ),
+            tr("停用", "Disable"),
         ),
         Action::SetRemoteTerminal { on: true } => (
             tr("允许远程终端？", "Allow remote terminals?"),
@@ -560,6 +597,26 @@ mod tests {
             app.host.relays.push(relay);
         }
         app
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn file_manager_confirmation_expires_on_view_only_or_permission_change() {
+        let mut app = state();
+        app.host.view_only = Some(false);
+        app.host.remote_files = Some(false);
+        let action = Action::SetRemoteFiles { on: true };
+        let field = Field::of(&action).unwrap();
+        let before = HostView::of(&app);
+        assert!(Target::of(&action, &before).is_some());
+        app.host.remote_terminal = Some(true);
+        assert!(!field.changed(&before, &HostView::of(&app)));
+        app.host.view_only = Some(true);
+        assert!(Target::of(&action, &HostView::of(&app)).is_none());
+        app.host.view_only = Some(false);
+        app.host.remote_files = Some(true);
+        assert!(field.changed(&before, &HostView::of(&app)));
+        assert!(Target::of(&action, &HostView::of(&app)).is_none());
     }
 
     #[test]

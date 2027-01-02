@@ -19,7 +19,6 @@ use crate::controller::Controller;
 use crate::launch::{self, ConnectionMode, SessionLaunch};
 use crate::local::Local;
 use crate::preferences::{self, Preferences};
-use crate::remote::Remote;
 use crate::sessions;
 use crate::ui::*;
 use crate::video_quality::{self, QualityEdit};
@@ -606,10 +605,6 @@ impl Hub {
             None
         };
         self.notice = None;
-        let Some(ticket) = sessions::open(&device, mode, cx) else {
-            cx.notify();
-            return;
-        };
         let launch = SessionLaunch {
             view: Vec::new(),
             session: mode.session_defaults(&device, self.profile(cx).session_defaults),
@@ -618,15 +613,9 @@ impl Hub {
             device,
             mode,
         };
-        let title = launch.window_title();
-        let workspace = self.workspace.clone();
-        let task = open_glass(window(&title, 1120., 720., cx), cx, move |window, cx| {
-            cx.new(|cx| Remote::new(launch, controller, workspace, window, cx))
-        });
+        let task = sessions::launch(launch, controller, self.workspace.clone(), cx);
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            cx.update(|cx| ticket.finish(result.as_ref().ok(), cx));
-            if let Err(err) = result {
+            if let Err(err) = task.await {
                 let _ = this.update(cx, |hub, cx| {
                     hub.notice = Some(format!(
                         "{} {err:#}",

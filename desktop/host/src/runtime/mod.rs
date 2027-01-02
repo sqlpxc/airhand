@@ -15,6 +15,10 @@ mod device_action;
 pub(crate) mod dock;
 pub mod encoder;
 pub mod ending;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) mod file_access;
+#[cfg(any(windows, target_os = "macos"))]
+mod file_manager;
 pub(crate) mod gamepad;
 pub mod gate;
 mod input;
@@ -187,6 +191,10 @@ fn init_host(hub: &StatusHub) {
     // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
     let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
     let remote_terminal = Some(terminal::allowed());
+    #[cfg(any(windows, target_os = "macos"))]
+    let remote_files = Some(file_access::allowed());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let remote_files = None;
     #[cfg(windows)]
     let usb_keyboard_mouse = Some(usb_keyboard_mouse());
     #[cfg(not(windows))]
@@ -204,6 +212,7 @@ fn init_host(hub: &StatusHub) {
         s.host.lock_on_end = lock_on_end;
         s.host.prevent_sleep = prevent_sleep;
         s.host.remote_terminal = remote_terminal;
+        s.host.remote_files = remote_files;
         s.host.usb_keyboard_mouse = usb_keyboard_mouse;
         s.host.virtual_display_gpu = virtual_display_gpu;
         s.host.privacy_settings = privacy_settings;

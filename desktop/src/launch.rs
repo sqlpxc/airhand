@@ -54,15 +54,17 @@ pub fn device_platform(os: &str) -> Option<Platform> {
 pub enum ConnectionMode {
     Control,
     Watch,
+    Files,
     Terminal,
     Application,
     Extend,
 }
 
 impl ConnectionMode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Control,
         Self::Watch,
+        Self::Files,
         Self::Terminal,
         Self::Application,
         Self::Extend,
@@ -72,6 +74,7 @@ impl ConnectionMode {
         match self {
             Self::Control => tr("远程控制", "Control"),
             Self::Watch => tr("仅观看", "View only"),
+            Self::Files => tr("文件传输", "Files"),
             Self::Terminal => tr("终端", "Terminal"),
             Self::Application => tr("远程应用", "Remote app"),
             Self::Extend => tr("扩展屏", "Extend display"),
@@ -80,6 +83,10 @@ impl ConnectionMode {
 
     pub fn has_audio(self) -> bool {
         matches!(self, Self::Control | Self::Watch | Self::Extend)
+    }
+
+    pub fn has_video(self) -> bool {
+        !matches!(self, Self::Files | Self::Terminal)
     }
 
     /// Snapshot once, including when a known address was entered manually.
@@ -98,6 +105,13 @@ impl ConnectionMode {
     /// Saved OS names are only a hint for the menu. Unknown hosts (and the
     /// manual form) keep every action; the authenticated host decides support.
     pub fn offered(self, os: &str) -> bool {
+        if self == Self::Files {
+            return cfg!(any(windows, target_os = "macos"))
+                && matches!(
+                    device_platform(os),
+                    None | Some(Platform::Windows | Platform::Mac)
+                );
+        }
         match device_platform(os) {
             Some(Platform::Ios) => self == Self::Watch,
             Some(Platform::Android) => matches!(self, Self::Control | Self::Watch),
@@ -242,18 +256,7 @@ impl SessionLaunch {
 
     pub fn options(&self, pairing: Option<String>) -> ConnectOptions {
         let device = &self.device;
-        let saved = device.quality.unwrap_or_default();
-        let (codec, riv_video_mask) = negotiated(saved.codec);
-        let settings = QualitySettings {
-            codec,
-            riv_video_mask,
-            draw_cursor: false,
-            video_paused: false,
-            ..saved
-        }
-        .sanitized();
-        ConnectOptions {
-            view: self.view.clone(),
+        let mut options = ConnectOptions {
             route: if device.is_lan() {
                 RoutePolicy::Auto
             } else {
@@ -262,12 +265,12 @@ impl SessionLaunch {
             resume: device.resume,
             host_key: device.host_key.clone(),
             pairing,
-            settings,
             audio: self.audio_enabled(),
             privacy: self.mode == ConnectionMode::Control && device.auto_privacy,
             mode: match self.mode {
                 ConnectionMode::Control => SessionMode::Desktop,
                 ConnectionMode::Watch => SessionMode::ViewOnly,
+                ConnectionMode::Files => SessionMode::Files,
                 ConnectionMode::Terminal => SessionMode::Terminal,
                 ConnectionMode::Application => SessionMode::Application,
                 ConnectionMode::Extend => SessionMode::Extension {
@@ -276,7 +279,21 @@ impl SessionLaunch {
                 },
             },
             ..Default::default()
+        };
+        if self.mode != ConnectionMode::Files {
+            let saved = device.quality.unwrap_or_default();
+            let (codec, riv_video_mask) = negotiated(saved.codec);
+            options.settings = QualitySettings {
+                codec,
+                riv_video_mask,
+                draw_cursor: false,
+                video_paused: false,
+                ..saved
+            }
+            .sanitized();
+            options.view.clone_from(&self.view);
         }
+        options
     }
 }
 
@@ -395,6 +412,7 @@ mod tests {
             ConnectionMode::Application,
             ConnectionMode::Extend,
             ConnectionMode::Terminal,
+            ConnectionMode::Files,
         ] {
             let settings = mode.session_defaults(&quick("b:1"), defaults);
             assert!(!settings.auto_fullscreen && !settings.clipboard_sync);
@@ -521,9 +539,13 @@ mod tests {
                 o.mode == SessionMode::Terminal,
                 mode == ConnectionMode::Terminal
             );
+            assert_eq!(o.mode == SessionMode::Files, mode == ConnectionMode::Files);
             assert_eq!(
                 o.audio,
-                !matches!(o.mode, SessionMode::Terminal | SessionMode::Application)
+                !matches!(
+                    o.mode,
+                    SessionMode::Terminal | SessionMode::Application | SessionMode::Files
+                )
             );
             let mut muted = launch.clone();
             muted.device.connection.sound = false;
@@ -558,11 +580,19 @@ mod tests {
 
     #[test]
     fn saved_device_actions_reflect_the_host_platform() {
-        assert!(
-            ConnectionMode::ALL
-                .iter()
-                .all(|m| m.offered("") && m.offered("Windows 11"))
+        for mode in ConnectionMode::ALL {
+            let supported =
+                mode != ConnectionMode::Files || cfg!(any(windows, target_os = "macos"));
+            assert_eq!(mode.offered(""), supported);
+            assert_eq!(mode.offered("Windows 11"), supported);
+        }
+        assert_eq!(
+            ConnectionMode::Files.offered("macOS 14"),
+            cfg!(any(windows, target_os = "macos"))
         );
+        for os in ["Android", "iOS 19", "Debian Linux"] {
+            assert!(!ConnectionMode::Files.offered(os));
+        }
         assert!(!ConnectionMode::Application.offered("macOS 14"));
         assert!(ConnectionMode::Extend.offered("macOS 14"));
         assert!(!ConnectionMode::Terminal.offered("Android 15"));
@@ -573,6 +603,25 @@ mod tests {
         assert!(!ConnectionMode::Extend.offered("Fedora 42"));
         assert!(!ConnectionMode::Application.offered("Darwin"));
         assert!(ConnectionMode::Control.offered("Pop!_OS"));
+    }
+
+    #[test]
+    fn file_mode_never_inherits_media_or_clipboard_from_an_active_desktop() {
+        let mut l = launch();
+        l.view = vec![StreamView::display(2)];
+        l.device.connection.sound = true;
+        l.device.session.clipboard_sync = Some(true);
+        l.mode = ConnectionMode::Files;
+        let defaults = l
+            .mode
+            .session_defaults(&l.device, SessionDefaults::default());
+        assert!(!defaults.auto_fullscreen && !defaults.clipboard_sync);
+        let options = l.options(None);
+        assert!(!l.mode.has_video());
+        assert!(!options.audio && !options.privacy && options.view.is_empty());
+        assert_eq!(options.mode, SessionMode::Files);
+        assert_eq!(options.host_key, l.device.host_key);
+        assert_eq!(options.resume, l.device.resume);
     }
 
     #[test]

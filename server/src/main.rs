@@ -16,6 +16,7 @@
 //!   （不低于 `AIRHAND_MAX_SESSIONS`；带重连凭证的也算）
 //! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（可以写 `512KiB`、`2GiB`、字节数；
 //!   `0`：中转不传文件，只能走直连；`unlimited`：不限）。直连通着时不受它限制（见 `airhand_proto::files`）
+//! * `AIRHAND_MAX_TRANSFER_SIZE` 独立文件管理器可选的分段传输单批上限，必须大于有限的非零单流上限
 //! * `RUST_LOG`              日志级别，默认 `info`
 
 mod broker;
@@ -242,6 +243,14 @@ async fn main() -> Result<()> {
         _ => Some(broker::Config::DEFAULT_FILE_LIMIT),
     };
 
+    let manager_limit = manager_budget(file_limit, &env_or("AIRHAND_MAX_TRANSFER_SIZE", ""))?;
+    if let Some(limit) = manager_limit {
+        info!(
+            "segmented file manager transfers: up to {} per batch",
+            format_size(limit)
+        );
+    }
+
     let cert = tls::load_or_generate(&cert_path, &key_path, &names)?;
     info!("Certificate SHA-256 fingerprint: {}", cert.fingerprint);
     info!(
@@ -277,6 +286,7 @@ async fn main() -> Result<()> {
         new_codes_per_ip,
         connects_per_minute,
         file_limit,
+        manager_limit,
     })?;
     tokio::spawn(broker.clone().janitor());
     {
@@ -341,6 +351,34 @@ fn parse_size(s: &str) -> Result<Option<u64>> {
     };
     let n = n.checked_mul(1 << shift).context("too large")?;
     Ok(Some(n))
+}
+
+fn manager_budget(stream: Option<u64>, value: &str) -> Result<Option<u64>> {
+    if value.trim().is_empty() || stream.is_none() || stream == Some(0) {
+        return Ok(None);
+    }
+    let limit = parse_size(value)
+        .context("invalid AIRHAND_MAX_TRANSFER_SIZE")?
+        .context("AIRHAND_MAX_TRANSFER_SIZE requires a finite size")?;
+    anyhow::ensure!(
+        limit > stream.unwrap(),
+        "AIRHAND_MAX_TRANSFER_SIZE must exceed AIRHAND_MAX_FILE_SIZE"
+    );
+    Ok(Some(limit))
+}
+
+#[test]
+fn segmentation_is_optional_and_cannot_enable_a_disabled_relay() {
+    assert_eq!(manager_budget(Some(50 << 20), "").unwrap(), None);
+    assert_eq!(manager_budget(Some(0), "2GiB").unwrap(), None);
+    assert_eq!(manager_budget(None, "2GiB").unwrap(), None);
+    assert_eq!(
+        manager_budget(Some(50 << 20), "2GiB").unwrap(),
+        Some(2 << 30)
+    );
+    for invalid in ["1MiB", "unlimited", "-1", "101Z"] {
+        assert!(manager_budget(Some(50 << 20), invalid).is_err());
+    }
 }
 
 /// 日志里的大小（二进制单位，一位小数）

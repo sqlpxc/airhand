@@ -70,7 +70,7 @@ impl Access {
                     && !self.confirming()
                     && !self.pending()
             }
-            ConnectionMode::Extend => !view_only,
+            ConnectionMode::Extend | ConnectionMode::Files => !view_only,
             ConnectionMode::Terminal | ConnectionMode::Application => false,
         }
     }
@@ -118,7 +118,7 @@ pub(super) fn input_allowed(
         return false;
     }
     match mode {
-        ConnectionMode::Watch | ConnectionMode::Terminal => false,
+        ConnectionMode::Watch | ConnectionMode::Terminal | ConnectionMode::Files => false,
         ConnectionMode::Application => matches!(
             app,
             Some(ApplicationState::Active | ApplicationState::Inactive)
@@ -707,7 +707,7 @@ mod tests {
         let windows = Some(Platform::Windows);
         assert!(sync_caps(Control, windows));
         assert!(sync_caps(Extend, windows));
-        for mode in [Watch, Application, Terminal] {
+        for mode in [Watch, Application, Terminal, Files] {
             assert!(!sync_caps(mode, windows));
         }
         for host in [
@@ -728,7 +728,7 @@ mod tests {
         assert!(!access.control_ready(Control));
         assert!(!access.report(false, false, false));
         assert!(access.control_ready(Control));
-        for mode in [Watch, Terminal, Application, Extend] {
+        for mode in [Watch, Terminal, Application, Extend, Files] {
             assert!(!access.control_ready(mode));
         }
         assert_eq!(access.begin(Control, false), Some(true));
@@ -763,7 +763,7 @@ mod tests {
         for host in [None, Some(Platform::Android), Some(Platform::Ios)] {
             assert!(!access.desktop_control(Control, host));
         }
-        for mode in [Watch, Extend, Application, Terminal] {
+        for mode in [Watch, Extend, Application, Terminal, Files] {
             assert!(!access.desktop_control(mode, windows));
         }
         assert_eq!(access.begin(Control, false), Some(true));
@@ -849,6 +849,27 @@ mod tests {
         assert!(access.reusable(ConnectionMode::Watch, true));
         assert!(access.reusable(ConnectionMode::Extend, false));
         assert!(!access.reusable(ConnectionMode::Extend, true));
+        assert!(access.reusable(ConnectionMode::Files, false));
+        assert!(!access.reusable(ConnectionMode::Files, true));
+    }
+
+    #[test]
+    fn file_reconnects_never_switch_to_desktop_access() {
+        let mut access = Access::default();
+        let mut mode = ConnectionMode::Files;
+        for _ in 0..2 {
+            access.reset(&mut mode);
+            assert_eq!(mode, ConnectionMode::Files);
+            assert!(access.begin(mode, true).is_none());
+            assert!(!access.control_ready(mode));
+            assert!(!input_allowed(
+                mode,
+                Some(Platform::Windows),
+                false,
+                None,
+                None
+            ));
+        }
     }
 
     #[test]
@@ -893,6 +914,7 @@ mod tests {
         }
         assert!(!allowed(ConnectionMode::Watch, None, None));
         assert!(!allowed(ConnectionMode::Terminal, None, None));
+        assert!(!allowed(ConnectionMode::Files, None, None));
         for state in [
             None,
             Some(ApplicationState::Locked),

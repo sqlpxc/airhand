@@ -168,7 +168,7 @@ impl Bar {
         let state = (mode != ConnectionMode::Control).then(|| mode.title());
         // Reserve the same space before the first sample and on route changes.
         let width = match mode {
-            ConnectionMode::Control | ConnectionMode::Terminal => 132.,
+            ConnectionMode::Control | ConnectionMode::Terminal | ConnectionMode::Files => 132.,
             ConnectionMode::Watch => 184.,
             ConnectionMode::Application | ConnectionMode::Extend => 214.,
         } + if airhand_host::i18n::is_zh() { 0. } else { 20. };
@@ -179,7 +179,7 @@ impl Bar {
                 .text_color(rgba(0xf0f6ffec))
                 .truncate()
                 .child(text),
-            None => metrics(false, mode != ConnectionMode::Terminal, stats),
+            None => metrics(false, mode.has_video(), stats),
         };
         self.readout(
             column()

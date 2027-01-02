@@ -130,6 +130,7 @@ pub struct Incoming {
     pub direct: Option<HostLink>,
     /// 一次粘贴经中转最多传多少（剪贴板里的文件，服务器在版本握手里说的，见 `airhand_proto::files`）：`None` 不限
     pub file_limit: Option<u64>,
+    pub manager_limit: Option<u64>,
 }
 
 /// 一条独立的注册。在线时可用 [`HostCmd::Stop`] 通知会话后退出；
@@ -285,6 +286,7 @@ where
                             observed,
                         }),
                         file_limit: sig.file_limit,
+                        manager_limit: sig.manager_limit,
                     });
                     sessions.spawn(async move {
                         run.await;

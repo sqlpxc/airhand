@@ -38,6 +38,11 @@ pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut 
     #[cfg(all(test, windows, debug_assertions))]
     let shell =
         shell.or_else(|| (mode.resident && mode.isolated).then(|| Shell::preview(tx.clone())));
+    #[cfg(windows)]
+    if !mode.isolated {
+        cx.background_spawn(async { airhand_clipboard::clipfiles::receive::recover() })
+            .detach();
+    }
     #[cfg(target_os = "macos")]
     if !mode.isolated {
         let hub = shell.as_ref().map(|s| s.hub.clone());
@@ -117,6 +122,8 @@ pub fn run(start: Startup, events: Sender<Event>, rx: Receiver<Event>, cx: &mut 
             let shutdown = Shell::get(cx).map(|shell| shell.shutdown());
             tray.borrow_mut().take();
             instance.take();
+            #[cfg(windows)]
+            airhand_clipboard::clipfiles::receive::shutdown();
             if !mode.isolated {
                 #[cfg(target_os = "macos")]
                 if let Err(e) = airhand_clipboard::clipfiles::macos::shutdown() {

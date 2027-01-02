@@ -68,6 +68,10 @@ pub enum Action {
     SetRemoteTerminal {
         on: bool,
     },
+    #[cfg(any(windows, target_os = "macos"))]
+    SetRemoteFiles {
+        on: bool,
+    },
     #[cfg(target_os = "linux")]
     SetWaylandMode {
         mode: config::wayland::Mode,
@@ -155,6 +159,14 @@ pub fn dispatch(h: &Hosting, hub: &StatusHub, action: Action) {
             }
             #[cfg(windows)]
             Hosting::Service(link) => link.send(ToAgent::SetRemoteTerminal { on }),
+        },
+        #[cfg(any(windows, target_os = "macos"))]
+        Action::SetRemoteFiles { on } => match h {
+            Hosting::InProcess(_) => {
+                configure(hub, move |hub| runtime::file_access::save_allowed(hub, on))
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(ToAgent::SetRemoteFiles { on }),
         },
         Action::EndTerminal { number } => match h {
             Hosting::InProcess(_) => runtime::terminal::host().terminate(number),

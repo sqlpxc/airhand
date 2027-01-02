@@ -103,6 +103,7 @@ fn only_a_live_host_can_offer_its_code_and_controllers() {
         },
         safety: None,
         terminal: false,
+        files: false,
         application: false,
         extension: false,
         view_only: true,
@@ -120,6 +121,10 @@ fn only_a_live_host_can_offer_its_code_and_controllers() {
     ));
     st.host.controllers[0].view_only = false;
     assert_ne!(online.tooltip, Model::host(&st).tooltip);
+    let control = Model::host(&st).tooltip;
+    st.host.controllers[0].files = true;
+    assert_ne!(control, Model::host(&st).tooltip);
+    st.host.controllers[0].files = false;
 
     st.host.lock_on_end = Some(true);
     st.service = Some(ServiceStatus {

@@ -14,13 +14,11 @@ macro_rules! tr {
     };
 }
 
-mod staging;
-mod transfer;
+pub(super) mod staging;
 
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
 
 use airhand_link::files::RemoteOffer;
 use anyhow::Result;
@@ -29,7 +27,8 @@ use objc2_app_kit::{
     NSAlert, NSApplication, NSModalPanelWindowLevel, NSModalResponseOK, NSOpenPanel, NSWindow,
 };
 use objc2_foundation::NSString;
-use tokio::sync::oneshot;
+
+use super::receive::{self, Worker};
 
 struct Ui {
     storage: staging::Storage,
@@ -43,13 +42,8 @@ static UI: OnceLock<Ui> = OnceLock::new();
 struct Inbox {
     offer: Option<Arc<RemoteOffer>>,
     choosing: bool,
-    job: Option<Job>,
+    job: Option<Worker>,
     stopped: bool,
-}
-
-struct Job {
-    cancel: Option<oneshot::Sender<()>>,
-    worker: JoinHandle<()>,
 }
 
 fn inbox() -> &'static Mutex<Inbox> {
@@ -65,6 +59,7 @@ pub fn init_desktop(
     refresh: impl Fn() + Send + Sync + 'static,
 ) {
     UI.get_or_init(|| {
+        receive::recover();
         let storage = staging::Storage::new(paths, std::env::current_exe().ok());
         if let Err(e) = staging::recover(&storage) {
             tracing::warn!("cleaning up an interrupted file transfer: {e}");
@@ -136,7 +131,7 @@ pub(crate) fn available(key: u64) -> bool {
 
 pub fn menu_item() -> (&'static str, String, bool) {
     let state = inbox().lock().unwrap();
-    if state.job.as_ref().is_some_and(|job| job.cancel.is_some()) {
+    if state.job.as_ref().is_some_and(Worker::can_cancel) {
         (
             "cancel_receive",
             tr!("取消接收文件", "Cancel file transfer"),
@@ -152,16 +147,33 @@ pub fn menu_item() -> (&'static str, String, bool) {
 }
 
 pub fn cancel() {
-    let cancel = inbox()
+    let cancelled = inbox()
         .lock()
         .unwrap()
         .job
-        .as_mut()
-        .and_then(|j| j.cancel.take());
-    if let Some(tx) = cancel {
-        let _ = tx.send(());
+        .as_ref()
+        .is_some_and(Worker::cancel);
+    if cancelled {
         refresh();
     }
+}
+
+/// The desktop transfer panel uses the same exclusive inbox as the menu.
+/// Check the exact selection again after the folder picker closes.
+pub(super) fn start(offer: RemoteOffer, dest: PathBuf, is_zh: bool) -> io::Result<receive::Job> {
+    let ui = UI
+        .get()
+        .ok_or_else(|| io::Error::other("file inbox unavailable"))?;
+    let mut state = inbox().lock().unwrap();
+    if !state.available().is_some_and(|current| **current == offer) {
+        return Err(receive::unavailable(is_zh));
+    }
+    let worker = Worker::spawn(offer, dest, is_zh, &ui.storage, false)?;
+    let job = worker.job();
+    state.job = Some(worker);
+    drop(state);
+    refresh();
+    Ok(job)
 }
 
 /// Snapshot before showing the panel. A copy in another session while the panel is open
@@ -203,11 +215,15 @@ pub fn choose(expected: Option<u64>) -> bool {
     let result = match dest {
         // A peer can reuse a clip number. Only accept the exact snapshot
         // described by the picker, not a replacement with the same key.
-        Some(dest) if state.available().is_some_and(|o| Arc::ptr_eq(o, &offer)) => {
-            Job::start(&ui.storage, offer, dest)
-                .map(|job| state.job = Some(job))
-                .map_err(|e| e.to_string())
-        }
+        Some(dest) if state.available().is_some_and(|o| Arc::ptr_eq(o, &offer)) => Worker::spawn(
+            offer.as_ref().clone(),
+            dest,
+            (ui.is_zh)(),
+            &ui.storage,
+            true,
+        )
+        .map(|job| state.job = Some(job))
+        .map_err(|e| e.to_string()),
         Some(_) if !state.stopped => Err(tr!(
             "文件清单已改变，请重新选择“接收文件到…”。",
             "The file offer changed. Choose Receive files to… again."
@@ -236,57 +252,36 @@ fn message_box(message: &str) {
     alert.runModal();
 }
 
-impl Job {
-    fn start(
-        storage: &'static staging::Storage,
-        offer: Arc<RemoteOffer>,
-        dest: PathBuf,
-    ) -> io::Result<Self> {
-        let (tx, rx) = oneshot::channel();
-        let worker = std::thread::Builder::new()
-            .name("airhand-receive".into())
-            .spawn(move || {
-                let result = offer.runtime().block_on(async {
-                    staging::receive(storage, &dest, rx, async |stage| {
-                        transfer::download(&offer, stage).await
-                    })
-                    .await
-                });
-                Self::finished(result);
-            })?;
-        Ok(Self {
-            cancel: Some(tx),
-            worker,
-        })
+pub(super) fn finished(result: Result<Option<(usize, usize)>>, notify: bool) {
+    let mut state = inbox().lock().unwrap();
+    state.job = None;
+    let stopped = state.stopped;
+    drop(state);
+    if stopped {
+        return;
     }
-
-    fn finished(result: Result<Option<(usize, usize)>>) {
-        let mut state = inbox().lock().unwrap();
-        state.job = None;
-        let stopped = state.stopped;
-        drop(state);
-        if stopped {
-            return;
-        }
-        refresh();
-        let message = match result {
-            Ok(Some((n, 0))) => tr!("已接收 {n} 项。", "Received {n} item(s)."),
-            Ok(Some((n, skipped))) => tr!(
-                "已接收 {n} 项，跳过了 {skipped} 个链接或不支持的项目。",
-                "Received {n} item(s). Skipped {skipped} links or unsupported entries."
-            ),
-            Ok(None) => return,
-            Err(e) => tr!(
-                "接收文件失败。\n{e:#}",
-                "Could not receive the files.\n{e:#}"
-            ),
-        };
-        dispatch2::DispatchQueue::main().exec_async(move || message_box(&message));
+    refresh();
+    if !notify {
+        return;
     }
+    let message = match result {
+        Ok(Some((n, 0))) => tr!("已接收 {n} 项。", "Received {n} item(s)."),
+        Ok(Some((n, skipped))) => tr!(
+            "已接收 {n} 项，跳过了 {skipped} 个链接或不支持的项目。",
+            "Received {n} item(s). Skipped {skipped} links or unsupported entries."
+        ),
+        Ok(None) => return,
+        Err(e) => tr!(
+            "接收文件失败。\n{e:#}",
+            "Could not receive the files.\n{e:#}"
+        ),
+    };
+    dispatch2::DispatchQueue::main().exec_async(move || message_box(&message));
 }
 
 /// The worker must finish before uninstall removes its recovery record or resets permissions.
 pub fn shutdown() -> io::Result<()> {
+    receive::resume::shutdown();
     let Some(ui) = UI.get() else {
         // No profile was opened: don't resolve or touch a recovery directory.
         return Ok(());
@@ -298,8 +293,7 @@ pub fn shutdown() -> io::Result<()> {
         state.job.take()
     };
     if let Some(job) = job {
-        drop(job.cancel);
-        let _ = job.worker.join();
+        job.stop_and_join();
     }
     staging::recover(&ui.storage)
 }
@@ -308,6 +302,7 @@ pub fn shutdown() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::sync::oneshot;
 
     #[test]
     fn menu_reads_the_current_language_and_refreshes_after_unlocking() {
@@ -335,10 +330,7 @@ mod tests {
         // No AppKit or clipboard calls: simulate an outstanding transfer and
         // its normal cancellation/completion path, with no remote session.
         let (tx, mut rx) = oneshot::channel();
-        inbox().lock().unwrap().job = Some(Job {
-            cancel: Some(tx),
-            worker: std::thread::spawn(|| ()),
-        });
+        inbox().lock().unwrap().job = Some(Worker::mock(tx));
         assert_eq!(menu_item(), ("cancel_receive", "取消接收文件".into(), true));
         ZH.store(false, Ordering::Relaxed);
         assert_eq!(
@@ -353,7 +345,7 @@ mod tests {
         );
         cancel();
         assert!(changes.try_recv().is_err());
-        Job::finished(Ok(None));
+        finished(Ok(None), true);
         assert_eq!(changes.try_recv().unwrap(), menu_item());
         shutdown().unwrap();
         assert!(!menu_item().2);

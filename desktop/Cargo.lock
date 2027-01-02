@@ -255,6 +255,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "rand 0.9.5",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tracing",

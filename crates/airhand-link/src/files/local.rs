@@ -107,14 +107,11 @@ impl LocalFs {
         }
         Ok(full)
     }
-}
-
-impl Provider for LocalFs {
-    fn items(&self) -> Vec<FileEntry> {
-        self.roots.iter().map(|(_, e)| e.clone()).collect()
-    }
-
-    fn read_dir(&self, path: &[String]) -> Result<Vec<FileEntry>, FileError> {
+    pub(super) fn children(
+        &self,
+        path: &[String],
+        mut include: impl FnMut(&str, &Metadata) -> bool,
+    ) -> Result<Vec<FileEntry>, FileError> {
         // 最上层那一项本身可以是链接（跟随过了，resolve 给的是它的真实路径）；下面的不行
         let dir = self.resolve(path, FileKind::Dir)?;
         let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
@@ -133,10 +130,22 @@ impl Provider for LocalFs {
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
                 continue;
             };
-            out.push(entry(name, &meta, &e.path()));
+            if include(&name, &meta) {
+                out.push(entry(name, &meta, &e.path()));
+            }
         }
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
+    }
+}
+
+impl Provider for LocalFs {
+    fn items(&self) -> Vec<FileEntry> {
+        self.roots.iter().map(|(_, e)| e.clone()).collect()
+    }
+
+    fn read_dir(&self, path: &[String]) -> Result<Vec<FileEntry>, FileError> {
+        self.children(path, |_, _| true)
     }
 
     fn open(

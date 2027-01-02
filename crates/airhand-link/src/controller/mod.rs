@@ -123,7 +123,7 @@ use tracing::{debug, info, warn};
 
 use crate::net::{self, LinkConfig, Reconnect, Report};
 use crate::{Problem, ServerState};
-pub use clipboard::{CLIPBOARD_POLL, Clip, ClipboardMode, ClipboardSync};
+pub use clipboard::{CLIPBOARD_POLL, Clip, ClipboardMode, ClipboardSync, FileSendPermit};
 pub use clock::CaptureClockSync;
 pub use link::{Established, establish};
 pub use receiver::{FromHost, HostReceiver};
@@ -428,6 +428,7 @@ struct Live {
     pending: Pending,
     /// 一次粘贴经中转最多传多少（服务器在版本握手里说的，见 `airhand_proto::files`）
     file_limit: Option<u64>,
+    manager_limit: Option<u64>,
 }
 
 /// Parse once at the service boundary; never try the other transport on
@@ -460,6 +461,7 @@ struct Opened {
     host_os: String,
     resume: Option<ResumeToken>,
     file_limit: Option<u64>,
+    manager_limit: Option<u64>,
     negotiation: Option<(Endpoint, direct::Punch, SocketAddr)>,
 }
 
@@ -774,6 +776,7 @@ impl ControllerService {
                     host_os,
                     resume: None,
                     file_limit: None,
+                    manager_limit: None,
                     negotiation: None,
                 });
             }
@@ -839,6 +842,7 @@ impl ControllerService {
             host_os: grant.host_os,
             resume: Some(grant.resume),
             file_limit: live.file_limit,
+            manager_limit: live.manager_limit,
             negotiation: Some((live.endpoint, live.punch, grant.observed)),
         })
     }
@@ -858,6 +862,7 @@ impl ControllerService {
             host_os,
             resume,
             file_limit,
+            manager_limit,
             negotiation,
         } = opened;
         let (peer, safety) = (link.peer, link.safety.clone());
@@ -882,6 +887,12 @@ impl ControllerService {
             file_streams,
         );
         let terminal = session_mode == SessionMode::Terminal;
+        let clipboard_mode = if session_mode == SessionMode::Files {
+            files.enable_manager_for(peer, manager_limit);
+            ClipboardMode::Events
+        } else {
+            clipboard_mode
+        };
         let view_only = session_mode == SessionMode::ViewOnly;
         tx.set_view_only(view_only);
         files.set_paused(view_only);
@@ -974,6 +985,17 @@ impl ControllerService {
             host_key: secure::hex(&peer),
             safety,
         })
+    }
+
+    /// Take the single consumer for an authenticated, file-only session.
+    pub fn file_manager(&self, sid: u32) -> Option<crate::files::FileChannel> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&sid)?
+            .files
+            .manager()
     }
 
     /// 执行界面的命令
@@ -1445,6 +1467,7 @@ async fn connect_once(inner: &Arc<Inner>, report: &Report) -> Result<()> {
         tx,
         pending: pending.clone(),
         file_limit: sig.file_limit,
+        manager_limit: sig.manager_limit,
     });
     report(ServerState::Connected);
     info!("controller connected to the server");

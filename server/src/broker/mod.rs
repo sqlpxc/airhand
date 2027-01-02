@@ -114,6 +114,8 @@ pub struct Config {
     /// 一次粘贴（剪贴板里的一个文件公告）经中转最多传这么多字节的内容（`None`：不限；`Some(0)`：中转不传文件，
     /// 只能走直连）。在版本握手里告诉客户端（`ServerHello::file_limit`）；服务器按单条文件流兜底（见 [`relay`]）
     pub file_limit: Option<u64>,
+    /// Administrator opt-in for a larger, segmented manager batch.
+    pub manager_limit: Option<u64>,
 }
 
 impl Config {
@@ -343,6 +345,7 @@ impl Broker {
             mut os,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
         let mut hello = ServerHello::new(self.cfg.file_limit);
+        hello.manager_limit = self.cfg.manager_limit;
         if role == Role::Observe && version == SIGNAL_VERSION {
             hello.observed = Some(registry::observed(&conn));
         }

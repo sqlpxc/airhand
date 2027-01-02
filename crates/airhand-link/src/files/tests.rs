@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg, WINDOW};
+use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg, TransferFeatures, WINDOW};
 use tokio::sync::mpsc;
 
 use super::*;
@@ -24,7 +24,7 @@ struct Pair {
     taker: Files,
     /// 取的一方收到的公告
     offers: mpsc::UnboundedReceiver<RemoteOffer>,
-    /// 给的一方的文件消息（测试里偷看）
+    fetches: Arc<Mutex<Vec<(u32, u64, u64)>>>,
     _tasks: Vec<OwnedTask<()>>,
     _conns: (quinn::Connection, quinn::Connection),
 }
@@ -65,8 +65,19 @@ async fn pair(limit: Option<u64>) -> Pair {
         }
     });
     let g = giver.clone();
+    let fetches = Arc::new(Mutex::new(Vec::new()));
+    let requests = fetches.clone();
     let pump_a = tokio::spawn(async move {
         while let Some(m) = from_b.recv().await {
+            if let FileMsg::Fetch {
+                fetch,
+                offset,
+                until,
+                ..
+            } = &m
+            {
+                requests.lock().unwrap().push((*fetch, *offset, *until));
+            }
             g.handle(m);
         }
     });
@@ -78,6 +89,7 @@ async fn pair(limit: Option<u64>) -> Pair {
         giver,
         taker,
         offers,
+        fetches,
         _tasks: vec![
             ga,
             gb,
@@ -87,6 +99,408 @@ async fn pair(limit: Option<u64>) -> Pair {
         ],
         _conns: (a, b),
     }
+}
+
+fn managers(pair: &Pair, batch: Option<u64>, verified: bool) -> (FileChannel, FileChannel) {
+    for files in [&pair.giver, &pair.taker] {
+        files.enable_manager_with_limit(batch);
+        files.negotiate(verified.then_some(TransferFeatures {
+            version: 1,
+            stream: files.0.limit,
+            batch,
+            auto_segment: true,
+            resume_scope: Some([1; 16]),
+            stream_extensions: true,
+        }));
+    }
+    (pair.giver.manager().unwrap(), pair.taker.manager().unwrap())
+}
+
+async fn manager_offer(channel: &mut FileChannel) -> RemoteOffer {
+    loop {
+        if let ManagerEvent::Offer(offer) =
+            tokio::time::timeout(Duration::from_secs(5), channel.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        {
+            return offer;
+        }
+    }
+}
+
+fn file_paths(files: &Files) -> Paths {
+    files
+        .0
+        .transport
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .paths
+        .clone()
+}
+
+async fn attach_direct(files: &Files, connection: &quinn::Connection) -> OwnedTask<()> {
+    let paths = file_paths(files);
+    let stream = connection.open_uni().await.unwrap();
+    OwnedTask(tokio::spawn(paths.attach(connection.clone(), stream)))
+}
+
+#[tokio::test]
+async fn resumed_upload_rejects_new_children_before_announcing_them() {
+    let tmp = Temp::new("manifest");
+    let dir = tmp.0.join("root");
+    let nested = dir.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("original"), b"old").unwrap();
+    let pair = pair(None).await;
+    let (sender, mut receiver) = managers(&pair, None, true);
+    let manifest = std::sync::OnceLock::new();
+    let send = || sender.offer_checked(std::slice::from_ref(&dir), &manifest, || true);
+    let first = send().unwrap();
+    let original = manager_offer(&mut receiver).await;
+    drop(first);
+    std::fs::write(nested.join("added"), b"new").unwrap();
+    assert!(matches!(send(), Err(FileError::Changed)));
+    // No replacement offer was published.
+    assert!(original.is_current());
+}
+
+#[tokio::test]
+async fn manager_segments_a_resumed_file_without_gaps_or_double_counting() {
+    let temp = Temp::new("segments");
+    let path = temp.0.join("large.bin");
+    let cap = WINDOW + 11;
+    let start = 77;
+    let len = cap * 2 + start + 123;
+    let bytes = content(len as usize, 3);
+    std::fs::write(&path, &bytes).unwrap();
+    let pair = pair(Some(cap)).await;
+    let (sender, mut receiver) = managers(&pair, Some(len), true);
+    let grant = sender.offer(&[path], || true).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["large.bin"]), len, None);
+    file.seek(start);
+    let got = read_all(&mut file).await.unwrap();
+    assert!(got == bytes[start as usize..]);
+    assert_eq!(
+        *pair.fetches.lock().unwrap(),
+        [
+            (1, start, start + WINDOW),
+            (2, start + cap, start + cap + WINDOW),
+            (3, start + 2 * cap, len),
+        ]
+    );
+    assert_eq!(grant.progress().bytes, len);
+    assert_eq!(grant.progress().state, SendState::Sent);
+    file.seek(cap * 2);
+    assert!(read_all(&mut file).await.unwrap() == bytes[2 * cap as usize..]);
+    assert_eq!(grant.progress().bytes, len);
+}
+
+#[tokio::test]
+async fn file_manager_automatically_sizes_ranges_on_a_stream_only_relay() {
+    let temp = Temp::new("auto-range");
+    let path = temp.0.join("payload");
+    for cap in [53, 1_003, 256 * 1024 + 37] {
+        let len = cap * 2 + 1;
+        let bytes = content(len as usize, 47);
+        std::fs::write(&path, &bytes).unwrap();
+        let pair = pair(Some(cap)).await;
+        let (sender, mut receiver) = managers(&pair, None, true);
+        assert_eq!(sender.policy().segment, Some(cap));
+        assert_eq!(sender.policy().relay_limit, None);
+        let _grant = sender.offer(std::slice::from_ref(&path), || true).unwrap();
+        let remote = manager_offer(&mut receiver).await;
+        let mut file = remote.open(p(&["payload"]), len, None);
+        assert!(read_all(&mut file).await.unwrap() == bytes);
+        assert_eq!(
+            *pair.fetches.lock().unwrap(),
+            [(1, 0, cap), (2, cap, 2 * cap), (3, 2 * cap, len)]
+        );
+    }
+}
+
+#[tokio::test]
+async fn manager_limits_are_frozen_and_legacy_peers_keep_their_wire_layout() {
+    let pair = pair(Some(1000)).await;
+    let features = TransferFeatures {
+        version: 1,
+        stream: Some(1000),
+        batch: None,
+        auto_segment: false,
+        resume_scope: None,
+        stream_extensions: false,
+    };
+    pair.giver.enable_manager();
+    pair.giver.negotiate(Some(features));
+    let channel = pair.giver.manager().unwrap();
+    assert!(channel.policy().verified);
+    assert_eq!(channel.policy().segment, None);
+    assert_eq!(channel.policy().relay_limit, Some(1000));
+    pair.giver.negotiate(Some(TransferFeatures {
+        auto_segment: true,
+        ..features
+    }));
+    assert_eq!(channel.policy().segment, None);
+
+    pair.taker.enable_manager_with_limit(Some(3000));
+    pair.taker.negotiate(Some(TransferFeatures {
+        batch: Some(3000),
+        ..features
+    }));
+    let channel = pair.taker.manager().unwrap();
+    assert_eq!(channel.policy().segment, Some(1000));
+    assert_eq!(channel.policy().relay_limit, Some(3000));
+}
+
+#[tokio::test]
+async fn only_extended_direct_peers_fetch_past_the_relay_boundary() {
+    let tmp = Temp::new("direct-ranges");
+    let path = tmp.0.join("data");
+    let bytes = content(2_007, 31);
+    std::fs::write(&path, &bytes).unwrap();
+    for extended in [true, false] {
+        let pair = pair(Some(1_000)).await;
+        for files in [&pair.giver, &pair.taker] {
+            files.enable_manager_with_limit(Some(2_000));
+            files.negotiate(Some(TransferFeatures {
+                version: 1,
+                stream: Some(1_000),
+                batch: Some(2_000),
+                auto_segment: true,
+                resume_scope: Some([1; 16]),
+                stream_extensions: extended,
+            }));
+        }
+        let sender = pair.giver.manager().unwrap();
+        let mut receiver = pair.taker.manager().unwrap();
+        let (a, b) = &pair._conns;
+        let _send = attach_direct(&pair.giver, a).await;
+        let _recv = attach_direct(&pair.taker, b).await;
+        let _grant = sender.offer(std::slice::from_ref(&path), || true).unwrap();
+        let offer = manager_offer(&mut receiver).await;
+        let mut file = offer.open(p(&["data"]), bytes.len() as u64, None);
+        assert_eq!(read_all(&mut file).await.unwrap(), bytes);
+        let expected = if extended {
+            vec![(1, 0, 2_007)]
+        } else {
+            vec![(1, 0, 1_000), (2, 1_000, 2_000), (3, 2_000, 2_007)]
+        };
+        assert_eq!(*pair.fetches.lock().unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn stale_direct_request_restarts_at_the_same_offset_and_obeys_relay_limits() {
+    let tmp = Temp::new("direct-stale");
+    let path = tmp.0.join("data");
+    let bytes = content(2_084, 31);
+    std::fs::write(&path, &bytes).unwrap();
+    for batch in [None, Some(2_000)] {
+        let pair = pair(Some(1_000)).await;
+        let (sender, mut receiver) = managers(&pair, batch, true);
+        // Only the receiver still believes a direct connection is usable.
+        let b = &pair._conns.1;
+        let _recv = attach_direct(&pair.taker, b).await;
+        let grant = sender.offer(std::slice::from_ref(&path), || true).unwrap();
+        let offer = manager_offer(&mut receiver).await;
+        let mut file = offer.open(p(&["data"]), bytes.len() as u64, None);
+        file.seek(77);
+        let result = read_all(&mut file).await;
+        let requests = pair.fetches.lock().unwrap();
+        assert_eq!(requests[..2], [(1, 77, 2_084), (2, 77, 1_077)]);
+        if batch.is_some() {
+            assert_eq!(result, Err(FileError::TooLarge));
+            assert_eq!(grant.progress().bytes, 0);
+        } else {
+            assert_eq!(result.unwrap(), bytes[77..]);
+            assert_eq!(requests[2..], [(3, 1_077, 2_077), (4, 2_077, 2_084)]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn broken_direct_stream_resumes_by_relay_ranges_after_consumed_bytes() {
+    let tmp = Temp::new("direct-break");
+    let path = tmp.0.join("data");
+    let bytes = content(2 * WINDOW as usize + 17, 31);
+    std::fs::write(&path, &bytes).unwrap();
+    let cap = WINDOW / 4;
+    let pair = pair(Some(cap)).await;
+    let (sender, mut receiver) = managers(&pair, None, true);
+    let (a, b) = crate::tests::quic_pair().await;
+    let _send = attach_direct(&pair.giver, &a).await;
+    let _recv = attach_direct(&pair.taker, &b).await;
+    let inbox = crate::lanes::Inbox::new();
+    let _direct = OwnedTask(tokio::spawn(crate::lanes::accept_direct(
+        b.clone(),
+        pair.taker.0.session_id,
+        inbox.feed.clone(),
+        None,
+    )));
+    let _files = OwnedTask(tokio::spawn(fetch::accept(
+        pair.taker.0.clone(),
+        inbox.files,
+    )));
+    let grant = sender.offer(&[path], || true).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["data"]), bytes.len() as u64, None);
+    let mut first = [0; 1_000];
+    assert_eq!(file.read(&mut first).await.unwrap(), first.len());
+    assert_eq!(first, &bytes[..first.len()]);
+    // The initial credit cannot cover the whole file. Break the real QUIC
+    // stream with data in flight, leaving the primary connection intact.
+    b.close(0u32.into(), b"direct path lost");
+    a.close(0u32.into(), b"direct path lost");
+    let rest = read_all(&mut file).await.unwrap();
+    assert!(rest == bytes[first.len()..]);
+    assert_eq!(grant.progress().bytes, bytes.len() as u64);
+    let requests = pair.fetches.lock().unwrap();
+    assert_eq!(requests[0], (1, 0, WINDOW));
+    assert!((first.len() as u64..=WINDOW).contains(&requests[1].1));
+    for &(_, offset, until) in &requests[1..] {
+        assert_eq!(until, (offset + cap).min(bytes.len() as u64));
+    }
+}
+
+#[tokio::test]
+async fn auto_segments_match_after_falling_back_from_direct_to_relay() {
+    let tmp = Temp::new("auto-fallback");
+    let path = tmp.0.join("data");
+    let bytes = content(2_007, 31);
+    std::fs::write(&path, &bytes).unwrap();
+    let pair = pair(Some(1000)).await;
+    let (sender, mut receiver) = managers(&pair, None, true);
+    let paths = file_paths(&pair.giver);
+    let connection = pair._conns.0.clone();
+    let _mirror = paths.attach(connection.clone(), connection.open_uni().await.unwrap());
+    assert!(sender.policy().direct);
+    let _grant = sender.offer(&[path], || true).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["data"]), bytes.len() as u64, None);
+    let mut first = [0; 1_000];
+    assert_eq!(file.read(&mut first).await.unwrap(), first.len());
+    paths.detach();
+    assert!(!sender.policy().direct);
+    assert_eq!(&first[..], &bytes[..1000]);
+    assert_eq!(read_all(&mut file).await.unwrap(), bytes[1000..]);
+}
+
+#[tokio::test]
+async fn manager_never_segments_when_disabled_or_over_the_batch_limit() {
+    let temp = Temp::new("segments-policy");
+    let small = temp.0.join("small");
+    let big = temp.0.join("big");
+    std::fs::write(&small, [0u8; 500]).unwrap();
+    std::fs::write(&big, [1u8; 1501]).unwrap();
+    for (stream, batch, verified) in [
+        (1000, None, false),
+        (1000, Some(3000), false),
+        (0, Some(3000), true),
+        (1000, Some(2000), true),
+    ] {
+        let pair = pair(Some(stream)).await;
+        let (sender, mut receiver) = managers(&pair, batch, verified);
+        let _grant = sender
+            .offer(&[small.clone(), big.clone()], || true)
+            .unwrap();
+        let offer = manager_offer(&mut receiver).await;
+        let mut file = offer.open(p(&["small"]), 500, None);
+        file.seek(499);
+        assert_eq!(read_all(&mut file).await, Err(FileError::TooLarge));
+    }
+}
+
+#[tokio::test]
+async fn manager_retries_a_busy_range_from_the_same_byte_with_a_new_id() {
+    struct BusyOnce(LocalFs, std::sync::atomic::AtomicBool);
+    impl Provider for BusyOnce {
+        fn items(&self) -> Vec<FileEntry> {
+            self.0.items()
+        }
+        fn read_dir(&self, path: &[String]) -> Result<Vec<FileEntry>, FileError> {
+            self.0.read_dir(path)
+        }
+        fn open(
+            &self,
+            path: &[String],
+            offset: u64,
+        ) -> Result<(Box<dyn std::io::Read + Send>, FileEntry), FileError> {
+            if offset == 1_000 && !self.1.swap(true, Ordering::Relaxed) {
+                return Err(FileError::Busy);
+            }
+            self.0.open(path, offset)
+        }
+    }
+    let temp = Temp::new("segments-retry");
+    let path = temp.0.join("data");
+    let data = content(1_901, 9);
+    std::fs::write(&path, &data).unwrap();
+    let pair = pair(Some(1_000)).await;
+    let (_sender, mut receiver) = managers(&pair, Some(2_000), true);
+    let provider = BusyOnce(LocalFs::new(&[path]), Default::default());
+    pair.giver.offer(Arc::new(provider)).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["data"]), data.len() as u64, None);
+    assert_eq!(read_all(&mut file).await.unwrap(), data);
+    assert_eq!(
+        *pair.fetches.lock().unwrap(),
+        [(1, 0, 1_000), (2, 1_000, 1_901), (3, 1_000, 1_901)]
+    );
+}
+
+#[tokio::test]
+async fn manager_rechecks_the_relay_budget_after_a_direct_path_disconnects() {
+    let temp = Temp::new("segments-direct");
+    let path = temp.0.join("data");
+    let payload = content(2_003, 31);
+    std::fs::write(&path, &payload).unwrap();
+    let pair = pair(Some(1_000)).await;
+    let (sender, mut receiver) = managers(&pair, Some(2_000), true);
+    let paths = file_paths(&pair.giver);
+    // The real loopback QUIC connection can occupy either path slot.
+    let connection = pair._conns.0.clone();
+    let _mirror = paths.attach(connection.clone(), connection.open_uni().await.unwrap());
+    let _grant = sender.offer(&[path], || true).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["data"]), payload.len() as u64, None);
+    let mut first = [0; 1_000];
+    assert_eq!(file.read(&mut first).await.unwrap(), first.len());
+    assert_eq!(first, &payload[..1_000]);
+    paths.detach();
+    assert_eq!(read_all(&mut file).await, Err(FileError::TooLarge));
+}
+
+#[tokio::test]
+#[ignore = "large QUIC loopback transfer for checking the default 50 MiB stream boundary"]
+async fn manager_transports_more_than_fifty_mib() {
+    let temp = Temp::new("segments-50");
+    let path = temp.0.join("large.bin");
+    let cap = 50 << 20;
+    let len = cap + 900_007;
+    let bytes = content(len as usize, 17);
+    std::fs::write(&path, &bytes).unwrap();
+    let pair = pair(Some(cap)).await;
+    let (sender, mut receiver) = managers(&pair, None, true);
+    let grant = sender.offer(&[path], || true).unwrap();
+    let offer = manager_offer(&mut receiver).await;
+    let mut file = offer.open(p(&["large.bin"]), len, None);
+    let mut buf = [0; 98_997];
+    while file.position() < len {
+        let start = file.position() as usize;
+        let n = tokio::time::timeout(Duration::from_secs(5), file.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0 && buf[..n] == bytes[start..start + n]);
+    }
+    assert_eq!(
+        *pair.fetches.lock().unwrap(),
+        [(1, 0, WINDOW), (2, cap, len)]
+    );
+    assert_eq!(grant.progress().bytes, len);
 }
 
 /// 临时目录（测试结束时删掉）
@@ -510,6 +924,7 @@ async fn changed_missing_and_replayed_requests_fail() {
         size: 100,
         mtime: None,
         until: WINDOW,
+        direct: false,
     };
     spy.handle(fetch(5));
     spy.handle(FileMsg::Cancel { fetch: 5 });
@@ -610,4 +1025,203 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap()
         .unwrap();
     assert!(got == data);
+}
+
+#[tokio::test]
+async fn manager_filters_hidden_entries_before_announcement_and_quota() {
+    let temp = Temp::new("manager-visibility");
+    let folder = temp.0.join("project");
+    std::fs::create_dir_all(folder.join(".git")).unwrap();
+    std::fs::write(folder.join(".git/private"), b"history").unwrap();
+    std::fs::write(folder.join(".env"), b"private").unwrap();
+    std::fs::write(folder.join("readme"), b"ok").unwrap();
+    let mut pair = pair(Some(2)).await;
+    assert!(pair.giver.manager().is_none());
+    pair.giver.enable_manager();
+    let channel = pair.giver.manager().unwrap();
+    let grant = channel.offer(&[folder], || true).unwrap();
+    let offer = next_offer(&mut pair).await;
+    assert_eq!(grant.skipped(), 2);
+    assert_eq!(grant.progress().total, Some(2));
+    let listed = offer.list(&p(&["project"]), true).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name(), "readme");
+    let mut reader = offer.open(p(&["project", "readme"]), 2, None);
+    assert_eq!(read_all(&mut reader).await.unwrap(), b"ok");
+    let mut reader = offer.open(p(&["project", ".env"]), 7, None);
+    assert!(read_all(&mut reader).await.is_err());
+}
+
+#[tokio::test]
+async fn picked_files_wait_for_paste_and_count_only_unique_content() {
+    let temp = Temp::new("selected");
+    let dir = temp.0.join("文档");
+    std::fs::create_dir_all(dir.join("nested")).unwrap();
+    std::fs::write(dir.join("nested/a"), b"abc").unwrap();
+    std::fs::write(temp.0.join("b"), b"12345").unwrap();
+    let mut pair = pair(None).await;
+    let send = Selection::prepare(&[dir.clone(), temp.0.join("b")], || true)
+        .unwrap()
+        .publish(&pair.giver)
+        .unwrap();
+    let offer = next_offer(&mut pair).await;
+    offer.ready();
+    assert!(pair.giver.await_ready(Duration::from_secs(5)).await);
+    assert_eq!(
+        send.progress(),
+        SendProgress {
+            bytes: 0,
+            total: Some(8),
+            state: SendState::Waiting,
+        }
+    );
+
+    // Late additions are neither listed nor part of the read grant.
+    std::fs::write(dir.join("new"), b"private").unwrap();
+    assert_eq!(offer.list(&p(&["文档"]), true).await.unwrap().len(), 2);
+    let read_a = || offer.open(p(&["文档", "nested", "a"]), 3, None);
+    for _ in 0..2 {
+        assert_eq!(read_all(&mut read_a()).await.unwrap(), b"abc");
+        assert_eq!(send.progress().bytes, 3);
+        assert_ne!(send.progress().state, SendState::Sent);
+    }
+    let mut tail = offer.open(p(&["b"]), 5, None);
+    tail.seek(3);
+    assert_eq!(read_all(&mut tail).await.unwrap(), b"45");
+    assert_ne!(send.progress().state, SendState::Sent);
+    assert_eq!(
+        read_all(&mut offer.open(p(&["b"]), 5, None)).await.unwrap(),
+        b"12345"
+    );
+    assert_eq!(
+        send.progress(),
+        SendProgress {
+            bytes: 8,
+            total: Some(8),
+            state: SendState::Sent
+        }
+    );
+    drop(send);
+    assert_eq!(read_all(&mut read_a()).await, Err(FileError::Expired));
+}
+
+#[tokio::test]
+async fn cancel_picked_files_stops_their_streams_but_not_a_later_copy() {
+    let temp = Temp::new("selected-cancel");
+    let path = temp.0.join("large");
+    std::fs::write(&path, vec![1; 3 * WINDOW as usize]).unwrap();
+    let mut pair = pair(None).await;
+    let send = Selection::prepare(&[path], || true)
+        .unwrap()
+        .publish(&pair.giver)
+        .unwrap();
+    let offer = next_offer(&mut pair).await;
+    let mut file = offer.open(p(&["large"]), 3 * WINDOW, None);
+    assert_eq!(file.read(&mut [0]).await.unwrap(), 1);
+    assert_eq!(send.progress().state, SendState::Sending);
+    send.cancel();
+    assert_eq!(serve::serving(&pair.giver.0), 0);
+    assert!(!pair.giver.awaiting_ready());
+    assert_eq!(send.progress().state, SendState::Cancelled);
+    assert!(read_all(&mut file).await.is_err());
+
+    pair.giver
+        .offer_image(bytes::Bytes::from_static(b"later"))
+        .unwrap();
+    let other = next_offer(&mut pair).await;
+    drop(send);
+    assert!(pair.giver.awaiting_ready());
+    assert_eq!(
+        read_all(&mut other.image().unwrap()).await.unwrap(),
+        b"later"
+    );
+}
+
+#[tokio::test]
+async fn picked_files_obey_lease_limits_and_snapshot_metadata() {
+    let temp = Temp::new("selected-permission");
+    let path = temp.0.join("file");
+    std::fs::write(&path, b"1234").unwrap();
+    let prepare = || Selection::prepare(std::slice::from_ref(&path), || true).unwrap();
+    assert!(matches!(
+        Selection::prepare(std::slice::from_ref(&path), || false),
+        Err(FileError::Expired)
+    ));
+    let mut pair = pair(Some(3)).await;
+    pair.giver.set_paused(true);
+    assert!(matches!(
+        prepare().publish(&pair.giver),
+        Err(FileError::Closed)
+    ));
+    pair.giver.set_paused(false);
+    let send = prepare().publish(&pair.giver).unwrap();
+    let offer = next_offer(&mut pair).await;
+    assert_eq!(
+        read_all(&mut offer.open(p(&["file"]), 4, None)).await,
+        Err(FileError::TooLarge)
+    );
+    assert_eq!(
+        send.progress().state,
+        SendState::Failed(FileError::TooLarge)
+    );
+    std::fs::write(&path, b"12").unwrap();
+    assert_eq!(
+        read_all(&mut offer.open(p(&["file"]), 2, None)).await,
+        Err(FileError::Changed)
+    );
+
+    let next = prepare().publish(&pair.giver).unwrap();
+    let next_offer = next_offer(&mut pair).await;
+    drop(send);
+    pair.giver.set_clipboard_enabled(false);
+    pair.giver.set_clipboard_enabled(true);
+    assert_eq!(next.progress().state, SendState::Cancelled);
+    assert_eq!(
+        read_all(&mut next_offer.open(p(&["file"]), 2, None)).await,
+        Err(FileError::Expired)
+    );
+}
+
+#[tokio::test]
+async fn remote_clipboard_changes_retire_only_a_waiting_manual_send() {
+    let temp = Temp::new("selected-replaced");
+    let path = temp.0.join("file");
+    std::fs::write(&path, b"abc").unwrap();
+    let mut pair = pair(None).await;
+    for text in [true, false] {
+        let send = Selection::prepare(std::slice::from_ref(&path), || true)
+            .unwrap()
+            .publish(&pair.giver)
+            .unwrap();
+        let outgoing = next_offer(&mut pair).await;
+        outgoing.ready();
+        if text {
+            pair.giver.remote_cleared();
+        } else {
+            let incoming = pair
+                .giver
+                .handle(FileMsg::Offer {
+                    clip: 3,
+                    items: outgoing.items().to_vec(),
+                    png: false,
+                })
+                .unwrap();
+            assert!(incoming.is_current());
+        }
+        assert_eq!(send.progress().state, SendState::Cancelled);
+        assert_eq!(
+            read_all(&mut outgoing.open(p(&["file"]), 3, None)).await,
+            Err(FileError::Expired)
+        );
+    }
+    // Preserve the existing lazy clipboard semantics for other offers.
+    pair.giver.offer(Arc::new(LocalFs::new(&[path])));
+    let ordinary = next_offer(&mut pair).await;
+    pair.giver.remote_cleared();
+    assert_eq!(
+        read_all(&mut ordinary.open(p(&["file"]), 3, None))
+            .await
+            .unwrap(),
+        b"abc"
+    );
 }

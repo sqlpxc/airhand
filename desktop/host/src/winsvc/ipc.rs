@@ -108,6 +108,9 @@ pub enum ToAgent {
     SetRemoteTerminal {
         on: bool,
     },
+    SetRemoteFiles {
+        on: bool,
+    },
     SetViewOnly {
         on: bool,
     },
@@ -379,6 +382,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 crate::runtime::terminal::save_allowed(&hub, on)
+            })
+            .await;
+        }
+        ToAgent::SetRemoteFiles { on } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::runtime::file_access::save_allowed(&hub, on)
             })
             .await;
         }
@@ -925,6 +935,13 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(true));
         assert!(crate::runtime::ending::lock_on_end());
         crate::runtime::ending::set_lock_on_end(false);
+
+        for on in [false, true] {
+            send_line(&mut w, &ToAgent::SetRemoteFiles { on })
+                .await
+                .unwrap();
+            assert_eq!(next().await.host.remote_files, Some(on));
+        }
 
         for on in [false, true] {
             send_line(&mut w, &ToAgent::SetUsbKeyboardMouse { on })
