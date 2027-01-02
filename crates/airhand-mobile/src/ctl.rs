@@ -457,6 +457,11 @@ mod tests {
             event,
             json!({"type":"server","state":{"state":"connected"}})
         );
+        let unpaired =
+            json!({"cmd":"connect","code":"100.101.102.103:4434","mode":{"kind":"viewOnly"}});
+        let reply: serde_json::Value =
+            serde_json::from_str(&ctl.call(&unpaired.to_string())).unwrap();
+        assert_eq!(reply["err"]["kind"], "pairingRequired", "{reply}");
         for cmd in [
             json!({"cmd":"watchDevices","generation":1,
                 "devices":[{"code":123456,"resume":vec![7; 16]}]}),

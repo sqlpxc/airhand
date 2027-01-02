@@ -121,8 +121,7 @@ fn networks() -> Result<Vec<Network>> {
                 connection.GetConnectionId()?
             );
             for iface in &adapters {
-                if !iface.is_oper_up()
-                    || iface.is_p2p()
+                if !airhand_link::lan::can_listen_on(iface)
                     || iface.name.is_empty()
                     || !iface.adapter_name.eq_ignore_ascii_case(&adapter)
                 {

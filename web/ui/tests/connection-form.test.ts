@@ -3,16 +3,18 @@ import test from "node:test";
 import { codeDigits, extensionResolution, lanTarget, pasteCodes, requestsPairing, resolutionPresets, validControlCode, validPairing } from "../src/lib/connection-form.ts";
 
 test("typed LAN IPs match only an advertised endpoint, with canonical spelling and the default port", () => {
-  const allowed = ["10.0.0.8:4434", "10.0.0.9:8080", "[fd00::a]:4434", "[fc00:1::1]:80"];
+  const allowed = ["10.0.0.8:4434", "10.0.0.9:8080", "[fd00::a]:4434", "[fc00:1::1]:80", "100.64.0.1:4434"];
   for (const [input, index] of [
     ["10.0.0.8", 0], [" 10.0.0.8:4434\n", 0], ["10.0.0.9:8080", 1],
     ["FD00::A", 2], ["[fd00::a]", 2], ["[fd00:0:0::a]:4434", 2], ["[FC00:0001::1]:80", 3],
+    ["100.64.0.1", 4],
   ] as const) {
     assert.equal(lanTarget(input, allowed), allowed[index], input);
     assert.equal(lanTarget(input, []), null);
   }
   for (const input of [
     "10.0.0.9", "10.0.0.8:4433", "10.0.0.8:0", "10.0.0.8:65536", "10.0.0.8:4434/path",
+    "100.64.0.1:4435", "100.64.0.2", "100.64.0.0/10",
     "010.0.0.8", "10.8", "0x0a000008", "localhost", "https://10.0.0.8:4434", "127.0.0.1:4434",
     "[fd00::a%0]", "fd00::a:4434", "[fd00::a]:8080", "fc00:1::1:80", "[fd00:::a]", "", "123456",
   ]) assert.equal(lanTarget(input, allowed), null, input);

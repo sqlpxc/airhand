@@ -53,9 +53,9 @@
     <!-- Direct LAN connections -->
     <string name="lan_via_code">Control code</string>
     <string name="lan_direct">Direct LAN</string>
-    <string name="lan_connect_hint">On the same network, enter the other device’s IP address. The default port is 4434. No relay or internet needed.</string>
+    <string name="lan_connect_hint">On a LAN or a virtual network such as Tailscale, enter the other device’s IP address. Default port: 4434. No relay needed.</string>
     <string name="lan_address">IP address and port</string>
-    <string name="lan_invalid_address">Enter a private IPv4 or IPv6 ULA address and UDP port, e.g. 192.168.1.2:4434 or [fd00::1]:4434.</string>
+    <string name="lan_invalid_address">Enter a private IPv4, CGNAT IPv4 or IPv6 ULA address, e.g. 100.101.102.103:4434 or [fd00::1]:4434.</string>
     <string name="lan_copy_address">Copy address</string>
     <string name="lan_paste_address">Paste address</string>
     <string name="lan_delete_text">Disconnect all sessions for “%1$s” and remove its saved LAN identity? You’ll need its address to connect again.</string>
@@ -65,20 +65,20 @@
     <string name="lan_camera_denied">Camera unavailable. Allow camera access in Android settings or enter the address manually.</string>
     <string name="lan_qr">QR code</string>
     <string name="lan_qr_hint">In Airhand, choose Direct LAN → Scan QR. This code contains only the address. Enter the pairing code separately on first connection.</string>
-    <string name="lan_sharing_hint">Let nearby devices connect by IP address or QR code on your local network. No relay needed.</string>
+    <string name="lan_sharing_hint">Let devices connect by IP address or QR code over a LAN or a virtual network such as Tailscale. Use only on trusted networks.</string>
     <string name="lan_only">Sharing will start on the local network only.</string>
     <plurals name="lan_and_relays">
         <item quantity="one">Sharing will start on the local network and %1$d relay.</item>
         <item quantity="other">Sharing will start on the local network and %1$d relays.</item>
     </plurals>
     <string name="lan_enable">Enable LAN sharing?</string>
-    <string name="lan_enable_hint">When you start sharing, devices on your network can connect directly. Devices previously paired on LAN won’t need a pairing code.</string>
+    <string name="lan_enable_hint">When sharing starts, this device will accept connections on LAN and CGNAT addresses. Devices previously paired on LAN won’t need a pairing code.</string>
     <string name="lan_enable_live">Your screen is already live. Devices paired on LAN can reconnect immediately without a new Android prompt.</string>
     <string name="lan_disable">Turn off LAN sharing?</string>
     <string name="lan_disable_hint">Stop accepting direct connections the next time you share. LAN pairings will be kept.</string>
     <string name="lan_disable_live">Disconnect LAN viewers and keep their pairings. Sharing through relays will continue. Without an active relay, screen capture will stop.</string>
     <string name="lan_starting">Starting LAN listener…</string>
-    <string name="lan_no_address">No LAN address available. Check your Wi-Fi or Ethernet connection and UDP port.</string>
+    <string name="lan_no_address">No direct address available. Check your LAN or virtual network connection and UDP port.</string>
     <string name="lan_address_hint">Use an address below or show its QR code to the other device.</string>
     <string name="lan_port">LAN UDP port</string>
     <string name="lan_port_value">UDP port: %1$d</string>

@@ -69,11 +69,14 @@ fn approved() -> (Manager, Fake) {
 }
 
 #[test]
-fn remote_scope_is_the_exact_on_link_private_prefix() {
+fn remote_scope_preserves_on_link_prefixes_within_allowed_ranges() {
     for (ip, prefix, expected) in [
         ("192.168.1.20", 24, "192.168.1.0/24"),
         ("172.20.21.1", 20, "172.20.16.0/20"),
         ("10.1.2.7", 31, "10.1.2.6/31"),
+        ("100.64.0.0", 10, "100.64.0.0/10"),
+        ("100.101.102.103", 24, "100.101.102.0/24"),
+        ("100.127.255.255", 31, "100.127.255.254/31"),
         ("fd00:1::7", 64, "fd00:1::/64"),
     ] {
         assert_eq!(
@@ -88,6 +91,10 @@ fn remote_scope_is_the_exact_on_link_private_prefix() {
         ("192.168.1.1", 15),
         ("192.168.1.1", 32),
         ("192.168.1.1", 255),
+        ("100.63.255.255", 32),
+        ("100.128.0.0", 32),
+        ("100.64.0.1", 9),
+        ("100.64.0.1", 33),
         ("8.8.8.8", 24),
         ("127.0.0.1", 8),
         ("fd00::1", 6),
@@ -97,6 +104,49 @@ fn remote_scope_is_the_exact_on_link_private_prefix() {
     ] {
         assert!(subnet(ip.parse().unwrap(), prefix).is_none());
     }
+}
+
+#[test]
+fn cgnat_host_route_requires_explicit_approval_on_the_bound_adapter() {
+    let ip = "100.101.102.103".parse().unwrap();
+    let vpn = Network {
+        identity: "vpn/network/connection".into(),
+        name: "Mesh".into(),
+        interface: "VPN".into(),
+        ip,
+        subnet: subnet(ip, 32).unwrap(),
+        ..wifi()
+    };
+    assert_eq!(vpn.subnet, "100.64.0.0/10");
+    let mut rules = Fake {
+        network: Some(vpn.clone()),
+        ..Default::default()
+    };
+    let mut manager = Manager::default();
+    let bound = [SocketAddr::new(ip, 4434)];
+    let change = Change {
+        expected: vpn.clone(),
+        ..grant()
+    };
+    assert!(manager.update(&mut rules, true, &bound, None).1.unwrap());
+    assert!(rules.installed.is_none());
+    assert!(
+        !manager
+            .update(&mut rules, true, &[address(4434)], Some(&change))
+            .1
+            .unwrap()
+    );
+    assert!(rules.installed.is_none());
+    assert!(
+        manager
+            .update(&mut rules, true, &bound, Some(&change))
+            .1
+            .unwrap()
+    );
+    assert_eq!(rules.installed, Some((vpn, 4434)));
+    rules.network.as_mut().unwrap().identity = "other/network/connection".into();
+    assert!(manager.update(&mut rules, true, &bound, None).1.unwrap());
+    assert!(rules.installed.is_none());
 }
 
 #[test]

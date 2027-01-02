@@ -101,7 +101,7 @@ The host connects to the relay server and gets a 6-digit control code; the contr
 ### On a LAN (no deployment)
 
 1. Enable **LAN sharing** on the host's sharing panel. Start an uninstalled desktop build with `airhand --host`. On mobile start screen capture or a system broadcast.
-2. Enter the displayed address on the controller, e.g. `192.168.1.20:4434` or `[fd00::20]:4434`. Android phones and iPhones/iPads can also scan the QR code in LAN mode.
+2. Enter the displayed address on the controller, e.g. `192.168.1.20:4434` or `[fd00::20]:4434`. On Tailscale or a similar virtual network, choose its CGNAT address, e.g. `100.101.102.103:4434`. Android phones and iPhones/iPads can also scan the QR code in LAN mode.
 3. Enter the **LAN** pairing code the first time. The QR code contains only the address. See [LAN connections](docs/usage.md#lan-connections).
 
 ### Across networks with a control code

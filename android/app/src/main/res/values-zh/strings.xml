@@ -52,9 +52,9 @@
     <!-- 局域网直连 -->
     <string name="lan_via_code">控制码</string>
     <string name="lan_direct">局域网直连</string>
-    <string name="lan_connect_hint">两台设备在同一局域网时，输入对方的 IP 地址即可（默认端口 4434），无需外网或中转服务器。</string>
+    <string name="lan_connect_hint">通过局域网或 Tailscale 等虚拟网络直连。输入对方的 IP 地址即可（默认端口 4434），无需中转服务器。</string>
     <string name="lan_address">IP 地址和端口</string>
-    <string name="lan_invalid_address">请输入私有 IPv4 或 IPv6 ULA 地址和 UDP 端口，例如 192.168.1.2:4434 或 [fd00::1]:4434。</string>
+    <string name="lan_invalid_address">请输入私有 IPv4、CGNAT IPv4 或 IPv6 ULA 地址，例如 100.101.102.103:4434 或 [fd00::1]:4434。</string>
     <string name="lan_copy_address">复制地址</string>
     <string name="lan_paste_address">粘贴地址</string>
     <string name="lan_delete_text">断开与“%1$s”的所有会话并删除已记住的局域网设备身份？下次连接时需要重新输入地址。</string>
@@ -64,19 +64,19 @@
     <string name="lan_camera_denied">无法使用相机。请在系统设置中允许相机权限，或手动输入地址。</string>
     <string name="lan_qr">二维码</string>
     <string name="lan_qr_hint">在对方的 Airhand 中选择“局域网直连 → 扫码连接”。二维码只包含地址，首次连接仍需单独输入配对码。</string>
-    <string name="lan_sharing_hint">允许同一局域网内的设备输入 IP 地址或扫码直连，无需中转服务器。</string>
+    <string name="lan_sharing_hint">允许设备通过局域网或 Tailscale 等虚拟网络输入 IP 地址或扫码直连。请仅在可信网络上开启。</string>
     <string name="lan_only">将仅在局域网内共享。</string>
     <plurals name="lan_and_relays">
         <item quantity="other">将同时在局域网和 %1$d 台中转服务器上共享。</item>
     </plurals>
     <string name="lan_enable">开启局域网共享？</string>
-    <string name="lan_enable_hint">开始共享后，同一局域网内的设备可以直连本机。之前在局域网中配对过的设备无需再输入配对码。</string>
+    <string name="lan_enable_hint">开始共享后，本机将在局域网和 CGNAT 地址上接受直连。之前在局域网中配对过的设备无需再输入配对码。</string>
     <string name="lan_enable_live">屏幕正在共享，开启后已在局域网中配对的设备可以立即重新连接，Android 不会再次请求录屏授权。</string>
     <string name="lan_disable">关闭局域网共享？</string>
     <string name="lan_disable_hint">下次共享时不再接受局域网直连，已有的局域网配对记录会保留。</string>
     <string name="lan_disable_live">将断开局域网直连的设备并保留配对记录。中转共享不受影响；如果没有启用中转共享，录屏也会停止。</string>
     <string name="lan_starting">正在开启局域网监听…</string>
-    <string name="lan_no_address">暂无可用的局域网地址，请检查无线网络或网线连接及 UDP 端口。</string>
+    <string name="lan_no_address">暂无可用的直连地址，请检查局域网或虚拟网络连接及 UDP 端口。</string>
     <string name="lan_address_hint">请在对方设备上输入下方地址，或让对方扫描对应的二维码。</string>
     <string name="lan_port">局域网 UDP 端口</string>
     <string name="lan_port_value">UDP 端口：%1$d</string>

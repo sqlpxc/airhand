@@ -56,7 +56,7 @@ The two ends first complete the end-to-end handshake: they check each other's id
 
 ### Standalone LAN
 
-`crates/airhand-link/src/lan.rs` and `lan/listener.rs` implement the brokerless entry point. Hosts bind each active private address separately and reconcile only changed listeners. Controllers need no DNS, `ServerHello`, `SessionGrant`, relay resume token or presence subscription. `Connected` on a LAN controller service means **ready to dial**, not that a particular host is online.
+`crates/airhand-link/src/lan.rs` and `lan/listener.rs` implement the brokerless entry point. Dial targets, listener addresses and inbound sources share the same private IPv4, CGNAT (`100.64.0.0/10`) and IPv6 ULA checks. Hosts skip known cellular interfaces and accept only CGNAT addresses on point-to-point interfaces. They bind each eligible address separately and reconcile only changed listeners. Controllers need no DNS, `ServerHello`, `SessionGrant`, relay resume token or presence subscription. `Connected` on a LAN controller service means **ready to dial**, not that a particular host is online.
 
 Each session uses one QUIC connection with ALPN `airhand-lan/1`. The first eight bytes of the TLS 1.3 exporter output give the session ID. The other 32 bytes and LAN protocol identifier bind Noise to this transport. The first client unidirectional stream contains only a FIN-delimited `HandshakeInit` (16 KiB maximum). The host replies on the normal control lane. Its name and OS are included in the encrypted `HostVerdict` only on admission. Pairing has a separate SPAKE2 domain; known peers use IK with a pinned key. No extra identity lookup or certificate exchange is necessary.
 

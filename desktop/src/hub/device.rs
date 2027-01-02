@@ -206,8 +206,8 @@ impl Hub {
             .to_string()
         } else if self.code_error && local {
             tr(
-                "请输入私有 IPv4 或 IPv6 ULA 地址，例如 192.168.1.20:4434 或 [fd00::20]:4434。",
-                "Enter a private IPv4 or IPv6 ULA address, e.g. 192.168.1.20:4434 or [fd00::20]:4434.",
+                "请输入私有 IPv4、CGNAT IPv4 或 IPv6 ULA 地址，例如 100.101.102.103:4434 或 [fd00::20]:4434。",
+                "Enter a private IPv4, CGNAT IPv4 or IPv6 ULA address, e.g. 100.101.102.103:4434 or [fd00::20]:4434.",
             )
             .to_string()
         } else if self.code_error {

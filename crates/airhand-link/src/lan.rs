@@ -5,6 +5,7 @@
 //! session number and a separate Noise channel binding from the TLS exporter.
 
 mod listener;
+pub use listener::can_listen_on;
 pub(crate) use listener::listen;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -23,9 +24,15 @@ pub const NAMESPACE: &str = "lan";
 pub const DEFAULT_PORT: u16 = 4434;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-fn private(ip: IpAddr) -> bool {
+/// RFC 6598 shared address space (100.64.0.0/10). Used by mesh VPNs and
+/// carriers alike; an address in this range says nothing about peer identity.
+pub fn is_cgnat(ip: Ipv4Addr) -> bool {
+    matches!(ip.octets(), [100, 64..=127, ..])
+}
+
+fn allowed_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(ip) => ip.is_private(),
+        IpAddr::V4(ip) => ip.is_private() || is_cgnat(ip),
         IpAddr::V6(ip) => ip.is_unique_local(),
     }
 }
@@ -50,8 +57,8 @@ pub fn parse_address(text: &str) -> Result<SocketAddr> {
         SocketAddr::new(ip, DEFAULT_PORT)
     };
     ensure!(
-        private(address.ip()) && address.port() != 0,
-        "expected a private IPv4 or IPv6 ULA address and a nonzero UDP port"
+        allowed_ip(address.ip()) && address.port() != 0,
+        "expected a private IPv4, CGNAT IPv4 or IPv6 ULA address with a nonzero UDP port"
     );
     Ok(address)
 }

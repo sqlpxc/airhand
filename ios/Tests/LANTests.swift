@@ -8,12 +8,15 @@ final class LANTests: XCTestCase {
     private let hostKey = String(repeating: "ab", count: 32)
     private let resume = String(repeating: "cd", count: 16)
 
-    func testPrivateAddressesCanonicalizeBeforeAnyDeviceLookup() {
+    func testLANAddressesCanonicalizeBeforeAnyDeviceLookup() {
         let valid = [
             " 192.168.1.2:4434\n": "192.168.1.2:4434",
             "10.0.0.2:00001": "10.0.0.2:1",
             "172.16.0.1:65535": "172.16.0.1:65535",
             "172.31.255.254": "172.31.255.254:4434",
+            "100.64.0.0": "100.64.0.0:4434",
+            "100.127.255.255:5555": "100.127.255.255:5555",
+            "airhand://lan/100.101.102.103:4434": "100.101.102.103:4434",
             "[FC00:0000:0000:0:0:0:0:1]:80": "[fc00::1]:80",
             "[FDFF:1234::1]": "[fdff:1234::1]:4434",
             "fd00::1": "[fd00::1]:4434",
@@ -33,7 +36,8 @@ final class LANTests: XCTestCase {
             "", "123456", "localhost:4434", "phone.local:4434", "192.168.1.2.:4434", "10.1:2", "10.0.01.2:3",
             "10.0.0.256:2", "10.0.0.1:0", "10.0.0.1:", "10.0.0.1:+1", "10.0.0.1:-1", "10.0.0.1:６",
             "10.0.0.1:65536", "10.0.0.1:8:9", "10.0.0.1:80\0", "10.0.0.1#x", "10.0.0.1?pairing=654321",
-            "0.0.0.0:1", "127.0.0.1:2", "8.8.8.8:4434", "100.64.0.1:4434", "169.254.1.1:4434",
+            "0.0.0.0:1", "127.0.0.1:2", "8.8.8.8:4434", "169.254.1.1:4434",
+            "100.63.255.255", "100.128.0.0", "100.64.0.1:0", "[::ffff:100.64.0.1]:4434",
             "172.15.255.255:1", "172.32.0.0:1", "192.169.1.1:2", "224.0.0.1:9", "255.255.255.255:9",
             "[::]:4434", "[::1]:4434", "[::ffff:192.168.0.1]:1", "[2001:db8::1]:1", "[fe80::1]:1",
             "[fc::1]:4434", "[fd1::1]:4434", "[0fc0::1]:4434", "fd1::1", "[fd00::1%en0]:1",
@@ -45,7 +49,7 @@ final class LANTests: XCTestCase {
 
     @MainActor
     func testQRAndSystemLinksContainExactlyTheAddress() throws {
-        for address in ["192.168.1.2:4434", "[fd00::1]:4434"] {
+        for address in ["192.168.1.2:4434", "100.101.102.103:4434", "[fd00::1]:4434"] {
             let endpoint = try XCTUnwrap(LANEndpoint(address))
             let payload = "airhand://lan/" + address
             XCTAssertEqual(endpoint.qrPayload, payload)
@@ -183,7 +187,7 @@ final class LANTests: XCTestCase {
         let event = try XCTUnwrap(Json.parse(text))
         XCTAssertEqual(event.str("type"), "server")
         XCTAssertEqual(ServerState.parse(event.obj("state")), .connected)
-        for address in ["192.168.1.2:4434", "[fd00::1]:4434"] {
+        for address in ["192.168.1.2:4434", "100.101.102.103:4434", "[fd00::1]:4434"] {
             // 没有固定公钥也没有配对码时，核心应直接要求配对，不会向未验证的目标发出探测。
             let request = Commands.connect(code: address, resume: nil, settings: Preset.hd.quality(.h264), mode: .viewOnly,
                                            hostKey: nil, pairing: nil, audio: false)

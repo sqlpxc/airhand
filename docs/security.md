@@ -4,7 +4,8 @@
 
 ## LAN sharing
 
-- Off by default. The host listens on private addresses (UDP 4434 by default) and accepts only private IPv4 and IPv6 ULA sources. Concurrent sessions and attempts per IPv4 or IPv6 `/64` are limited. **Private does not mean trusted**: routed private networks may also have access. Enable sharing only on trusted networks and restrict inbound traffic with your firewall.
+- Off by default. The host listens on eligible private IPv4, CGNAT (`100.64.0.0/10`) and IPv6 ULA addresses (UDP 4434 by default) and accepts sources only from those ranges. Concurrent sessions and attempts per IPv4 or IPv6 `/64` are limited.
+- **Address ranges do not establish trust.** Carriers and other virtual networks use CGNAT too, not just Tailscale. Devices on other routed networks may be able to initiate pairing attempts. Enable sharing only on trusted networks and restrict inbound traffic with your firewall and virtual network access policy.
 - Addresses and QR codes locate hosts but never grant access. First use requires the LAN pairing code. Neither the IP nor an ephemeral self-signed certificate is trusted as the device's identity. Noise is bound to the QUIC TLS exporter, so a handshake cannot be transplanted to another connection. The LAN host identity, pairings and attempt budget are independent of every relay. Disconnecting does not revoke a pairing.
 - Web console LAN access is off by default. When enabled, everyone allowed to use that console may access allowlisted devices with the same controller identity. Restrict access to the console.
 

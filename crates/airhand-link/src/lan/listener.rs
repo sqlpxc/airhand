@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
 use tracing::debug;
 
-use super::{Binding, CONNECT_TIMEOUT, endpoint, private, tls, transport};
+use super::{Binding, CONNECT_TIMEOUT, allowed_ip, endpoint, is_cgnat, tls, transport};
 use crate::host::{HostCmd, HostEvents, Incoming, Origin};
 use crate::tasks::OwnedTask;
 use crate::{LinkConfig, Problem, ServerState};
@@ -54,22 +54,29 @@ impl Limits {
     }
 }
 
+/// Shared by listener discovery and Windows firewall enumeration.
+pub fn can_listen_on(iface: &if_addrs::Interface) -> bool {
+    let ip = iface.ip();
+    if !iface.is_oper_up() || !allowed_ip(ip) {
+        return false;
+    }
+    // Mesh VPNs can present a point-to-point interface. Only make an
+    // exception for CGNAT, and still exclude known cellular interfaces.
+    if iface.is_p2p() && !matches!(ip, IpAddr::V4(v4) if is_cgnat(v4)) {
+        return false;
+    }
+    !["rmnet", "v4-rmnet", "pdp_ip", "ccmni", "wwan"]
+        .iter()
+        .any(|prefix| iface.name.starts_with(prefix))
+}
+
 fn interfaces(port: u16) -> Result<BTreeSet<SocketAddr>> {
     ensure!(port != 0, "LAN listen port cannot be zero");
     let mut addresses = BTreeSet::new();
     for iface in if_addrs::get_if_addrs()? {
-        let ip = iface.ip();
-        if !iface.is_oper_up() || iface.is_p2p() || !private(ip) {
-            continue;
+        if can_listen_on(&iface) {
+            addresses.insert(SocketAddr::new(iface.ip(), port));
         }
-        // Cellular interfaces can also have private carrier-assigned IPs.
-        if ["rmnet", "v4-rmnet", "pdp_ip", "ccmni", "wwan"]
-            .iter()
-            .any(|prefix| iface.name.starts_with(prefix))
-        {
-            continue;
-        }
-        addresses.insert(SocketAddr::new(ip, port));
     }
     Ok(addresses.into_iter().take(MAX_ADDRESSES).collect())
 }
@@ -96,7 +103,7 @@ impl Listener {
         let accept = OwnedTask(tokio::spawn(async move {
             while let Some(incoming) = source.accept().await {
                 // Ignore before TLS. Never accept traffic from a public source.
-                if !private(incoming.remote_address().ip()) {
+                if !allowed_ip(incoming.remote_address().ip()) {
                     incoming.ignore();
                 } else if let Err(err) = tx.try_send(incoming) {
                     err.into_inner().ignore();
@@ -169,7 +176,7 @@ pub(crate) async fn listen<E, S, F>(
                 if let Ok(Some(id)) = done { events.ended(id); }
             }
             _ = tick.tick() => {
-                // Bind concrete private addresses, never wildcard listeners.
+                // Bind concrete LAN addresses, never wildcard listeners.
                 // Keep unchanged sockets (including active sessions) on DHCP changes.
                 let scan = tokio::task::spawn_blocking(move || interfaces(port)).await;
                 let mut failure = None;
@@ -190,7 +197,7 @@ pub(crate) async fn listen<E, S, F>(
                 let addresses: Vec<_> = listeners.keys().copied().collect();
                 let state = if addresses.is_empty() {
                     ServerState::Disconnected {
-                        reason: Problem::failed(failure.unwrap_or_else(|| anyhow::anyhow!("no active private network interface"))),
+                        reason: Problem::failed(failure.unwrap_or_else(|| anyhow::anyhow!("no active LAN interface"))),
                     }
                 } else {
                     ServerState::Connected
@@ -248,6 +255,39 @@ pub(crate) async fn listen<E, S, F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cgnat_tunnels_are_eligible_but_cellular_and_down_interfaces_are_not() {
+        use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Interface};
+
+        let iface = |name: &str, ip: &str, is_p2p| Interface {
+            name: name.into(),
+            addr: IfAddr::V4(Ifv4Addr {
+                ip: ip.parse().unwrap(),
+                netmask: std::net::Ipv4Addr::BROADCAST,
+                prefixlen: 32,
+                broadcast: None,
+            }),
+            index: None,
+            oper_status: IfOperStatus::Up,
+            is_p2p,
+            #[cfg(windows)]
+            adapter_name: "vpn".into(),
+        };
+        let shared = "100.101.102.103";
+        for p2p in [false, true] {
+            assert!(can_listen_on(&iface("tun0", shared, p2p)));
+            assert!(!can_listen_on(&iface("tun0", "100.128.0.0", p2p)));
+            for name in ["rmnet0", "v4-rmnet0", "pdp_ip0", "ccmni0", "wwan0"] {
+                assert!(!can_listen_on(&iface(name, shared, p2p)), "{name}");
+            }
+        }
+        let mut down = iface("tun0", shared, true);
+        down.oper_status = IfOperStatus::Down;
+        assert!(!can_listen_on(&down));
+        assert!(!can_listen_on(&iface("tun0", "10.0.0.2", true)));
+        assert!(can_listen_on(&iface("eth0", "10.0.0.2", false)));
+    }
 
     #[test]
     fn limits_group_v6_and_expire() {

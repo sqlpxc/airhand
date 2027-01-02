@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// `lan` 是独立的设备和密钥命名空间，不是服务器地址。只接受私网数字地址，绝不查 DNS。
+/// `lan` 是独立的设备和密钥命名空间，不是服务器地址。只接受私网或 CGNAT 数字地址，绝不查 DNS。
 struct LANEndpoint: Equatable, Identifiable {
     static let server = "lan"
     static let defaultPort = 4434
@@ -40,10 +40,13 @@ struct LANEndpoint: Equatable, Identifiable {
                 guard let octet = UInt8(part) else { return false }
                 return String(octet) == part
             }),
-                  let first = UInt8(parts[0]), let second = UInt8(parts[1]),
-                  first == 10 || (first == 172 && (16...31).contains(second)) || (first == 192 && second == 168)
-            else { return nil }
-            host = String(literal)
+                  let first = UInt8(parts[0]), let second = UInt8(parts[1]) else { return nil }
+            switch (first, second) {
+            case (10, _), (100, 64...127), (172, 16...31), (192, 168):
+                host = String(literal)
+            default:
+                return nil
+            }
         }
     }
 

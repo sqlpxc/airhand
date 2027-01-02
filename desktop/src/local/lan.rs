@@ -140,8 +140,8 @@ impl Local {
             (false, true) => (
                 tr("开启局域网共享？", "Turn on LAN sharing?"),
                 airhand_host::tr!(
-                    "本机将通过 UDP {port} 接受局域网直连，无需中转服务器。请仅在可信网络上开启。已在局域网配对的设备可直接重新连接。",
-                    "This computer will accept direct connections on UDP {port} without a relay. Use only on trusted networks. Devices already paired over LAN can reconnect without asking."
+                    "本机将在局域网和 CGNAT 地址（如 Tailscale）上监听 UDP {port}。请仅在可信网络上开启。已在局域网配对的设备可直接重新连接。",
+                    "This computer will listen on UDP {port} on LAN and CGNAT addresses, including Tailscale. Use only on trusted networks. Devices already paired over LAN can reconnect without asking."
                 ),
                 tr("开启共享", "Turn on"),
             ),
@@ -334,8 +334,8 @@ impl Local {
                     .child(row().child(dot(color)).child(note(status)).child(toggle)),
             )
             .child(note(tr(
-                "同一局域网内可直接连接，不依赖服务器。仅在可信网络上开启，配对记录与服务器分开保存。",
-                "Connect on the same local network without a relay. Use only on trusted networks. LAN pairings are separate from relay pairings.",
+                "通过局域网或 Tailscale 等虚拟网络直连，无需中转服务器。仅在可信网络上开启，配对记录与服务器分开保存。",
+                "Connect over a LAN or a virtual network such as Tailscale without a relay. Use only on trusted networks. LAN pairings are separate from relay pairings.",
             )))
             .child(self.lan_port_control(cx));
         if self.lan.saving {
@@ -406,8 +406,13 @@ mod tests {
     use super::{port_number, qr_image, qr_payload};
 
     #[test]
-    fn payload_is_only_the_canonical_private_socket_address() {
-        for addr in ["192.168.1.2:4434", "[fd00::1]:4434", "10.1.2.3:65535"] {
+    fn payload_is_only_the_canonical_lan_socket_address() {
+        for addr in [
+            "192.168.1.2:4434",
+            "100.101.102.103:4434",
+            "[fd00::1]:4434",
+            "10.1.2.3:65535",
+        ] {
             let address = addr.parse().unwrap();
             assert_eq!(
                 qr_payload(address).unwrap(),

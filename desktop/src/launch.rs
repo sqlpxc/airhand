@@ -652,9 +652,14 @@ mod tests {
                 submit(selected, " 192.168.4.20 \n").unwrap().code,
                 "192.168.4.20:4434"
             );
+            let vpn = submit(selected, "100.101.102.103").unwrap();
+            assert!(vpn.is_lan());
+            assert_eq!(vpn.code, "100.101.102.103:4434");
             for bad in [
                 "host.local:4434",
                 "1.1.1.1",
+                "100.63.255.255",
+                "100.128.0.0",
                 "10.0.0.5:0",
                 "10.0.0.5:65536",
                 "https://10.0.0.5",

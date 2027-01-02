@@ -12,7 +12,9 @@ import org.junit.Test
 
 class LanQrTest {
     @Test fun actualQrRoundTripsOfflineWithOnlyTheAddress() {
-        for (address in listOf("192.168.1.2:4434", "[fd00::1]:4434", "[fdff:abcd:ef12:3456:7890:aaaa:1111:2222]:65535")) {
+        for (address in listOf(
+            "192.168.1.2:4434", "100.101.102.103:4434", "[fd00::1]:4434", "[fdff:abcd:ef12:3456:7890:aaaa:1111:2222]:65535",
+        )) {
             val matrix = lanQrMatrix(address)
             val scale = 7
             val width = matrix.width * scale

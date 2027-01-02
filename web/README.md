@@ -30,7 +30,7 @@ docker compose up -d
 ```
 
 - `AIRHAND_SERVER=lan` requires a nonempty list and starts without a relay. To keep both connection methods, use your usual relay address and fingerprint instead. LAN sessions work even when that relay is offline and never fall back to it.
-- Specify exact IP and port pairs, separated by commas. The usual port is `4434`. Only RFC 1918 IPv4 and IPv6 ULA (`fc00::/7`) are accepted. No DNS names, loopback, link-local addresses, ranges, wildcards, or port zero. A malformed entry stops startup. Restart the service after changes.
+- Specify exact IP and port pairs, separated by commas. The usual port is `4434`. Accepted addresses are RFC 1918 IPv4, CGNAT (`100.64.0.0/10`, e.g. `100.101.102.103:4434` on Tailscale) and IPv6 ULA (`fc00::/7`). No DNS names, loopback, link-local addresses, ranges, wildcards, or port zero. A malformed entry stops startup. Restart the service after changes.
 - All console users can see and use the list and share the controller identity. Restrict access and use HTTPS. Select **Backend LAN** (automatic in LAN-only mode), then type, paste or choose an allowed address. In the UI a bare IP uses port `4434`; use `IP:port` or `[IPv6]:port` to specify a different one. Choose a session type, enter the host’s pairing code when prompted, and verify the safety code. Recent devices and their host keys stay in this page only. LAN devices use the address, not a control code, a relay resume token or an online-status subscription.
 
 ---
@@ -43,5 +43,5 @@ docker compose up -d
 **默认禁用**。浏览器仍只通过同源 WebSocket 连接控制台，不扫描局域网，也不直接连接设备。请确认**运行 Rust 服务的电脑或容器**能通过 UDP 访问被控端的 Airhand 局域网监听端口。
 
 - 按上面的示例设置 `AIRHAND_WEB_LAN_ALLOW`。`AIRHAND_SERVER=lan` 表示只用局域网，必须指定至少一个目标，不会连接中转。如需同时支持控制码，保留原来的中转地址和指纹即可。中转离线不影响局域网连接，局域网连接失败也不会改走中转。
-- 目标必须写明 IP 和端口（通常为 `4434`），多个目标用逗号分隔。只接受 RFC 1918 私网 IPv4 和 IPv6 ULA（`fc00::/7`，写成 `[地址]:端口`）。不接受域名、回环、链路本地地址、网段、通配符或端口 0。任一条无效都会导致启动失败。修改后重启服务。
+- 目标必须写明 IP 和端口（通常为 `4434`），多个目标用逗号分隔。接受 RFC 1918 私网 IPv4、CGNAT（`100.64.0.0/10`，例如 Tailscale 上的 `100.101.102.103:4434`）和 IPv6 ULA（`fc00::/7`，写成 `[地址]:端口`）。不接受域名、回环、链路本地地址、网段、通配符或端口 0。任一条无效都会导致启动失败。修改后重启服务。
 - 所有控制台用户都能看到和使用列表中的目标，并且共用控制端身份。请限制访问、设置强密码 `AIRHAND_WEB_PASSWORD` 并使用 HTTPS。选择“服务端局域网”（仅局域网模式下自动选择），输入、粘贴或选择允许的地址。界面上只填 IP 时使用默认端口 `4434`，也可填 `IP:端口` 或 `[IPv6]:端口`。选择会话类型，按提示输入被控端的配对码并核对安全码。最近设备及其公钥只保留在当前页面中；局域网设备按地址区分，不使用控制码或中转重连凭证，也不向中转订阅在线状态。

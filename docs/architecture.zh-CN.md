@@ -56,7 +56,7 @@ flowchart LR
 
 ### 局域网独立连接
 
-`crates/airhand-link/src/lan.rs` 与 `lan/listener.rs` 实现不依赖中转的入口。被控端按活动私网地址分别绑定 UDP 端口，网卡变化时只增删变化的监听。控制端不解析 DNS，不需要 `ServerHello`、`SessionGrant`、重连凭证或在线订阅。LAN 控制服务的 `Connected` 表示**可以拨号**，不表示某个目标在线。
+`crates/airhand-link/src/lan.rs` 与 `lan/listener.rs` 实现不依赖中转的入口。拨号目标、监听地址和入站来源共用私有 IPv4、CGNAT（`100.64.0.0/10`）和 IPv6 ULA 范围校验。被控端跳过已识别的蜂窝网卡，点对点网卡仅允许 CGNAT 地址。每个地址分别绑定 UDP 端口，网卡变化时只增删变化的监听。控制端不解析 DNS，不需要 `ServerHello`、`SessionGrant`、重连凭证或在线订阅。LAN 控制服务的 `Connected` 表示**可以拨号**，不表示某个目标在线。
 
 每个会话使用一条 QUIC 连接，ALPN 为 `airhand-lan/1`。TLS 1.3 exporter 输出的前 8 字节给出会话编号，另外 32 字节连同 LAN 协议标识绑定到 Noise 握手。第一个客户端单向流只有 `HandshakeInit`，以 FIN 结束，最多 16 KiB。被控端在正常控制通道上回答，接纳后在加密的 `HostVerdict` 中附上名称和系统。配对使用独立的 SPAKE2 上下文，已配对设备以固定公钥进行 IK 握手。不需要先查询设备信息或额外交换证书。
 

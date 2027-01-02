@@ -1,4 +1,4 @@
-use airhand_host::winsvc::firewall::{Change, Network, Policy, Profile, Status};
+use airhand_host::winsvc::firewall::{CGNAT_SCOPE, Change, Network, Policy, Profile, Status};
 
 use super::*;
 
@@ -131,6 +131,15 @@ impl Local {
             "{network}\n\n仅允许来自 {subnet} 的设备通过 UDP 访问 Airhand 的 {target}。配对要求不变。只在你信任的网络上放行，不要在公共场所的 Wi-Fi 上放行。\n\n不会更改网络类型。规则随共享端口更新，关闭共享、停止服务或切换网络时移除。",
             "{network}\n\nAllow devices on {subnet} to reach Airhand at {target} over UDP. Pairing is still required. Only approve networks you trust, not public Wi-Fi.\n\nThe Windows network category stays unchanged. The rule follows port changes and is removed when sharing or the service stops, or the network changes."
         );
+        let detail = if subnet == CGNAT_SCOPE {
+            let warning = tr(
+                "此规则允许所选网卡上整个 CGNAT 地址段的连接。运营商也使用该网段，请确认选中的是可信网卡。",
+                "This rule covers the entire CGNAT range on the selected adapter. Carriers also use this range. Verify that you trust this adapter.",
+            );
+            format!("{detail}\n\n{warning}")
+        } else {
+            detail
+        };
         let answer = w.prompt(
             PromptLevel::Warning,
             tr(

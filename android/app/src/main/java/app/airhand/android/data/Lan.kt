@@ -24,7 +24,15 @@ object Lan {
         }
         if (host.any { it !in '0'..'9' && it != '.' }) return null
         val (a, b) = host.split('.').map { it.toInt() }
-        return address.takeIf { a == 10 || a == 172 && b in 16..31 || a == 192 && b == 168 }
+        return address.takeIf {
+            when (a) {
+                10 -> true
+                100 -> b in 64..127 // RFC 6598 (CGNAT)
+                172 -> b in 16..31
+                192 -> b == 168
+                else -> false
+            }
+        }
     }
 
     /** QR 只含规范地址。扫码不接受普通网址、额外路径、参数或携带配对码的内容。 */

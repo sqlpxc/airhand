@@ -6,6 +6,7 @@ mod windows;
 
 use std::net::{IpAddr, SocketAddr};
 
+use airhand_link::lan::is_cgnat;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -72,13 +73,19 @@ trait Rules {
     fn present(&self, network: &Network, port: u16) -> Result<bool>;
 }
 
-// Restrict the entire remote prefix to RFC 1918 or ULA. Never substitute
+pub const CGNAT_SCOPE: &str = "100.64.0.0/10";
+
+// Keep the entire remote prefix within one allowed range. Never substitute
 // LocalSubnet (which includes other NICs), a wildcard or a guessed /24.
 fn subnet(ip: IpAddr, prefix: u8) -> Option<String> {
     let base = match ip {
-        IpAddr::V4(ip) if ip.is_private() => {
+        IpAddr::V4(ip) if ip.is_private() || is_cgnat(ip) => {
             let min = match ip.octets()[0] {
                 10 => 8,
+                // A mesh VPN's /32 describes only this host, not its peers.
+                // Offer the full shared range for explicit approval on this NIC.
+                100 if prefix == 32 => return Some(CGNAT_SCOPE.into()),
+                100 => 10,
                 172 => 12,
                 _ => 16,
             };
