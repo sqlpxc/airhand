@@ -110,6 +110,49 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
 
 // ───────────────────────────── 控制端 ─────────────────────────────
 
+/// Set the producer's buffer size, not the SurfaceView's destination frame.
+/// A queued buffer keeps its own geometry until the next one is presented.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_rivSetBufferSize(
+    mut env: JNIEnv,
+    _: JClass,
+    surface: jni::objects::JObject,
+    width: jint,
+    height: jint,
+) -> jboolean {
+    type Window = *mut std::ffi::c_void;
+
+    #[link(name = "android")]
+    unsafe extern "C" {
+        fn ANativeWindow_fromSurface(
+            env: *mut jni::sys::JNIEnv,
+            surface: jni::sys::jobject,
+        ) -> Window;
+        fn ANativeWindow_setBuffersGeometry(window: Window, w: i32, h: i32, format: i32) -> i32;
+        fn ANativeWindow_release(window: Window);
+    }
+
+    if surface.is_null()
+        || !env
+            .is_instance_of(&surface, "android/view/Surface")
+            .unwrap_or(false)
+    {
+        return JNI_FALSE;
+    }
+    // SAFETY: the local Surface reference belongs to this JNI call. fromSurface
+    // acquires one window reference; release it even when the resize fails.
+    unsafe {
+        let window = ANativeWindow_fromSurface(env.get_native_interface(), surface.as_raw());
+        if window.is_null() {
+            return JNI_FALSE;
+        }
+        let result = ANativeWindow_setBuffersGeometry(window, width, height, 0);
+        ANativeWindow_release(window);
+        (result == 0).into()
+    }
+}
+
 // Each VideoDecoder owns a dedicated HandlerThread. Never pin an ART array
 // during Core decode, nor keep a global decoder lock across independent sessions.
 #[derive(Default)]

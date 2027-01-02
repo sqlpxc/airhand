@@ -137,9 +137,6 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         view = RemoteView(this, this).apply {
             interactive = !tv && !s.viewOnly
         }
-        lifecycleScope.launch {
-            s.rivBufferSize.collect(view::setRivBufferSize)
-        }
         // 横竖屏：默认跟随手机重力感应自动旋转，也可在设置里关闭改为跟随对方画面方向，或菜单里手动切换；电视保持横屏
         if (AirhandApp.isTv(this)) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -353,8 +350,8 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    override fun onSurface(surface: Surface?, width: Int, height: Int) {
-        session?.setSurface(surface, width, height)
+    override fun onSurface(surface: Surface?) {
+        session?.setSurface(surface)
     }
 
     override fun onViewport(width: Int, height: Int, zoom: Float, fit: Boolean) {

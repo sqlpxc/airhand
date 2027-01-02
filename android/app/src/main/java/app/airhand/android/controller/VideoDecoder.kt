@@ -14,8 +14,6 @@ import android.view.Surface
 import androidx.core.graphics.createBitmap
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 
 /**
@@ -160,12 +158,6 @@ class VideoDecoder(
     private val handler = Handler(thread.looper)
 
     private var surface: Surface? = null
-    private var surfaceSize = 0 to 0
-    private val _rivBufferSize = MutableStateFlow<Pair<Int, Int>?>(null)
-    internal val rivBufferSize = _rivBufferSize.asStateFlow()
-    private val resizeTimeout = Runnable {
-        if (surface?.isValid == true) fail("RIV surface resize timed out")
-    }
     private var codec: MediaCodec? = null
     private var riv: RivRenderer? = null
     private var badRivKeys = 0
@@ -224,18 +216,9 @@ class VideoDecoder(
         handler.post { feed() }
     }
 
-    fun setSurface(s: Surface?, width: Int, height: Int) {
+    fun setSurface(s: Surface?) {
         handler.post {
-            if (released) return@post
-            surfaceSize = width to height
-            if (surface === s) {
-                // setFixedSize 不换 Surface。继续处理队列里的首帧，不重置参考链或再要关键帧。
-                if (surfaceSize == _rivBufferSize.value) {
-                    handler.removeCallbacks(resizeTimeout)
-                    feed()
-                }
-                return@post
-            }
+            if (released || surface === s) return@post
             surface = s
             releaseCodec()
             if (s != null) askKeyframe(force = true)
@@ -277,7 +260,8 @@ class VideoDecoder(
     }
 
     private fun onPacket(p: VideoPacket) {
-        if (released || surface?.isValid != true || rejected(p.codec)) {
+        val target = surface
+        if (released || target?.isValid != true || rejected(p.codec)) {
             p.finish()
             return
         }
@@ -301,10 +285,14 @@ class VideoDecoder(
                     rivFailed(null, true, "invalid RIV canvas ${p.width}x${p.height}")
                     return
                 }
-                releaseCodec(nextRivSize = p.width to p.height)
-                config = Triple(p.codec, p.width, p.height)
-                if (surfaceSize != _rivBufferSize.value) {
-                    handler.postDelayed(resizeTimeout, DecodeWatchdog.TIMEOUT_MS)
+                releaseCodec()
+                try {
+                    riv = RivRenderer(target, handler, sync, p.width, p.height, ::rivPresented, ::rivFailed)
+                    config = Triple(p.codec, p.width, p.height)
+                } catch (e: Exception) {
+                    p.finish()
+                    decoderFailed(Codec.RIV, "RIV display: $e")
+                    return
                 }
             } else if (!configure(p)) {
                 p.finish()
@@ -338,18 +326,8 @@ class VideoDecoder(
     }
 
     private fun feed() {
-        _rivBufferSize.value?.let { size ->
-            // EGL 在创建窗口时取缓冲区大小。等 UI 确认尺寸再提交，静止桌面可能只有这一帧。
-            if (surfaceSize != size || pending.size == 0) return
-            val target = surface?.takeIf { it.isValid } ?: return
-            val renderer = riv ?: try {
-                RivRenderer(target, handler, sync, size.first, size.second, ::rivPresented, ::rivFailed)
-                    .also { riv = it }
-            } catch (e: Exception) {
-                releaseCodec()
-                decoderFailed(Codec.RIV, "RIV display: $e")
-                return
-            }
+        riv?.let { renderer ->
+            if (surface?.isValid != true) return
             while (pending.size > 0 && !renderer.busy && renderer === riv) {
                 if (sync.enabled && waitForAudio(pending.first())) return
                 renderer.submit(pending.removeFirst(), rivMask())
@@ -512,11 +490,9 @@ class VideoDecoder(
         return false
     }
 
-    private fun releaseCodec(confirm: Boolean = true, nextRivSize: Pair<Int, Int>? = null) {
-        handler.removeCallbacks(resizeTimeout)
+    private fun releaseCodec(confirm: Boolean = true) {
         riv?.release(confirm)
         riv = null
-        _rivBufferSize.value = nextRivSize
         config = null
         pending.clear(confirm)
         handler.removeCallbacks(feedTask)

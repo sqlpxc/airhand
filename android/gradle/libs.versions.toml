@@ -9,6 +9,7 @@ composeBom = "2024.12.01"
 zxingEmbedded = "4.3.0"
 zxingCore = "3.5.3"
 junit = "4.13.2"
+testRunner = "1.7.0"
 json = "20240303"
 
 [libraries]
@@ -25,6 +26,7 @@ androidx-compose-material-icons = { group = "androidx.compose.material", name = 
 zxing-embedded = { group = "com.journeyapps", name = "zxing-android-embedded", version.ref = "zxingEmbedded" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
 json = { group = "org.json", name = "json", version.ref = "json" }
 
 [plugins]

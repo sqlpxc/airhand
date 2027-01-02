@@ -31,6 +31,9 @@ object Native {
     ): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
 
+    /** 参数是 android.view.Surface（JNI 校验类型，保持 Native 可在桌面 JVM 加载）；0×0 恢复默认尺寸。 */
+    @JvmStatic external fun rivSetBufferSize(surface: Any, width: Int, height: Int): Boolean
+
     /** 仅限独占的解码线程。pixels 只读，只能在下一次 decode/reset 前同步上传。 */
     @JvmStatic external fun rivDecode(
         data: ByteArray, offset: Int, len: Int, key: Boolean,

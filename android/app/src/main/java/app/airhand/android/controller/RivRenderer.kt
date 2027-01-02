@@ -4,6 +4,7 @@ import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.opengl.EGL14
+import android.opengl.EGLSurface
 import android.opengl.GLES20
 import android.os.Handler
 import android.view.Surface
@@ -19,7 +20,7 @@ import app.airhand.android.core.TextureBlit
  * reuse the hardware picture, and removing it needs no readback or repaint.
  */
 internal class RivRenderer(
-    target: Surface,
+    private val target: Surface,
     private val handler: Handler,
     private val sync: AvSync,
     private val width: Int,
@@ -28,14 +29,29 @@ internal class RivRenderer(
     private val failed: (Codec?, Boolean, String) -> Unit,
 ) {
     private val egl = Egl(recordable = false)
-    private val window = try {
-        egl.windowSurface(target).also { egl.makeCurrent(it) }
-    } catch (e: Exception) {
-        egl.release()
-        throw e
+    private val window: EGLSurface
+    private val screen: TextureBlit
+
+    init {
+        // 只改 EGL 即将提交的缓冲区。setFixedSize 会先改变 SurfaceView 的裁剪和缩放，
+        // 放大换分辨率时，旧帧会按新尺寸显示，直到新画布的第一帧到达。
+        var created: EGLSurface? = null
+        try {
+            check(Native.rivSetBufferSize(target, width, height)) { "cannot size RIV buffers" }
+            created = egl.windowSurface(target)
+            window = created
+            egl.makeCurrent(window)
+            val w = egl.dimension(window, EGL14.EGL_WIDTH)
+            val h = egl.dimension(window, EGL14.EGL_HEIGHT)
+            check(w == width && h == height) { "RIV surface ${w}x$h, expected ${width}x$height" }
+            screen = TextureBlit(external = false, filter = GLES20.GL_NEAREST)
+        } catch (e: Exception) {
+            created?.let(egl::destroy)
+            releaseEgl()
+            throw e
+        }
     }
-    // The desktop and the window are now 1:1. Never blend neighboring glyph pixels.
-    private val screen = TextureBlit(external = false, filter = GLES20.GL_NEAREST)
+
     private val flip = floatArrayOf(1f,0f,0f,0f, 0f,-1f,0f,0f, 0f,0f,1f,0f, 0f,1f,0f,1f)
     private val matrix = FloatArray(16)
     private val u = IntArray(12)
@@ -95,18 +111,12 @@ internal class RivRenderer(
     }
 
     private fun draw(async: Boolean) {
-        val w = egl.dimension(window, EGL14.EGL_WIDTH)
-        val h = egl.dimension(window, EGL14.EGL_HEIGHT)
         if (u[6] != width || u[7] != height) {
             check(allocated)
-            screen.draw(w, h, flip)
+            screen.draw(width, height, flip)
         }
         if (layer != null) {
-            val x = u[4] * w / width
-            val top = u[5] * h / height
-            val right = (u[4] + u[6]) * w / width
-            val bottom = (u[5] + u[7]) * h / height
-            checkNotNull(video).draw(right - x, bottom - top, matrix, x, h - bottom)
+            checkNotNull(video).draw(u[6], u[7], matrix, u[4], height - u[5] - u[7])
         }
         val now = System.nanoTime()
         egl.swap(window, if (sync.enabled) sync.renderTimeNs(pts, now) else now)
@@ -213,7 +223,13 @@ internal class RivRenderer(
         closeVideo()
         screen.release()
         egl.destroy(window)
-        egl.release()
+        releaseEgl()
         Native.rivReset()
+    }
+
+    private fun releaseEgl() {
+        egl.release()
+        // 后续可能直接由 MediaCodec 输出到同一个 Surface。
+        if (target.isValid) Native.rivSetBufferSize(target, 0, 0)
     }
 }

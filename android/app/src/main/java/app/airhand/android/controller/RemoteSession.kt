@@ -750,9 +750,7 @@ class RemoteSession(
         return true
     }
 
-    internal val rivBufferSize get() = decoder.rivBufferSize
-
-    fun setSurface(surface: Surface?, width: Int, height: Int) = decoder.setSurface(surface, width, height)
+    fun setSurface(surface: Surface?) = decoder.setSurface(surface)
 
     internal val surfaceFrames get() = decoder.surfaceFrames
 
