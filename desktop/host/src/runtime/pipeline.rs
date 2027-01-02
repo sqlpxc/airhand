@@ -454,9 +454,21 @@ fn run(
         }
 
         // 帧率节流：按画面的时间戳排时间线（见 pace），不按上一帧编完的时刻
-        let wait = pacer.wait(Instant::now());
-        if !wait.is_zero() {
-            std::thread::sleep(wait);
+        // A settings update or stop wakes the shared slot, even if no
+        // pixels change. Ignore new frames until the pacing deadline: only
+        // the newest one is consumed below. Keep short high-resolution sleeps.
+        let interrupted =
+            || ctrl.stop.cancelled() || ctrl.settings_ver.load(Ordering::Acquire) != ver;
+        let delay = |wait: Duration| {
+            if wait >= Pacer::INTERRUPTIBLE {
+                slot.wait_change_or(u64::MAX, u64::MAX, Some(wait), draw, |_| interrupted());
+            } else if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        };
+        delay(pacer.wait(Instant::now()));
+        if interrupted() {
+            continue;
         }
         // 在途控制：网络跟不上时在这里等待（期间新的画面会覆盖旧画面，不会排队）
         let window_start = trace_frames.then(Instant::now);
@@ -480,7 +492,6 @@ fn run(
             },
         };
         let started = Instant::now();
-        pacer.done(if fresh { frame.captured } else { started });
 
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
         if !enc
@@ -506,8 +517,11 @@ fn run(
                 }
                 Err(e) => {
                     warn!("can't create the encoder: {e:#}");
+                    // frame_seq already consumed this capture. Keep it so a
+                    // static first frame can retry without another DXGI update.
+                    last_frame = Some(frame);
                     ctrl.force_key.store(true, Ordering::Release);
-                    std::thread::sleep(Duration::from_millis(500));
+                    delay(Duration::from_millis(500));
                     continue;
                 }
             }
@@ -549,6 +563,8 @@ fn run(
                 continue;
             }
         }
+        // A declined idle refinement must not delay the next real edit.
+        pacer.done(if fresh { frame.captured } else { started });
         let encode_start = trace_frames.then(Instant::now);
         match e.encode(&frame, force) {
             Ok(Some(ef)) => {

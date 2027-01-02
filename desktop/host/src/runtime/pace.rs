@@ -19,6 +19,10 @@ pub struct Pacer {
 }
 
 impl Pacer {
+    // At normal video rates keep the high-resolution sleep. A condition
+    // variable can round short deadlines up to a system timer tick on Windows.
+    pub(super) const INTERRUPTIBLE: Duration = Duration::from_millis(50);
+
     pub fn new(fps: u8) -> Self {
         Self {
             period: period(fps),
@@ -27,7 +31,13 @@ impl Pacer {
     }
 
     pub fn set_fps(&mut self, fps: u8) {
-        self.period = period(fps);
+        let period = period(fps);
+        if period != self.period {
+            self.period = period;
+            // The previous rate's deadline can be nearly a second away.
+            // Start the new timeline at the next actual frame.
+            self.next = None;
+        }
     }
 
     /// 现在（`now`）还要等多久才能处理下一帧
@@ -59,6 +69,19 @@ mod tests {
 
     const FPS: u8 = 60;
     const T: f64 = 1000.0 / FPS as f64;
+
+    #[test]
+    fn rate_change_drops_the_old_deadline_but_repeated_settings_do_not() {
+        let now = Instant::now();
+        let mut p = Pacer::new(1);
+        p.done(now);
+        p.set_fps(1);
+        assert_eq!(p.wait(now), Duration::from_millis(750));
+        p.set_fps(60);
+        assert!(p.wait(now).is_zero());
+        p.done(now);
+        assert!(p.wait(now) < Duration::from_millis(13));
+    }
 
     /// 采集线程：等到时间线允许，再取画面源的下一帧（DXGI / ScreenCaptureKit 在等待期间留着最新的一帧）。
     /// 画面源刷新率 `hz`，处理一帧要 3 ms。返回每一帧 (时间戳, 取到它的时刻)，纳秒

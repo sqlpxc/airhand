@@ -205,7 +205,22 @@ impl VideoEncoder for RivEncoder {
 
     fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
         let (w, h) = (self.info.width, self.info.height);
-        yuvutils_rs::bgra_to_rgb(bgra, w * 4, &mut self.rgb, w * 3, w, h)?;
+        // CPU captures and hardware fallback only. Keep small frames serial;
+        // split by whole rows so SIMD tails and alpha handling stay identical.
+        anyhow::ensure!(
+            bgra.len() == w as usize * h as usize * 4,
+            "invalid RIV BGRA size"
+        );
+        let n = (self.rgb.len() / (2 * 1024 * 1024)).clamp(1, super::pixel_threads());
+        let rows = (h as usize).div_ceil(n);
+        let stride = w as usize * 3;
+        let bands = bgra
+            .chunks(rows * w as usize * 4)
+            .zip(self.rgb.chunks_mut(rows * stride));
+        super::process_bands(bands, |(src, dst)| {
+            yuvutils_rs::bgra_to_rgb(src, w * 4, dst, w * 3, w, (dst.len() / stride) as u32)?;
+            Ok(())
+        })?;
         self.submit(bgra, force_key)
     }
 
@@ -456,6 +471,29 @@ mod tests {
                 assert!(!enc.request_refinement() && enc.video.is_none());
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_conversion_keeps_short_final_band_and_ignores_alpha() -> Result<()> {
+        let (w, h) = (2302, 1090);
+        let mut enc = RivEncoder::new((w, h), 60, 8000, VideoSet::NONE)?;
+        let mut bgra = vec![0; (w * h * 4) as usize];
+        for (y, row) in bgra.chunks_exact_mut(w as usize * 4).enumerate() {
+            row[..4].copy_from_slice(&[1, 2, y as u8, 0]);
+            row.last_chunk_mut::<4>()
+                .unwrap()
+                .copy_from_slice(&[3, 4, y as u8, 255]);
+        }
+        let mut expected = vec![0; enc.rgb.len()];
+        yuvutils_rs::bgra_to_rgb(&bgra, w * 4, &mut expected, w * 3, w, h)?;
+        assert!(enc.encode(&bgra, true)?.unwrap().key);
+        assert!(enc.rgb == expected);
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel[3] ^= 255;
+        }
+        assert!(enc.encode(&bgra, false)?.is_none());
+        assert!(enc.encode(&bgra[1..], false).is_err());
         Ok(())
     }
 

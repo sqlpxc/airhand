@@ -11,10 +11,10 @@ const ui = fileURLToPath(new URL("../", import.meta.url));
 const desktop = join(ui, "../../desktop");
 export const rivWasm = join(ui, "../../target/airhand-cache/web/riv_web.wasm");
 const repo = "https://github.com/sqlpxc/riv";
-const version = "0.1.2";
-const revision = "4616dbd5a88e6757ab8cb65ccb46cfa6117724e5";
-const zipHash = "329839485afad511c31d1ec3f71bb430b543c2be1655ff512d68eb32c4a1c537";
-const wasmHash = "3bad2ccce2ca0c4293da7b56b6ca6fadf14d3732dcb723aeb34455d06b590cf0";
+const version = "0.1.3";
+const revision = "d5ce931d54d874c76fe813b5c610a53b95a7b55f";
+const zipHash = "bf3f760841368e0852edd4a8d01274e06ead3e1738e62da92952bb1b2e6f0ec8";
+const wasmHash = "3ca948264a91952fa16eb07edae7ddb28df2bc5bc385e85615c0e94ff2647e72";
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 async function download(url) {

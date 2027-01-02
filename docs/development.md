@@ -156,6 +156,10 @@ node web/ui/scripts/measure-avsync.mjs <control-code> [pairing-code]
 cargo run --locked --release --manifest-path desktop/Cargo.toml -p airhand-host -- --serve   # Windows/Linux: codes, rotate <host:port>, disconnect, quit
 # Encoder benchmark (captures the real screen and compares the encoders)
 cargo run --locked --release --manifest-path desktop/Cargo.toml -p airhand-host --example encode_bench
+# Windows x64 synthetic RIV tests: no real desktop capture. Host: AV1 NVENC + MF.
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-host --lib windows_riv_bench -- --ignored --nocapture
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-player --lib riv_scroll_bench -- --ignored --nocapture
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-player --lib riv_snapshot_bench -- --ignored --nocapture
 # macOS: log of the helper that pauses AirDrop during remote control (desktop/host/src/awdl/helper.c, runs as root).
 # In desktop/host/, cargo test --lib awdl checks the protocol as an ordinary user.
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug

@@ -125,12 +125,52 @@ impl Renderer {
     ) -> Result<()> {
         let pixels = &desktop.background;
         ensure!(
-            crate::valid_size(w, h) && pixels.len() == w as usize * h as usize * 4,
+            crate::valid_size(w, h)
+                && (desktop.size.width(), desktop.size.height()) == (w as usize, h as usize)
+                && pixels.len() == w as usize * h as usize * 4,
             "invalid RIV background"
         );
         let revision = &desktop.revision;
         let texture = if let Some(cache) = self.background.take().filter(|b| b.size == (w, h)) {
-            if let Some(regions) = revision.patches(&cache.revision) {
+            if let Some(scroll) = revision.scroll(&cache.revision) {
+                // Assemble the *whole* background in the flip buffer. This
+                // avoids overlapping copies within one resource and another
+                // full-sized scratch texture. Cache it BEFORE drawing video.
+                let r = scroll.dst;
+                let src = D3D11_BOX {
+                    left: r.left as u32,
+                    right: r.right as u32,
+                    top: scroll.source_y as u32,
+                    bottom: (scroll.source_y + r.bottom - r.top) as u32,
+                    front: 0,
+                    back: 1,
+                };
+                // SAFETY: the decoder verified the source and destination
+                // rows at exactly this size. Both textures are same-device
+                // RGBA8, and no resource is copied onto itself.
+                unsafe {
+                    self.context.CopySubresourceRegion(
+                        target,
+                        0,
+                        src.left,
+                        r.top as u32,
+                        0,
+                        &cache.texture,
+                        0,
+                        Some(&src),
+                    );
+                }
+                for rect in scroll.borders(w as usize, h as usize) {
+                    let start = (rect.top * w as usize + rect.left) * 4;
+                    self.patch(target, (w, h), rect, &pixels[start..], w as usize)?;
+                }
+                unsafe { self.context.CopyResource(&cache.texture, target) };
+                self.background = Some(Background {
+                    revision: revision.clone(),
+                    ..cache
+                });
+                return Ok(());
+            } else if let Some(regions) = revision.patches(&cache.revision) {
                 for &r in regions {
                     let start = (r.top * w as usize + r.left) * 4;
                     self.patch(&cache.texture, (w, h), r, &pixels[start..], w as usize)?;

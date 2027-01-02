@@ -59,13 +59,59 @@ const MIN_STRIPE_ROWS: u32 = 128;
 /// 缩放在每一帧的关键路径上（采集 → 缩放 → 色彩转换 → 编码 → 发送），省下的时间直接就是每帧的延迟。
 /// 实测 Apple M1、30 fps、2880×1800 → 1728×1080：单线程约 18.5 ms，分 4 条约 9 ms；
 /// 代价是 CPU 总时间多出约 80%（多出来的核频率低一些，有的落在能效核上）。只在画面变化、需要缩放时才有
-fn resize_threads() -> usize {
+fn pixel_threads() -> usize {
     static N: OnceLock<usize> = OnceLock::new();
     *N.get_or_init(|| {
         std::thread::available_parallelism()
             .map_or(1, |n| n.get() / 2)
             .clamp(1, 4)
     })
+}
+
+// The caller takes the first band. Bound additional workers across displays
+// and sessions, and never create threads on the D3D11/VideoToolbox fast path.
+fn process_bands<T: Send>(
+    mut bands: impl Iterator<Item = T>,
+    process: impl Fn(T) -> Result<()> + Sync,
+) -> Result<()> {
+    static POOL: OnceLock<Option<rayon_core::ThreadPool>> = OnceLock::new();
+    let Some(first) = bands.next() else {
+        return Ok(());
+    };
+    if bands.size_hint().1 == Some(0) || pixel_threads() == 1 {
+        process(first)?;
+        return bands.try_for_each(process);
+    }
+    let Some(pool) = POOL.get_or_init(|| {
+        rayon_core::ThreadPoolBuilder::new()
+            .num_threads(pixel_threads() - 1)
+            .thread_name(|i| format!("airhand-pixels-{i}"))
+            .start_handler(|_| super::capture::raise_priority())
+            .build()
+            .ok()
+    }) else {
+        process(first)?;
+        return bands.try_for_each(process);
+    };
+    let error = OnceLock::new();
+    let run = |band| {
+        if let Err(e) = process(band) {
+            let _ = error.set(e);
+        }
+    };
+    // Scoped jobs have joined before unwinding. A failure invalidates this
+    // encoder, not the pipeline thread responsible for recreating it.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        pool.in_place_scope(|scope| {
+            let run = &run;
+            for band in bands {
+                scope.spawn(move |_| run(band));
+            }
+            run(first);
+        });
+    }))
+    .map_err(|_| anyhow!("a pixel worker panicked"))?;
+    error.into_inner().map_or(Ok(()), Err)
 }
 
 /// 把 `src` 缩放进 `dst`（紧密排列的 `w`×`h` BGRA）：按输出的行分成几条，每条用自己的缩放器同时缩放。
@@ -99,30 +145,11 @@ fn resize_striped(
             .crop(0.0, top, src_w as f64, height);
         r.resize(src, &mut img, &opts).context("scaling failed")
     };
-    let job = &job;
-    let mut bands = dst
+    let bands = dst
         .chunks_mut((rows * w * 4) as usize)
         .zip(resizers.iter_mut())
         .enumerate();
-    let Some((_, (first, first_resizer))) = bands.next() else {
-        return Ok(());
-    };
-    std::thread::scope(|s| {
-        let others: Vec<_> = bands
-            .map(|(i, (band, r))| {
-                s.spawn(move || {
-                    super::capture::raise_priority();
-                    job(r, i as u32 * rows, band)
-                })
-            })
-            .collect();
-        let mine = job(first_resizer, 0, first);
-        for t in others {
-            t.join()
-                .map_err(|_| anyhow!("a scaling thread panicked"))??;
-        }
-        mine
-    })
+    process_bands(bands, |(i, (band, r))| job(r, i as u32 * rows, band))
 }
 
 #[derive(Default)]
@@ -416,7 +443,7 @@ impl Encoder {
         info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, took_ms, "encoder created");
         Ok(Self {
             inner,
-            resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),
+            resizers: (0..pixel_threads()).map(|_| fir::Resizer::new()).collect(),
             scaled: Vec::new(),
             src_w,
             src_h,
@@ -605,6 +632,35 @@ mod tests {
         let _ = enc.encode(&frame, true).unwrap();
         assert!(got_key, "{codec:?} 没有产生关键帧");
         Some(enc.info().name.clone())
+    }
+
+    #[test]
+    fn a_failed_pixel_job_does_not_poison_the_shared_pool() {
+        assert!(
+            process_bands(0..4, |i| {
+                if i == 2 {
+                    bail!("bad band");
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        if pixel_threads() > 1 {
+            assert!(
+                process_bands(0..4, |i| {
+                    assert_ne!(i, 2, "simulated worker panic");
+                    Ok(())
+                })
+                .is_err()
+            );
+        }
+        let mut pixels = [0; 4];
+        process_bands(pixels.iter_mut(), |p| {
+            *p = 7;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(pixels, [7; 4]);
     }
 
     /// 分条缩放与整幅缩放逐像素相同（条与条之间没有接缝）

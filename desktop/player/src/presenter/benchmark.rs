@@ -287,6 +287,99 @@ fn measure_video(codec: Codec) -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires D3D11.4; 4K lossless scrolling, including GPU completion"]
+fn riv_scroll_bench() -> Result<()> {
+    use riv_hybrid::{Budget, NoVideo, Sender, Session, Size};
+    let device = device()?;
+    let (w, h) = (3840, 2160);
+    let size = Size::new(w, h)?;
+    let mut tx = Sender::new(Session::new(1, size, 60, None)?);
+    let mut rgb = vec![0; size.bytes()];
+    let document: Vec<u8> = (0..3 * w * (h + 256))
+        .map(|i| (((i / 9 + 13 * (i / (w * 3))) ^ (i / 1531)) % 241) as u8)
+        .collect();
+    let room = Budget::from_link(20_000, 60, 200, 0);
+    let mut packets = Vec::new();
+    for i in 0..WARM + COUNT {
+        let top = (32 - (i % 64).abs_diff(32)) * 8;
+        for y in 48..h {
+            let src = (y + top) * w * 3;
+            let dst = y * w * 3;
+            rgb[dst..dst + (w - 12) * 3].copy_from_slice(&document[src..src + (w - 12) * 3]);
+        }
+        // Not a pure translation. One unsampled pixel prevents reuse of
+        // its row, and a fixed toolbar and scrollbar must survive reversals.
+        rgb[(83 * w + 1831) * 3] ^= 1;
+        packets.push(tx.submit_framed(&rgb, room, false, &mut NoVideo)?.unwrap());
+    }
+    let mut renderer = Renderer::new(&device)?;
+    let mut target = Target::new(&device, w as u16, h as u16)?;
+    let mut decoder = crate::Pipeline::new(true);
+    let mut times = Vec::new();
+    let mut decode = Vec::new();
+    let mut displayed = None;
+    let mut moves = 0;
+    for (i, packet) in packets.iter().enumerate() {
+        let header = VideoHeader {
+            width: w as u16,
+            height: h as u16,
+            codec: Codec::Riv,
+            key: packet.key,
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let frame = decoder.decode(header, &packet.data)?.unwrap();
+        let decoded = start.elapsed();
+        // Skip a mailbox entry at each turn, but not the prediction update.
+        if i % 32 == 0 && i != 0 {
+            continue;
+        }
+        let crate::Pixels::Desktop(d) = &frame.pixels else {
+            panic!("not a desktop")
+        };
+        if let Some(prev) = displayed.replace(d.revision.clone()) {
+            let moved = d.revision.scroll(&prev).is_some();
+            if i > 1 && i % 32 == 1 {
+                assert!(!moved, "cannot scroll from a skipped revision");
+            }
+            moves += usize::from(moved);
+        }
+        let check = (i % 32 < 3).then(|| d.background.clone());
+        renderer.draw(frame, &target.texture)?;
+        target.wait()?;
+        if i >= WARM {
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+            decode.push(decoded.as_secs_f64() * 1e3);
+        }
+        if let Some(expected) = check {
+            assert!(
+                target.pixels()? == *expected,
+                "wrong GPU pixels on turn {i}"
+            );
+        }
+    }
+    assert!(moves > COUNT / 2, "scroll optimization not exercised");
+    let rgba = target.pixels()?;
+    assert!(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(rgb.as_chunks::<3>().0)
+            .all(|(p, r)| p[..3] == *r && p[3] == 255)
+    );
+    times.sort_by(f64::total_cmp);
+    decode.sort_by(f64::total_cmp);
+    println!(
+        "RIV scroll 4K n={} decode={:.2} ms through GPU p50={:.2} p95={:.2} ms",
+        times.len(),
+        decode[decode.len() / 2],
+        times[times.len() / 2],
+        times[times.len() * 95 / 100]
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires D3D11.4"]
 fn riv_texture_survives_sparse_edits_missed_frames_and_refresh() -> Result<()> {
     use riv_hybrid::{Budget, NoVideo, Sender, Session, Size};
@@ -332,8 +425,8 @@ fn riv_texture_survives_sparse_edits_missed_frames_and_refresh() -> Result<()> {
         };
         let frame = decoder.decode(header, &packet.data)?.unwrap();
         if i == 2 {
-            // Simulate a mailbox replacement. The next patch cannot be
-            // applied to the last *shown* revision, only to this one.
+            // Simulate a mailbox replacement. The next upload must include
+            // both revisions even though we discard this picture.
             continue;
         }
         assert!(!renderer.draw(frame, &target.texture)?);
@@ -341,7 +434,7 @@ fn riv_texture_survives_sparse_edits_missed_frames_and_refresh() -> Result<()> {
         assert_eq!(cached, first.get_or_insert_with(|| cached.clone()));
         target.wait()?;
         let rgba = target.pixels()?;
-        for (pixel, expected) in rgba.chunks_exact(4).zip(rgb.chunks_exact(3)) {
+        for (pixel, expected) in rgba.as_chunks::<4>().0.iter().zip(rgb.as_chunks::<3>().0) {
             assert_eq!(&pixel[..3], expected, "RIV frame {i}");
             assert_eq!(pixel[3], 255);
         }

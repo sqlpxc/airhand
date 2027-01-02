@@ -153,6 +153,10 @@ node web/ui/scripts/measure-avsync.mjs <控制码> [配对码]
 cargo run --locked --release --manifest-path desktop/Cargo.toml -p airhand-host -- --serve   # Windows/Linux: codes, rotate <host:port>, disconnect, quit
 # 编码性能测试（抓真实屏幕，对比各编码器）
 cargo run --locked --release --manifest-path desktop/Cargo.toml -p airhand-host --example encode_bench
+# Windows x64 合成 RIV 测试，不采集桌面。被控端需要 AV1 NVENC 和 MF 硬编。
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-host --lib windows_riv_bench -- --ignored --nocapture
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-player --lib riv_scroll_bench -- --ignored --nocapture
+cargo test --locked --profile perf --manifest-path desktop/Cargo.toml -p airhand-player --lib riv_snapshot_bench -- --ignored --nocapture
 # macOS：远程控制时暂停隔空投送的组件（desktop/host/src/awdl/helper.c，以 root 运行）的日志。
 # 在 desktop/host/ 下用普通用户运行 cargo test --lib awdl 检查协议。
 log stream --predicate 'subsystem == "app.airhand.awdl"' --level debug

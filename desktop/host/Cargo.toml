@@ -36,6 +36,7 @@ openh264.workspace = true
 openh264-sys2 = "0.9"
 yuvutils-rs.workspace = true
 fast_image_resize = "6"
+rayon-core = "1"
 # 声音：libopus（随包源码静态编译）
 opus.workspace = true
 sha2 = "0.10"

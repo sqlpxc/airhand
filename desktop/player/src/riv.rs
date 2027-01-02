@@ -5,9 +5,12 @@ use std::{io, sync::Arc};
 
 use airhand_proto::{media::VideoHeader, session::Codec};
 use anyhow::{Context, Result, ensure};
-use riv_hybrid::{HEADER, Session, Size, SurfaceReceiver, Video, VideoSet};
+use riv_hybrid::{HEADER, Region, Session, Size, SurfaceReceiver, Video, VideoSet};
 
 use crate::{Frame, StreamDecoder};
+
+#[cfg(windows)]
+mod scroll;
 
 fn codec(video: Video) -> Codec {
     match video {
@@ -48,11 +51,9 @@ struct Stream {
     receiver: SurfaceReceiver<Overlay>,
     video: Option<StreamDecoder>,
     background: Option<(riv_hybrid::ScreenId, Arc<Vec<u8>>)>,
-    // Metal keeps the latest picture for redisplay. Retain exactly one
-    // predecessor so the decoder can alternate canvases without deep copies.
-    #[cfg(target_os = "macos")]
-    spare: Option<Arc<Vec<u8>>>,
-    #[cfg(any(windows, target_os = "macos"))]
+    // The presenter can still be reading the latest picture. Retain at
+    // most one predecessor, and never write through an outstanding lease.
+    spare: Option<(Arc<Revision>, Arc<Vec<u8>>)>,
     revision: Option<Arc<Revision>>,
 }
 
@@ -66,20 +67,60 @@ pub(crate) enum Overlay {
 
 // A transport refresh can reuse a session ID and tick. Use a fresh identity
 // for each changed snapshot, not the address of the reusable RGBA buffer.
-// A weak predecessor keeps neither old pixels nor a chain of revisions alive.
-#[cfg(any(windows, target_os = "macos"))]
+// Track two steps, not a linked list: both an alternating CPU canvas and a
+// texture that missed one mailbox frame can catch up from the latest pixels.
 pub(crate) struct Revision {
     base: std::sync::Weak<Self>,
-    regions: Box<[riv_hybrid::Region]>,
+    earlier: std::sync::Weak<Self>,
+    direct: usize,
+    regions: Box<[Region]>,
+    #[cfg(windows)]
+    scroll: Option<scroll::Scroll>,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 impl Revision {
-    /// None means the destination missed a change and needs the full image.
-    pub(crate) fn patches(self: &Arc<Self>, cached: &Arc<Self>) -> Option<&[riv_hybrid::Region]> {
+    fn next(prev: Option<&Arc<Self>>, screen: &riv_hybrid::ScreenUpdate<'_>) -> Arc<Self> {
+        let (regions, size) = (screen.regions, screen.size);
+        let mut patches = regions.to_vec();
+        let mut earlier = std::sync::Weak::new();
+        if let Some(prev) = prev {
+            let prior = &prev.regions[..prev.direct];
+            if prior == regions {
+                earlier = prev.base.clone();
+            } else if prior
+                .iter()
+                .chain(regions)
+                .map(|r| r.pixels())
+                .sum::<usize>()
+                < size.width() * size.height()
+            {
+                earlier = prev.base.clone();
+                patches.extend_from_slice(prior);
+            }
+        }
+        Arc::new(Self {
+            base: prev.map(Arc::downgrade).unwrap_or_default(),
+            earlier,
+            direct: regions.len(),
+            regions: patches.into_boxed_slice(),
+            #[cfg(windows)]
+            scroll: scroll::Scroll::detect(screen),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn scroll(&self, cached: &Arc<Self>) -> Option<scroll::Scroll> {
+        self.scroll
+            .filter(|_| self.base.ptr_eq(&Arc::downgrade(cached)))
+    }
+
+    /// None means the destination needs a full image.
+    pub(crate) fn patches(self: &Arc<Self>, cached: &Arc<Self>) -> Option<&[Region]> {
         if Arc::ptr_eq(self, cached) {
             Some(&[])
         } else if self.base.ptr_eq(&Arc::downgrade(cached)) {
+            Some(&self.regions[..self.direct])
+        } else if self.earlier.ptr_eq(&Arc::downgrade(cached)) {
             Some(&self.regions)
         } else {
             None
@@ -90,7 +131,6 @@ impl Revision {
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone)]
 pub(crate) struct Desktop {
-    #[cfg(target_os = "macos")]
     pub(crate) size: Size,
     pub(crate) background: Arc<Vec<u8>>,
     pub(crate) revision: Arc<Revision>,
@@ -190,9 +230,7 @@ impl Decoder {
                 receiver: SurfaceReceiver::new(session),
                 video: None,
                 background: None,
-                #[cfg(target_os = "macos")]
                 spare: None,
-                #[cfg(any(windows, target_os = "macos"))]
                 revision: None,
             };
             // A corrupt refresh must not replace the last good session.
@@ -280,32 +318,35 @@ impl Stream {
             None => Arc::new(vec![0; size.width() * size.height() * 4]),
         };
         if !screen.regions.is_empty() {
-            #[cfg(not(target_os = "macos"))]
-            let catch_up = &[][..];
-            #[cfg(target_os = "macos")]
-            let catch_up = if gpu && Arc::strong_count(&desktop) > 1 {
-                // The spare is exactly one revision behind `desktop`. Apply
-                // both sets of changes from the *current* RGB, never stale
-                // pixels. Do not copy a spare still leased to another reader.
-                let spare = self.spare.replace(desktop.clone());
-                if let Some(pixels) = spare.filter(|p| Arc::strong_count(p) == 1)
-                    && let Some(prev) = &self.revision
+            let full = [Region::full(size)];
+            let mut patches = screen.regions;
+            if gpu {
+                let next = Revision::next(self.revision.as_ref(), &screen);
+                let prev = self.revision.replace(next);
+                if Arc::strong_count(&desktop) > 1
+                    && let Some(prev) = prev
                 {
-                    desktop = pixels;
-                    if prev.regions.as_ref() == screen.regions {
-                        &[]
-                    } else {
-                        &prev.regions[..]
+                    // An old thumbnail may still own the spare. In that
+                    // case fall back to copy-on-write of the latest canvas.
+                    if let Some((id, pixels)) = self.spare.replace((prev, desktop.clone()))
+                        && Arc::strong_count(&pixels) == 1
+                    {
+                        desktop = pixels;
+                        patches = self
+                            .revision
+                            .as_ref()
+                            .unwrap()
+                            .patches(&id)
+                            .unwrap_or(&full);
+                    } else if patches == full {
+                        desktop = Arc::new(vec![0; desktop.len()]);
                     }
                 } else {
-                    &[]
+                    self.spare = None;
                 }
-            } else {
-                self.spare = None;
-                &[]
-            };
+            }
             let rgba = Arc::make_mut(&mut desktop);
-            for r in catch_up.iter().chain(screen.regions) {
+            for r in patches {
                 let w = r.right - r.left;
                 // Full rows form a single contiguous span. Partial rows must
                 // not overwrite the unchanged pixels between them.
@@ -335,16 +376,6 @@ impl Stream {
         }
         #[cfg(any(windows, target_os = "macos"))]
         if gpu {
-            if self.revision.is_none() || !screen.regions.is_empty() {
-                self.revision = Some(Arc::new(Revision {
-                    base: self
-                        .revision
-                        .as_ref()
-                        .map(Arc::downgrade)
-                        .unwrap_or_default(),
-                    regions: screen.regions.into(),
-                }));
-            }
             let video = match self.receiver.video_region() {
                 Some(rect) => Some((
                     rect,
@@ -357,7 +388,6 @@ impl Stream {
                 height,
                 ticket: None,
                 pixels: crate::Pixels::Desktop(Box::new(Desktop {
-                    #[cfg(target_os = "macos")]
                     size,
                     background: desktop,
                     revision: self.revision.as_ref().unwrap().clone(),
@@ -475,8 +505,8 @@ mod tests {
             let rgb: Vec<_> = (0..width * 3).map(|n| n as u8).collect();
             let mut rgba = vec![0; width * 4];
             opaque_rgb(&rgb, &mut rgba)?;
-            for (src, dst) in rgb.chunks_exact(3).zip(rgba.chunks_exact(4)) {
-                assert_eq!(dst, [src[0], src[1], src[2], 255], "width {width}");
+            for (src, dst) in rgb.as_chunks::<3>().0.iter().zip(rgba.as_chunks::<4>().0) {
+                assert_eq!(*dst, [src[0], src[1], src[2], 255], "width {width}");
             }
         }
         Ok(())
@@ -517,9 +547,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn metal_redisplay_reuses_the_previous_canvas_without_losing_a_patch() -> Result<()> {
+    fn redisplay_reuses_the_previous_canvas_without_losing_a_patch() -> Result<()> {
         let session = Session::new(7, Size::new(320, 256)?, 60, None)?;
         let mut tx = Sender::new(session);
         let mut rx = Decoder::new(true);
@@ -551,9 +581,56 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    #[ignore = "4K RIV snapshot timings; run with --profile perf --nocapture"]
+    fn riv_snapshot_bench() -> Result<()> {
+        let size = Size::new(3840, 2160)?;
+        let mut tx = Sender::new(Session::new(7, size, 60, None)?);
+        let mut rgb = vec![0; size.bytes()];
+        let mut packets = Vec::new();
+        for i in 0..100 {
+            rgb[3 * (i * 23171)] = i as u8;
+            packets.push(tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap());
+        }
+        for leased in [false, true] {
+            let mut rx = Decoder::new(true);
+            let mut times = Vec::new();
+            let mut previous = None;
+            for (i, packet) in packets.iter().enumerate() {
+                let h = VideoHeader {
+                    width: 3840,
+                    height: 2160,
+                    ..header(packet.key)
+                };
+                let start = std::time::Instant::now();
+                let frame = rx.decode(h, &packet.data)?.unwrap();
+                if i >= 10 {
+                    times.push(start.elapsed().as_secs_f64() * 1e3);
+                }
+                if leased || i == packets.len() - 1 {
+                    previous = Some(frame);
+                }
+            }
+            let rgba = previous.unwrap().into_rgba()?;
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(rgb.as_chunks::<3>().0)
+                    .all(|(a, b)| a[..3] == *b && a[3] == 255)
+            );
+            times.sort_by(f64::total_cmp);
+            println!(
+                "4K leased={leased} p50={:.3} p95={:.3} ms",
+                times[45], times[85]
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn texture_patches_require_the_exact_previous_snapshot() -> Result<()> {
+    fn texture_patches_bridge_one_missed_revision_but_never_a_restart() -> Result<()> {
         let session = Session::new(7, Size::new(320, 256)?, 60, None)?;
         let mut tx = Sender::new(session);
         let mut rx = Decoder::new(true);
@@ -577,7 +654,16 @@ mod tests {
         rgb[30] = 124;
         let third = revision(&tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap())?;
         assert!(third.patches(&second).is_some());
-        assert!(third.patches(&first).is_none());
+        let skipped = third.patches(&first).unwrap();
+        assert_eq!(
+            skipped.len(),
+            patches.len() + third.patches(&second).unwrap().len()
+        );
+        assert!(skipped.ends_with(patches));
+        rgb[123] = 125;
+        let fourth = revision(&tx.submit_framed(&rgb, ROOM, false, &mut NoVideo)?.unwrap())?;
+        assert!(fourth.patches(&first).is_none());
+        assert!(fourth.patches(&second).is_some());
         // Even identical transport keys establish distinct cache lineages.
         let restarted = revision(&key)?;
         assert!(restarted.patches(&first).is_none());

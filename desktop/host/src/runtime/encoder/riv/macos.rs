@@ -243,23 +243,24 @@ impl Surface for Input<'_> {
         self.damage
     }
 
+    fn desktop_damage(&self, rect: Region) -> Option<u32> {
+        // Reuse the visible NV12 comparison made for this exact crop.
+        self.region
+            .as_ref()
+            .filter(|window| window.rect == rect)
+            .map(|window| window.desktop_strips)
+    }
+
     fn desktop(&mut self, rect: Region) -> io::Result<&[u8]> {
         // The first split reads a complete RGB frame. While the rectangle
         // stays put, the scratch is exact *outside* it. A caret beside a
         // movie needs just the edited strips, not the whole canvas. Leave
         // `read` false: rgb() on a reveal must also restore the hidden area.
         if !self.read
-            && let (Some(window), Some(now)) = (&self.region, self.now)
-            && window.rect == rect
+            && let (Some(strips), Some(now)) = (self.desktop_damage(rect), self.now)
         {
-            read_strips(
-                now,
-                self.frame.size(),
-                self.rgb,
-                self.uv,
-                window.desktop_strips,
-            )
-            .map_err(io::Error::other)?;
+            read_strips(now, self.frame.size(), self.rgb, self.uv, strips)
+                .map_err(io::Error::other)?;
             return Ok(self.rgb);
         }
         self.rgb()

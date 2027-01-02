@@ -3,7 +3,7 @@
 
 use airhand_proto::session::{Codec, EncoderInfo};
 use anyhow::{Result, bail, ensure};
-use riv_gpu::d3d11::{Device, Stream, StreamConfig};
+use riv_gpu::d3d11::{Device, Preset, Stream, StreamConfig};
 use riv_hybrid::{Size, VideoSet};
 use windows::Win32::Graphics::Direct3D11::ID3D11VideoProcessorOutputView;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -21,6 +21,17 @@ pub(super) struct GpuEncoder {
     targets: Vec<(GpuFrame, ID3D11VideoProcessorOutputView)>,
 }
 
+// Preserve the quality-oriented preset for normal desktop sessions. At
+// high pixel rates the synchronous video encoder shares a short frame
+// budget with analysis, readback and transport. Core is unaffected.
+fn preset(width: u32, height: u32, fps: u8) -> Preset {
+    if fps >= 90 || (fps >= 60 && width * height >= 2560 * 1440) {
+        Preset::P2
+    } else {
+        Preset::P4
+    }
+}
+
 impl GpuEncoder {
     pub(super) fn new(
         frame: &GpuFrame,
@@ -33,6 +44,7 @@ impl GpuEncoder {
         // D3dSource 开启多线程保护。RIV 独占计算着色器槽位。
         let device = unsafe { Device::attach_shared(frame.d3d().device().clone(), size)? };
         let config = StreamConfig {
+            preset: preset(width, height, fps),
             // Even without H.264, Media Foundation may offer a compatible
             // HEVC / AV1 encoder if NVENC cannot use this capture adapter.
             require_video: !decoders.is_empty(),
@@ -146,6 +158,17 @@ mod tests {
     use openh264::formats::YUVSource;
     use riv_hybrid::{HEADER, Mode, Partition, Region, Session, SurfaceReceiver, Video};
     use std::sync::Arc;
+
+    mod bench;
+
+    #[test]
+    fn low_latency_video_only_at_high_load() {
+        assert_eq!(preset(1920, 1080, 60), Preset::P4);
+        assert_eq!(preset(3840, 2160, 30), Preset::P4);
+        assert_eq!(preset(2560, 1440, 60), Preset::P2);
+        assert_eq!(preset(1440, 2560, 60), Preset::P2);
+        assert_eq!(preset(1920, 1080, 120), Preset::P2);
+    }
 
     fn source() -> Result<Arc<D3dSource>> {
         for (_, adapter) in hardware_adapters()? {

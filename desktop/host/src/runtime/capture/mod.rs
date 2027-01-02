@@ -524,18 +524,44 @@ struct CaptureShared {
     slot: FrameSlot,
     stop: AtomicBool,
     subs: Mutex<HashMap<u64, Want>>,
+    rates: Condvar,
 }
 
 impl CaptureShared {
+    fn new(key: Key, subs: HashMap<u64, Want>) -> Self {
+        Self {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::new(subs),
+            rates: Condvar::new(),
+        }
+    }
+
     fn max_fps(&self) -> u8 {
-        self.subs
-            .lock()
-            .unwrap()
-            .values()
-            .map(|w| w.fps)
-            .max()
-            .unwrap_or(30)
-            .max(1)
+        Self::rate(&self.subs.lock().unwrap())
+    }
+
+    fn rate(subs: &HashMap<u64, Want>) -> u8 {
+        subs.values().map(|w| w.fps).max().unwrap_or(30).max(1)
+    }
+
+    // Don't let a low-rate preview stall a new high-rate subscriber. Keep
+    // short sleeps precise; long waits can be interrupted by a rate change.
+    fn paced(&self, fps: u8, wait: Duration) -> bool {
+        if wait < Pacer::INTERRUPTIBLE {
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+            return true;
+        }
+        let (subs, _) = self
+            .rates
+            .wait_timeout_while(self.subs.lock().unwrap(), wait, |subs| {
+                !subs.is_empty() && Self::rate(subs) == fps
+            })
+            .unwrap();
+        !subs.is_empty() && Self::rate(&subs) == fps
     }
 
     /// 有订阅者要带光标的画面
@@ -588,6 +614,7 @@ impl Subscription {
     pub fn set_fps(&self, fps: u8) {
         if let Some(w) = self.shared.subs.lock().unwrap().get_mut(&self.id) {
             w.fps = fps;
+            self.shared.rates.notify_one();
         }
     }
 }
@@ -598,6 +625,7 @@ impl Drop for Subscription {
         let mut hub = HUB.lock().unwrap();
         let mut subs = self.shared.subs.lock().unwrap();
         subs.remove(&self.id);
+        self.shared.rates.notify_one();
         if subs.is_empty() {
             self.shared.stop.store(true, Ordering::Release);
             hub.remove(&self.shared.key);
@@ -656,14 +684,10 @@ impl Source {
             && !shared.stop.load(Ordering::Acquire)
         {
             shared.subs.lock().unwrap().insert(id, want);
+            shared.rates.notify_one();
             return Subscription { shared, id };
         }
-        let shared = Arc::new(CaptureShared {
-            key,
-            slot: FrameSlot::new(),
-            stop: AtomicBool::new(false),
-            subs: Mutex::new(HashMap::from([(id, want)])),
-        });
+        let shared = Arc::new(CaptureShared::new(key, HashMap::from([(id, want)])));
         hub.insert(key, Arc::downgrade(&shared));
         let thread_shared = shared.clone();
         let source = self.clone();
@@ -736,9 +760,8 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
             c.set_fps(fps);
             pacer.set_fps(fps);
         }
-        let wait = pacer.wait(Instant::now());
-        if !wait.is_zero() {
-            std::thread::sleep(wait);
+        if !shared.paced(fps, pacer.wait(Instant::now())) {
+            continue;
         }
         let draw = shared.wants_drawn();
         if !draw {
@@ -881,14 +904,32 @@ mod tests {
     use anyhow::Context;
 
     #[test]
+    fn a_new_rate_interrupts_a_slow_capture_deadline() {
+        use super::*;
+        let want = Want {
+            fps: 1,
+            draw: false,
+        };
+        let shared = Arc::new(CaptureShared::new(
+            (u8::MAX - 2, 0, false, 0),
+            HashMap::from([(1, want)]),
+        ));
+        let sub = Subscription {
+            shared: shared.clone(),
+            id: 1,
+        };
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| shared.paced(1, Duration::from_secs(5)));
+            sub.set_fps(120);
+            assert!(!waiter.join().unwrap());
+        });
+        assert_eq!(shared.max_fps(), 120);
+    }
+
+    #[test]
     fn control_wakeup_cannot_race_the_last_idle_predicate_check() {
         use super::*;
-        let shared = Arc::new(CaptureShared {
-            key: (0, 0, false, 0),
-            slot: FrameSlot::new(),
-            stop: AtomicBool::new(false),
-            subs: Mutex::default(),
-        });
+        let shared = Arc::new(CaptureShared::new((0, 0, false, 0), HashMap::new()));
         let wake = SlotWake(Mutex::new(Arc::downgrade(&shared)));
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         std::thread::scope(|scope| {
@@ -914,6 +955,55 @@ mod tests {
         assert!(wake.0.lock().unwrap().upgrade().is_none());
     }
 
+    #[tokio::test]
+    async fn retry_encoder_creation_without_a_second_capture() {
+        use super::super::pipeline::{Config, Pipeline};
+        use super::*;
+        use airhand_link::host::queue;
+        use airhand_proto::{media::VideoHeader, session::QualitySettings};
+
+        let source = Source::Display(u8::MAX - 1);
+        let settings = QualitySettings::default();
+        let key = source.key(settings.max_short, false);
+        let shared = Arc::new(CaptureShared::new(key, HashMap::new()));
+        HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
+        let frame = Arc::new(Frame::from_pixels(
+            320,
+            256,
+            vec![34; 320 * 256 * 4],
+            Instant::now(),
+        ));
+        shared.slot.publish(CaptureUpdate {
+            frame: Some(frame.clone()),
+            ..Default::default()
+        });
+        let before = Arc::strong_count(&frame);
+        let (out, _control, _bulk) = queue::channel();
+        let (video, mut rx) = tokio::sync::mpsc::channel(1);
+        let pipeline = Pipeline::start(Config {
+            stream: 0,
+            generation: 0,
+            display: source,
+            // Bypass normal sanitization to trigger a real Session::new failure.
+            settings: QualitySettings { fps: 0, ..settings },
+            video,
+            out,
+            flow: Arc::default(),
+            cursor: Arc::default(),
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while Arc::strong_count(&frame) == before {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            pipeline.update_settings(settings);
+            let packet = rx.recv().await.unwrap();
+            assert!(VideoHeader::decode(&packet[4..]).unwrap().key);
+        })
+        .await
+        .unwrap();
+        pipeline.stop().await;
+    }
+
     /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
     /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。
     #[tokio::test]
@@ -927,12 +1017,7 @@ mod tests {
         let settings = QualitySettings::default();
         let source = Source::Display(u8::MAX);
         let key = source.key(settings.max_short, false);
-        let shared = Arc::new(CaptureShared {
-            key,
-            slot: FrameSlot::new(),
-            stop: AtomicBool::new(false),
-            subs: Mutex::default(),
-        });
+        let shared = Arc::new(CaptureShared::new(key, HashMap::new()));
         HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
         let _other = source.subscribe(settings.fps, settings.max_short, false);
         let (out, _control, _bulk) = queue::channel();
