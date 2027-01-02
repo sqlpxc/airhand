@@ -77,10 +77,15 @@ impl LocalInput {
                 None => Vec::new(),
             },
             Event::Down(point, button) => {
-                if let Some(at) = self.position(rect, stream, point)
-                    && let Some(down) = self.pressed.edge(button, true)
-                {
-                    return vec![at, down];
+                if let Some(at) = self.position(rect, stream, point) {
+                    if button == MouseButton::Left && self.keyboard.resume_shortcuts() {
+                        // Do not claim this down, so its up is ignored too.
+                        return Vec::new();
+                    }
+                    if let Some(down) = self.pressed.edge(button, true) {
+                        self.keyboard.interrupt_hold();
+                        return vec![at, down];
+                    }
                 }
                 Vec::new()
             }

@@ -129,7 +129,7 @@ impl Drop for Session {
 }
 
 // GPUI caches its last cursor style. Explicitly restore an arrow when the
-// user presses Esc without moving, including on pre-cursor-shape compositors.
+// user releases capture without moving, including on pre-cursor-shape compositors.
 enum Cursor {
     Shape(WpCursorShapeManagerV1),
     Image(WlSurface, CursorImageBuffer),

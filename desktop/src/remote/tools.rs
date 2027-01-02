@@ -928,6 +928,12 @@ impl Remote {
             let mut events = mouse.poll()?;
             events.retain(|event| self.mouse.buttons.accept(event));
             if !events.is_empty() {
+                if events
+                    .iter()
+                    .any(|event| matches!(event, InputEvent::MouseButton { down: true, .. }))
+                {
+                    self.keyboard.interrupt_hold();
+                }
                 self.input(events);
             }
         }

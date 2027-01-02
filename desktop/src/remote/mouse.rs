@@ -28,20 +28,20 @@ impl Mode {
     fn description(self) -> &'static str {
         match self {
             Self::Auto => tr(
-                "点击画面后，游戏隐藏光标时自动锁定。按 Esc 释放。",
-                "Click the picture to allow locking when a game hides the cursor. Esc releases.",
+                "点击画面后按需锁定。长按 Ctrl+Alt+Shift 释放。",
+                "Click to allow auto-lock. Hold Ctrl+Alt+Shift to release.",
             ),
             Self::Desktop => tr(
                 "始终使用本地指针，不锁定鼠标。",
                 "Always use the local pointer. Never lock.",
             ),
             Self::GameOnClick => tr(
-                "点击远程画面后锁定鼠标。按 Esc 释放。",
-                "Click the picture to lock the mouse. Esc releases.",
+                "点击画面锁定鼠标。长按 Ctrl+Alt+Shift 释放。",
+                "Click to lock the mouse. Hold Ctrl+Alt+Shift to release.",
             ),
             Self::Game => tr(
-                "锁定鼠标，使用远端光标。按 Esc 释放。",
-                "Lock the mouse and use the remote cursor. Esc releases.",
+                "锁定鼠标，使用远端光标。长按 Ctrl+Alt+Shift 释放。",
+                "Use the remote cursor. Hold Ctrl+Alt+Shift to release.",
             ),
         }
     }
@@ -56,6 +56,8 @@ const MOTION_GAP: Duration = Duration::from_millis(150);
 enum Gesture {
     #[default]
     Idle,
+    // Unlike an initial GameOnClick, a resume click is entirely local.
+    Paused,
     Clicked,
     Moving {
         start: Instant,
@@ -93,12 +95,35 @@ impl Mouse {
 
     pub(super) fn capturing(&self) -> bool {
         // Includes a pending Wayland lock and native cancellation awaiting
-        // cleanup. Idle Auto must not pin the toolbar or consume Escape.
+        // cleanup. Idle Auto must not pin the toolbar or arm the hold timer.
         self.game() || self.lock.is_some()
     }
 
-    pub(super) fn pause_auto(&mut self) {
+    pub(super) fn paused(&self) -> bool {
+        matches!(self.gesture, Gesture::Paused)
+    }
+
+    fn pause(&mut self) -> Vec<InputEvent> {
+        self.lock = None;
+        if self.game() {
+            self.mode = Mode::GameOnClick;
+        }
+        self.gesture = Gesture::Paused;
+        // The physical releases may land in another application after the
+        // pointer is freed. Only unwind buttons we actually forwarded.
+        MouseButton::all()
+            .into_iter()
+            .filter_map(|b| self.buttons.edge(b, false))
+            .collect()
+    }
+
+    fn resume(&mut self) -> bool {
+        if !self.paused() {
+            return false;
+        }
         self.gesture = Gesture::Idle;
+        self.activate();
+        true
     }
 
     pub(super) fn stop_motion(&mut self) {
@@ -109,7 +134,9 @@ impl Mouse {
 
     pub(super) fn disarm(&mut self) {
         self.lock = None;
-        self.pause_auto();
+        if !self.paused() {
+            self.gesture = Gesture::Idle;
+        }
         if self.game() {
             self.mode = Mode::Desktop;
         }
@@ -133,7 +160,7 @@ impl Mouse {
             // host briefly reports a visible or in-frame cursor.
             return locked && (hidden || !self.buttons.is_empty());
         }
-        if matches!(self.gesture, Gesture::Idle) {
+        if matches!(self.gesture, Gesture::Idle | Gesture::Paused) {
             return false;
         }
         if !self.buttons.is_empty() {
@@ -175,11 +202,49 @@ impl Remote {
         self.sync_cursor_setting(before);
     }
 
+    pub(super) fn pause_mouse(&mut self) -> Vec<InputEvent> {
+        if !self.mouse.capturing() {
+            return Vec::new();
+        }
+        let before = self.cursor_in_video();
+        self.pan.stop();
+        self.cursor.cancel();
+        let buttons = self.mouse.pause();
+        self.sync_cursor_setting(before);
+        buttons
+    }
+
+    /// Only a fresh left press on a controllable tile can restore a paused
+    /// lease. Never feed that press through the normal drag/click path.
+    pub(super) fn resume_capture(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+        if self.blocking_panel() || !self.can_lock(w) {
+            return self.keyboard.shortcuts_paused() || self.mouse.paused();
+        }
+        let keyboard = self.keyboard.resume_shortcuts();
+        self.check_keyboard(w, cx);
+        let before = self.cursor_in_video();
+        let mouse = self.mouse.resume();
+        if mouse && (self.mouse.game() || self.cursor.hidden()) {
+            self.start_input(w, tools::GameInput::Mouse, cx);
+            self.sync_cursor_setting(before);
+        }
+        keyboard || mouse
+    }
+
     pub(super) fn mouse_labels(&self) -> (&'static str, &'static str) {
+        if self.mouse.paused() {
+            return (
+                tr("点击画面恢复鼠标", "Click video to resume the mouse"),
+                tr("已暂停", "Paused"),
+            );
+        }
         if self.locked() {
             return (
-                tr("鼠标已锁定 · Esc 释放", "Mouse locked · Esc releases"),
-                "Esc",
+                tr(
+                    "鼠标已锁定 · 长按 Ctrl+Alt+Shift 释放",
+                    "Mouse locked · Hold Ctrl+Alt+Shift to release",
+                ),
+                tr("已锁定", "Locked"),
             );
         }
         let title = match self.mouse.mode {
@@ -187,8 +252,8 @@ impl Remote {
             Mode::Desktop => tr("鼠标 · 桌面", "Mouse · Desktop"),
             Mode::GameOnClick => tr("游戏 · 点击画面锁定", "Game · Click the picture to lock"),
             Mode::Game => tr(
-                "移入画面锁定 · Esc 取消",
-                "Move onto video to lock · Esc cancels",
+                "移入画面锁定 · 长按 Ctrl+Alt+Shift 取消",
+                "Move onto video to lock · Hold Ctrl+Alt+Shift to cancel",
             ),
         };
         (title, tr("鼠标", "Mouse"))
@@ -221,7 +286,7 @@ impl Remote {
                         return;
                     }
                     let before = this.cursor_in_video();
-                    this.mouse.pause_auto();
+                    this.mouse.gesture = Gesture::Idle;
                     this.mouse.mode = mode;
                     if mode == Mode::Game {
                         this.switch_panel(w);
@@ -257,7 +322,7 @@ impl Remote {
     pub(super) fn sync_mouse(&mut self, moved: bool, w: &Window, cx: &mut Context<Self>) {
         if self.mouse.capturing() {
             self.check_mouse(w);
-        } else if matches!(self.mouse.gesture, Gesture::Idle) {
+        } else if matches!(self.mouse.gesture, Gesture::Idle | Gesture::Paused) {
             return;
         }
         let locked = self.locked();
@@ -287,6 +352,9 @@ impl Remote {
             // Auto releases without changing the video subscription or
             // revoking the click. The last up has already been forwarded.
             self.mouse.lock = None;
+            if !self.keyboard.locked() {
+                self.keyboard.interrupt_hold();
+            }
         }
         cx.notify();
     }
@@ -306,6 +374,9 @@ impl Remote {
         w: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.mouse.paused() || (!down && self.mouse.buttons.is_empty()) {
+            return;
+        }
         if self.mouse.lock.is_some() && !self.locked() {
             // Native cancellation can precede GPUI focus/keyboard delivery.
             // Do not turn a stale up into an absolute move or a new grant.
@@ -322,6 +393,9 @@ impl Remote {
         let Some(edge) = self.mouse.buttons.edge(key, down) else {
             return;
         };
+        if down {
+            self.keyboard.interrupt_hold();
+        }
         let at = if !down && at.is_none() && controls::focused(&self.focus, w) {
             self.drag_position(self.drag_client, position, w, cx)
         } else {

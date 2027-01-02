@@ -311,11 +311,7 @@ impl Popout {
         .detach();
         // GPUI dispatches focus listeners inside draw, before recording the
         // window for every accessed entity. Defer any read of Remote.
-        cx.on_focus(&focus, w, |this, _, cx| {
-            this.input.keyboard.resume_shortcuts();
-            cx.notify();
-        })
-        .detach();
+        cx.on_focus(&focus, w, |_, _, cx| cx.notify()).detach();
         cx.on_blur(&focus, w, |this, w, cx| {
             if this.input.keyboard.locked() {
                 this.input.keyboard.stop_lock();
@@ -501,6 +497,10 @@ impl Popout {
         });
     }
 
+    fn shortcut_wake(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.send(Event::Shortcuts, w, cx);
+    }
+
     fn send(&mut self, event: Event<'_>, w: &Window, cx: &mut Context<Self>) {
         if !controls::focused(&self.focus, w) {
             self.release(cx);
@@ -528,6 +528,10 @@ impl Popout {
             cx.notify();
             return;
         }
+        let keyboard_event = matches!(
+            event,
+            Event::KeyDown(..) | Event::KeyUp(_) | Event::Modifiers(_) | Event::Shortcuts
+        );
         remote.input(self.input.events(
             event,
             allowed,
@@ -536,6 +540,15 @@ impl Popout {
             remote.key_options(w, &remote.keymaps),
             |point| remote.drag_position(self.source.client.get(), point, w, cx),
         ));
+        if keyboard_event
+            && let Some(keys) = self
+                .input
+                .keyboard
+                .check_release(false, w, cx, Self::shortcut_wake)
+        {
+            remote.input(keys);
+            cx.notify();
+        }
     }
 
     fn toolbar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -638,8 +651,8 @@ impl Popout {
                 )
             } else if keyboard.locked() {
                 tr(
-                    "快捷键发往远端 · 点击暂停",
-                    "Forwarding shortcuts · Click to pause",
+                    "键盘接管中 · 长按 Ctrl+Alt+Shift 暂停",
+                    "Keyboard captured · Hold Ctrl+Alt+Shift to pause",
                 )
             } else if keyboard.shortcuts_unavailable() {
                 tr(
@@ -659,8 +672,12 @@ impl Popout {
                             return;
                         }
                         if this.input.keyboard.locked() {
-                            this.release(cx);
-                            this.input.keyboard.pause_shortcuts();
+                            let keys = this.input.keyboard.pause_shortcuts();
+                            if let Some(owner) = this.source.remote.upgrade()
+                                && this.source.mode(owner.read(cx)) == Some(Mode::Control)
+                            {
+                                owner.read(cx).input(keys);
+                            }
                         } else {
                             this.input.keyboard.stop_lock();
                         }
@@ -692,9 +709,9 @@ impl Popout {
             })),
         );
         let toggle = if w.is_fullscreen() {
-            tr("退出全屏 (F11)", "Exit fullscreen (F11)")
+            tr("退出全屏", "Exit fullscreen")
         } else {
-            tr("全屏 (F11)", "Fullscreen (F11)")
+            tr("全屏", "Fullscreen")
         };
         bar.caption(
             glass::style(
@@ -762,9 +779,9 @@ impl Render for Popout {
                 cx.notify();
             });
         } else if active && self.shortcut_target.allows(w.is_fullscreen()) {
-            self.input.keyboard.ensure_shortcuts(w, cx, |this, w, cx| {
-                this.send(Event::Shortcuts, w, cx);
-            });
+            self.input
+                .keyboard
+                .ensure_shortcuts(w, cx, Self::shortcut_wake);
         } else if self.input.keyboard.locked() {
             self.input.keyboard.stop_lock();
             cx.defer_in(w, |this, _, cx| this.release(cx));
@@ -796,7 +813,6 @@ impl Render for Popout {
                 if e.button == MouseButton::Left
                     && this.rect.is_some_and(|r| r.contains(e.position))
                 {
-                    this.input.keyboard.resume_shortcuts();
                     cx.notify();
                 }
                 this.send(Event::Down(e.position, e.button), w, cx);
@@ -846,12 +862,7 @@ impl Render for Popout {
                     cx.stop_propagation();
                     return;
                 }
-                if matches!(key.key.as_str(), "escape" | "esc") && this.input.keyboard.locked() {
-                    this.release(cx);
-                    this.input.keyboard.pause_shortcuts();
-                    this.input.keyboard.consume(key);
-                    cx.notify();
-                } else if this.input.keyboard.fullscreen_shortcut(key, e.is_held) {
+                if this.input.keyboard.fullscreen_shortcut(key, e.is_held) {
                     if controls::focused(&this.focus, w) {
                         this.input.keyboard.consume(key);
                         w.toggle_fullscreen();
@@ -883,6 +894,9 @@ impl Render for Popout {
             }))
             .children(session_caption(w, self.source.target.label()))
             .child(video)
+            .when(active, |root| {
+                root.children(controls::capture_hint(&self.input.keyboard, None, w))
+            })
             .child(bar)
     }
 }

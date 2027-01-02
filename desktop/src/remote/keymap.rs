@@ -524,20 +524,10 @@ impl Remote {
                 "按 F11 全屏后接管。独立窗口按各自的全屏状态判断。",
                 "Press F11 to start. Each display uses its own fullscreen state.",
             )
-        } else if cfg!(windows) {
-            tr(
-                "关闭面板后转发 Alt+Tab、Win+方向键等。Esc 暂停，点击画面恢复。",
-                "Close this panel to forward Alt+Tab, Win+Arrow and more. Esc pauses; click the picture to resume.",
-            )
-        } else if cfg!(target_os = "linux") {
-            tr(
-                "关闭面板后申请接管。Esc 暂停，点击画面恢复。",
-                "Close to request capture. Esc pauses; click the picture to resume.",
-            )
         } else {
             tr(
-                "关闭面板后接管 ⌘空格等系统快捷键，辅助功能快捷键仍在本机。Esc 暂停，点击画面恢复。",
-                "Close to forward symbolic shortcuts such as ⌘ Space. Accessibility shortcuts stay local. Esc pauses; click to resume.",
+                "接管时 Esc、F11 也发往远端。单独按住 Ctrl+Alt+Shift 0.8 秒暂停键盘接管和鼠标锁定，点击画面恢复。",
+                "Capture forwards Esc and F11 too. Hold only Ctrl+Alt+Shift for 0.8 s to pause keyboard capture and mouse lock. Click the picture to resume.",
             )
         };
         controls.child(tools::caption(hint))

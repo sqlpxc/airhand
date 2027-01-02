@@ -29,10 +29,11 @@ sudo apt install build-essential cmake pkg-config nasm perl libfontconfig-dev li
 - **我的设备**：左侧选设备，右侧直接打开远程控制、仅观看、终端、远程应用或扩展屏。设备偏好按「服务器 + 控制码」保存，画面、输入、防窥、对方扬声器、选路、本机声音、扩展屏尺寸与位置分别设置。分辨率上限不会改变扩展屏物理尺寸。设备操作不覆盖临时连接的草稿。
 - **画面设置**：新连接默认 **RIV**，手动偏好优先。在「画面 → 高级参数」也可选择 AV1、HEVC、H.264 或 AV1 真彩（4:4:4）。`airhand-link` 根据被控端的编码能力和本机解码能力协商，不支持所选格式时回退到 H.264。RIV 的视频层单独协商，必要时可退到纯无损桌面。连接后点工具栏的「画质」调整本次会话的画质和本地缩放。
 - **多屏**：在「显示器」选择单屏或拼接显示。拼接时可在「在单独窗口查看」下打开其中一路，与会话窗口共用同一连接。
-- **会话**：在「设置 → 会话」选择连接后全屏、剪贴板同步、系统快捷键（Windows）和鼠标模式。「我的设备 → 控制与隐私」可以单独设置或恢复跟随全局。F11 切换全屏。点击屏幕编号轮换单屏；「拼接」按远端显示器的真实位置和大小组合，最多四路，受对方上限约束。重叠显示器横向排列。工具栏中的帧率来自会话统计，Windows 上「GPU 直显 / 内存帧」表示第 0 路最后成功呈现的实际路径。远程终端使用 `Ctrl+Shift+V` / `Cmd+V` 粘贴。
+- **会话**：在「设置 → 会话」选择连接后全屏、剪贴板同步、系统快捷键（Windows）和鼠标模式。「我的设备 → 控制与隐私」可以单独设置或恢复跟随全局。用工具栏切换全屏，未接管键盘时也可按 F11。点击屏幕编号轮换单屏；「拼接」按远端显示器的真实位置和大小组合，最多四路，受对方上限约束。重叠显示器横向排列。工具栏中的帧率来自会话统计，Windows 上「GPU 直显 / 内存帧」表示第 0 路最后成功呈现的实际路径。远程终端使用 `Ctrl+Shift+V` / `Cmd+V` 粘贴。
 - **剪贴板**：「更多 → 单次粘贴」只把本机剪贴板里的文字输入到远端，不改变同步开关。新远控窗口取得控制权限和画面后默认同步新复制的文字、图片和文件。在「更多 → 同步剪贴板」直接开关，同一窗口重连保留选择。切到资源管理器等其他应用时仍会同步，文件在粘贴时按需传输；Linux 需 FUSE，macOS 在工具栏选择「接收文件到…」。切到另一 Airhand 窗口、改为仅观看或断线时停止同步。
-- **鼠标**：默认「自动」，点击画面后才允许按需锁定。「桌面」始终使用本地指针，不锁定；「游戏」锁定鼠标，由对方显示光标。按 Esc 或切换窗口即释放，切回不会自行锁定。详见[鼠标](../docs/usage.zh-CN.md#鼠标)。
-- **键盘**：在工具栏的「键盘 → 自定义快捷键与映射」中添加全局或单设备规则。触发键留空即可创建纯按钮，最多固定两项到宽屏横向工具栏。映射保存在控制端 `preferences/keymaps.json`，不会随设备 JSON 导入。Windows 端在可操作桌面获得焦点时自动转发 Win+R、Alt+Tab 等系统快捷键。按 Esc 暂停系统快捷键转发，再点画面恢复。窗口失焦时自动松开按键、解除鼠标锁定并停止手柄转发。
+- **鼠标**：默认「自动」，点击画面后才允许按需锁定。「桌面」始终使用本地指针，不锁定；「游戏」锁定鼠标，由对方显示光标。详见[鼠标](../docs/usage.zh-CN.md#鼠标)。
+- **键盘**：在工具栏的「键盘 → 自定义快捷键与映射」中添加全局或单设备规则。触发键留空即可创建纯按钮，最多固定两项到宽屏横向工具栏。映射保存在控制端 `preferences/keymaps.json`，不会随设备 JSON 导入。Windows 接管时按物理键位转发，包括 Win、Esc、F11 和小键盘。
+- **暂停接管**：单独按住 `Ctrl+Alt+Shift` 0.8 秒暂停当前的键盘接管和鼠标锁定，不退出游戏模式或全屏，不停止手柄。左键点击画面恢复，这次点击不发往远端。窗口失焦时自动松开按键、解除鼠标锁定并停止手柄转发。
 - **[终端](../docs/usage.zh-CN.md#远程终端)**：点「＋ 新建终端」在同一窗口打开最多 8 个标签，双击标签改名，Ctrl+Tab 切换。断开会保留全部程序；「结束终端」只停止当前标签中的程序。在「共享本机 → 本机终端」可只读查看和管理其他设备在本机打开的终端。
 - **声音**：点击工具栏的扬声器切换本机播放。远控时，若对方支持，可在「更多 → 外设与输出」中单独开启「静音对方扬声器」。
 - **[Airhand Screen → OBS](../docs/usage.zh-CN.md#airhand-screen-输出到-obs)**：Windows / Linux 原生控制端可在「更多 → 外设与输出」中手动开启，再在本机 OBS 中选择 **Airhand Screen** 视频采集设备。仅输出第 0 路画面，不合并多屏。需在控制端安装 USB/IP 驱动，使用时可能从 GPU 回读画面。
@@ -155,8 +156,9 @@ Open sessions can still save device details when the main window is closed. Set 
 
 `airhand-link` handles desktop connection policy and codec negotiation. **RIV is the default** unless you chose a different format. Click **Quality** to request AV1 Main/High, HEVC or H.264 for the current session. Unsupported choices fall back to H.264. RIV negotiates its video layer separately and can run lossless-only.
 
-- **Mouse** defaults to **Auto**. Click the picture before automatic locking is allowed. **Desktop** keeps the local pointer and never locks. **Game** locks the mouse and lets the host draw its cursor. Esc or focus loss releases capture. See [Mouse](../docs/usage.md#mouse).
-- **Keys → Custom shortcuts & mappings** supports global and per-device shortcuts in `preferences/keymaps.json`. Leave the trigger blank for a button only. Windows forwards selected system shortcuts such as Win+R and Alt+Tab to the focused interactive desktop or display window. Esc pauses system shortcut forwarding; click the picture to resume. Losing focus releases held keys, unlocks the mouse and stops gamepad forwarding.
+- **Mouse** defaults to **Auto**. Click the picture before automatic locking is allowed. **Desktop** keeps the local pointer and never locks. **Game** locks the mouse and lets the host draw its cursor. See [Mouse](../docs/usage.md#mouse).
+- **Keys → Custom shortcuts & mappings** supports global and per-device shortcuts in `preferences/keymaps.json`. Leave the trigger blank for a button only. Windows capture forwards physical keys including Win, Esc, F11 and the keypad.
+- **Pause capture**: hold `Ctrl+Alt+Shift` alone for 0.8 seconds to pause active keyboard capture and mouse lock without leaving Game mode, exiting fullscreen or stopping gamepad forwarding. Left-click the picture to resume; that click stays local. Losing focus releases held keys, unlocks the mouse and stops gamepad forwarding.
 - **Clipboard**: **More → Paste once** types local clipboard text into the remote app without changing the sync setting. **More → Sync clipboard** is on by default in new control windows and remembers your choice on reconnect.
 - Click the FPS / latency area for **Network & performance**, including a 30-second RTT history, media rate, probe results and expandable frame details.
 - **Gamepads**: explicitly forward up to four pads using XInput, GameController or SDL2 from the active desktop session.

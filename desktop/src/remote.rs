@@ -190,11 +190,8 @@ impl Remote {
             cx.notify();
         })
         .detach();
-        cx.on_focus(&focus, window, |this, _, cx| {
-            this.keyboard.resume_shortcuts();
-            cx.notify();
-        })
-        .detach();
+        // Focus alone must not undo a deliberate capture pause.
+        cx.on_focus(&focus, window, |_, _, cx| cx.notify()).detach();
         cx.on_blur(&focus, window, |this, _, _| this.release())
             .detach();
         // Closing through the window manager bypasses the disconnect button.
@@ -1293,6 +1290,15 @@ impl Render for Remote {
             .child(body)
             // Deferred draws live on the transparent GPUI layer above native
             // composition surfaces. Their layout stays in this same window.
+            .when(
+                self.interactive() && !self.blocking_panel() && !self.settings.video_paused,
+                |root| {
+                    root.children(
+                        controls::capture_hint(&self.keyboard, Some(&self.mouse), window)
+                            .map(deferred),
+                    )
+                },
+            )
             .children(bar.map(deferred))
             .children(popup.map(deferred))
     }

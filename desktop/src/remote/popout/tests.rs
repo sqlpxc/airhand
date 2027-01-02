@@ -268,6 +268,70 @@ fn focus_loss_releases_once_but_revocation_only_forgets_local_state() {
 }
 
 #[test]
+fn a_paused_display_consumes_only_the_first_in_picture_click() {
+    let mut local = LocalInput::default();
+    assert!(local.keyboard.pause_shortcuts().is_empty());
+    let at = point(px(300.), px(200.));
+    let outside = point(px(0.), px(0.));
+    let left = MouseButton::Left;
+    for event in [Event::Down(outside, left), Event::Up(outside, left)] {
+        assert!(
+            local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
+    }
+    assert!(local.keyboard.shortcuts_paused());
+    for event in [Event::Down(at, left), Event::Up(at, left)] {
+        assert!(
+            local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
+    }
+    assert!(local.keyboard.ready_for_shortcuts());
+    assert!(!local.dragging());
+    for event in [Event::Down(at, left), Event::Up(at, left)] {
+        assert!(
+            !local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn pausing_keyboard_capture_does_not_end_a_drag() {
+    let mut local = LocalInput::default();
+    let at = point(px(300.), px(200.));
+    let button = MouseButton::Left;
+    for event in [
+        Event::Down(at, button),
+        Event::Modifiers(Modifiers::control() | Modifiers::shift() | Modifiers::alt()),
+    ] {
+        assert!(
+            !local
+                .events(event, true, area(), 0, keys(false), no_drag)
+                .is_empty()
+        );
+    }
+    let released = local.keyboard.pause_shortcuts();
+    assert_eq!(released.len(), 3);
+    assert!(
+        released
+            .iter()
+            .all(|e| matches!(e, InputEvent::Key { down: false, .. }))
+    );
+    assert!(local.dragging());
+    assert!(
+        !local
+            .events(Event::Up(at, button), true, area(), 0, keys(false), no_drag)
+            .is_empty()
+    );
+    assert!(!local.dragging());
+}
+
+#[test]
 fn only_outstanding_local_presses_need_a_session_wide_release() {
     let mut local = LocalInput::default();
     let key = Keystroke::parse("a").unwrap();

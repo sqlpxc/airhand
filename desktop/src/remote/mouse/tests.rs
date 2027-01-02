@@ -27,6 +27,49 @@ fn a_saved_game_preference_waits_for_a_live_press_and_cannot_rearm_itself() {
 }
 
 #[test]
+fn deliberate_game_pause_releases_held_buttons_once_and_requires_a_new_click() {
+    let mut m = Mouse::new(super::MouseMode::Game);
+    m.activate();
+    m.buttons.edge(Right, true).unwrap();
+    m.buttons.edge(Left, true).unwrap();
+    let releases = m.pause();
+    assert_eq!(releases.len(), 2);
+    assert!(releases.contains(&input::button(Left, false)));
+    assert!(releases.contains(&input::button(Right, false)));
+    assert!(m.buttons.is_empty() && m.paused() && !m.capturing());
+    assert_eq!(m.mode, Mode::GameOnClick);
+    m.disarm(); // switching windows while paused must not lose the saved mode
+    assert!(!m.wants_lock(true, false, Some(Instant::now())));
+    assert!(m.resume());
+    assert!(m.game() && !m.paused());
+    assert!(m.wants_lock(false, false, None));
+    assert!(!m.resume());
+    // A late release and the up from the local resume click are both unowned.
+    assert!(m.buttons.edge(Right, false).is_none());
+    assert!(m.buttons.edge(Left, false).is_none());
+    assert_eq!(m.buttons.edge(Left, true), Some(input::button(Left, true)));
+}
+
+#[test]
+fn paused_auto_ignores_motion_but_restores_the_auto_policy_on_click() {
+    let mut m = Mouse::default();
+    m.activate();
+    assert!(m.pause().is_empty());
+    let now = Instant::now();
+    for i in 0..10 {
+        assert!(!m.wants_lock(true, false, Some(now + Duration::from_millis(80 * i))));
+    }
+    assert!(m.resume());
+    assert_eq!(m.mode, Mode::Auto);
+    assert!(!m.wants_lock(false, false, None));
+    assert!(m.wants_lock(true, true, None));
+    assert!(!m.wants_lock(false, true, None));
+    let mut desktop = Mouse::new(super::MouseMode::Desktop);
+    assert!(!desktop.resume());
+    assert!(desktop.local_only());
+}
+
+#[test]
 fn auto_is_default_but_neither_hover_nor_remote_hiding_grants_capture() {
     let mut m = Mouse::default();
     assert_eq!(m.mode, Mode::Auto);

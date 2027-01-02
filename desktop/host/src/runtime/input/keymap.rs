@@ -1,7 +1,8 @@
 //! W3C `KeyboardEvent.code` → USB HID usage 和兼容路径的 PC/AT Set-1 扫描码。
 //! 两条路径都按物理键，布局和输入法由被控端决定。
 
-use airhand_dock::HidKey;
+use self::WinKey::{Scan, Vk};
+use airhand_dock::HidKey::{self, Consumer, Keyboard};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -17,26 +18,61 @@ pub enum WinKey {
     Vk(u16),
 }
 
-pub fn lookup(code: &str) -> Option<Key> {
-    use HidKey::{Consumer, Keyboard};
-    use WinKey::{Scan, Vk};
-    let key = |usage, scan| Key {
+const fn key(usage: u8, scan: u16) -> Key {
+    Key {
         hid: Some(Keyboard(usage)),
         win: Scan(scan, false),
-    };
-    let ext = |usage, scan| Key {
+    }
+}
+
+const fn ext(usage: u8, scan: u16) -> Key {
+    Key {
         hid: Some(Keyboard(usage)),
         win: Scan(scan, true),
-    };
-    let media = |usage, scan| Key {
+    }
+}
+
+const fn media(usage: u16, scan: u16) -> Key {
+    Key {
         hid: Some(Consumer(usage)),
         win: Scan(scan, true),
-    };
-    let system = |scan| Key {
+    }
+}
+
+const fn system(scan: u16) -> Key {
+    Key {
         hid: None,
         win: Scan(scan, true),
+    }
+}
+
+// Keep controller capture and host injection on the same Set-1 positions.
+// E0 distinguishes e.g. Enter/NumpadEnter and Left/Right Ctrl.
+macro_rules! keys {
+    ($($name:literal $(| $alias:literal)* => $key:expr,)+) => {
+        pub fn lookup(code: &str) -> Option<Key> {
+            Some(match code {
+                $($name $(| $alias)* => $key,)+
+                _ => return None,
+            })
+        }
+
+        /// Physical key name for a Windows Set-1 scan code, excluding the E0 prefix.
+        pub fn windows_key_code(scan: u8, extended: bool) -> Option<&'static str> {
+            const CODES: [[Option<&str>; 256]; 2] = {
+                let mut codes = [[None; 256]; 2];
+                $(if let Scan(scan, ext) = ($key).win {
+                    assert!(codes[ext as usize][scan as usize].is_none());
+                    codes[ext as usize][scan as usize] = Some($name);
+                })+
+                codes
+            };
+            CODES[extended as usize][scan as usize]
+        }
     };
-    Some(match code {
+}
+
+keys! {
         "KeyA" => key(0x04, 0x1e),
         "KeyB" => key(0x05, 0x30),
         "KeyC" => key(0x06, 0x2e),
@@ -188,8 +224,6 @@ pub fn lookup(code: &str) -> Option<Key> {
         "Power" => system(0x5e),
         "Sleep" => system(0x5f),
         "WakeUp" => system(0x63),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -208,5 +242,18 @@ mod tests {
         assert_eq!(hid("MediaPlayPause"), Some(Consumer(0xcd)));
         assert_eq!(hid("Power"), None);
         assert!(lookup("Unidentified").is_none());
+    }
+
+    #[test]
+    fn captured_scans_round_trip_to_the_same_physical_key() {
+        for extended in [false, true] {
+            for scan in 0..=u8::MAX {
+                if let Some(code) = windows_key_code(scan, extended) {
+                    assert_eq!(lookup(code).unwrap().win, Scan(scan.into(), extended));
+                }
+            }
+        }
+        assert_eq!(windows_key_code(0x1c, true), Some("NumpadEnter"));
+        assert_eq!(windows_key_code(0x1c, false), Some("Enter"));
     }
 }

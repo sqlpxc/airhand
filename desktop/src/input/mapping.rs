@@ -15,6 +15,18 @@ const MODS: [(u8, &str, &str); 4] = [
     (SHIFT, "Shift", "ShiftLeft"),
     (META, "Win", "MetaLeft"),
 ];
+// Rules name modifier families. Keep the actual sides until comparing a
+// trigger, so even an unrelated custom rule cannot turn right Ctrl into left.
+const SIDES: [(u8, &str); 8] = [
+    (CTRL, "ControlLeft"),
+    (ALT, "AltLeft"),
+    (SHIFT, "ShiftLeft"),
+    (META, "MetaLeft"),
+    (CTRL << 4, "ControlRight"),
+    (ALT << 4, "AltRight"),
+    (SHIFT << 4, "ShiftRight"),
+    (META << 4, "MetaRight"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(into = "String")]
@@ -99,18 +111,7 @@ impl Chord {
 
     pub fn allowed_source(&self) -> bool {
         let Some(key) = self.key else { return false };
-        if key == "Escape"
-            || (key == "F11" && self.mods == 0)
-            || (key == "Delete" && self.mods & (CTRL | ALT) == CTRL | ALT)
-            || (key == "KeyL" && self.mods & META != 0)
-        {
-            return false;
-        }
-        // Only the existing, narrowly scoped Windows shortcut filter can
-        // deliver a Win chord. Never silently widen its allowlist.
-        !cfg!(windows)
-            || self.mods & META == 0
-            || self.mods == META && matches!(key, "KeyD" | "KeyE" | "KeyR" | "Tab")
+        !(key == "Delete" && self.mods & (CTRL | ALT) == CTRL | ALT)
     }
 
     pub fn events(&self) -> Vec<InputEvent> {
@@ -279,12 +280,12 @@ impl Translator {
                 wanted |= target.mods;
             }
         }
-        for (bit, _, code) in MODS.into_iter().rev() {
+        for (bit, code) in SIDES.into_iter().rev() {
             if self.sent & !wanted & bit != 0 {
                 out.push(edge(code, false));
             }
         }
-        for (bit, _, code) in MODS {
+        for (bit, code) in SIDES {
             if wanted & !self.sent & bit != 0 {
                 out.push(edge(code, true));
             }
@@ -293,7 +294,7 @@ impl Translator {
     }
 
     fn update_modifier(&mut self, code: &str, down: bool) -> bool {
-        let Some(&(bit, _, _)) = MODS.iter().find(|(_, _, name)| *name == code) else {
+        let Some(&(bit, _)) = SIDES.iter().find(|(_, name)| *name == code) else {
             return false;
         };
         if down {
@@ -365,11 +366,10 @@ impl Translator {
             } else {
                 // Match the local chord before Ctrl/Meta swap. Explicit
                 // targets are already host keys, never feed them back in.
-                let mods = if swap && matches!(self.physical & (CTRL | META), CTRL | META) {
-                    self.physical ^ (CTRL | META)
-                } else {
-                    self.physical
-                };
+                let mut mods = (self.physical & 0x0f) | (self.physical >> 4);
+                if swap && matches!(mods & (CTRL | META), CTRL | META) {
+                    mods ^= CTRL | META;
+                }
                 let target = bindings
                     .iter()
                     .find(|b| {
@@ -455,8 +455,11 @@ mod tests {
         for bad in ["", "Ctrl++C", "Ctrl+", "A+B", "Ctrl+Control+A", "unknown"] {
             assert_eq!(Chord::parse(bad), None);
         }
-        for reserved in ["Esc", "Ctrl+Alt+Del", "F11", "Win+L", "Alt"] {
+        for reserved in ["Ctrl+Alt+Del", "Alt"] {
             assert!(!Chord::parse(reserved).unwrap().allowed_source());
+        }
+        for available in ["Esc", "F11", "Win+G", "Win+Shift+S"] {
+            assert!(Chord::parse(available).unwrap().allowed_source());
         }
         assert_eq!(
             Chord::capture(&Keystroke::parse("ctrl-shift-k").unwrap()),

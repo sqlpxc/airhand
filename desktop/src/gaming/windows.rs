@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONULL, MonitorFromPoint, ScreenToClient,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Input::{
     GetRawInputData, GetRegisteredRawInputDevices, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT,
     RAWINPUTDEVICE, RAWINPUTHEADER, RAWMOUSE, RID_INPUT, RIDEV_REMOVE, RIM_TYPEMOUSE,
@@ -19,8 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetClientRect, GetClipCursor, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
     IsChild, IsIconic, IsWindowVisible, RIM_INPUT, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, ShowCursor, WA_INACTIVE, WM_ACTIVATE, WM_ACTIVATEAPP,
-    WM_CANCELMODE, WM_DESTROY, WM_INPUT, WM_KEYDOWN, WM_KILLFOCUS, WM_MOVE, WM_NCDESTROY,
-    WM_SHOWWINDOW, WM_SIZE, WM_SYSKEYDOWN, WindowFromPoint,
+    WM_CANCELMODE, WM_DESTROY, WM_INPUT, WM_KILLFOCUS, WM_MOVE, WM_NCDESTROY, WM_SHOWWINDOW,
+    WM_SIZE, WindowFromPoint,
 };
 
 pub(super) fn foreground(hwnd: HWND) -> bool {
@@ -264,9 +264,6 @@ unsafe extern "system" fn mouse_proc(
     {
         match msg {
             WM_KILLFOCUS | WM_CANCELMODE | WM_DESTROY | WM_NCDESTROY => capture.release(),
-            // Release locally even if a transient GPUI element consumes Esc.
-            // Pass it on so the view can revoke the grant and release buttons.
-            WM_KEYDOWN | WM_SYSKEYDOWN if wp.0 == usize::from(VK_ESCAPE.0) => capture.release(),
             WM_ACTIVATE if wp.0 & 0xffff == WA_INACTIVE as usize => capture.release(),
             WM_ACTIVATEAPP | WM_SHOWWINDOW if wp.0 == 0 => capture.release(),
             WM_MOVE | WM_SIZE if capture.recenter().is_err() => capture.release(),

@@ -96,16 +96,14 @@ void *ah_mouse_lock(void *rawView, bool warp, int32_t *point) {
     owner = lock;
     __weak AHMouseLock *weak = lock;
     NSEventMask mask = NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged |
-                       NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged | NSEventMaskKeyDown;
+                       NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged;
     lock->monitor = [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *event) {
         AHMouseLock *held = weak;
         if (!held || !held->active) return event;
-        if (!focused(held->window) || event.window != held->window ||
-            (event.type == NSEventTypeKeyDown && event.keyCode == 53)) {
+        if (!focused(held->window) || event.window != held->window) {
             [held releasePointer];
-            return event; // Esc must also revoke the view's grant.
+            return event;
         }
-        if (event.type == NSEventTypeKeyDown) return event;
         CGEventRef raw = event.CGEvent;
         if (!raw) return event;
         held->dx += CGEventGetIntegerValueField(raw, kCGMouseEventDeltaX);

@@ -235,6 +235,7 @@ impl Remote {
         // A stationary pointer still moves across the host while panning.
         // Keep remote hover and held-button drags in sync with the new view.
         if moved
+            && !self.mouse.paused()
             && self.interactive()
             && let Some(position) = hit_test(&self.tiles, window.mouse_position())
         {
@@ -256,7 +257,9 @@ impl Remote {
         }
         el = el
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, w, cx| {
-                if this.dock.blocks(event.position) && !this.locked() {
+                if (this.mouse.paused() && !this.annotation.active())
+                    || (this.dock.blocks(event.position) && !this.locked())
+                {
                     this.mouse.stop_motion();
                     return;
                 }
@@ -289,23 +292,25 @@ impl Remote {
                     return;
                 }
                 w.focus(&this.focus, cx);
-                if event.button == MouseButton::Left
-                    && hit_test(&this.tiles, event.position).is_some()
-                {
-                    this.keyboard.resume_shortcuts();
-                    this.check_keyboard(w, cx);
-                    cx.notify();
-                }
                 if this.annotation.active() {
                     if w.is_window_active() && event.button == MouseButton::Left {
                         this.annotate_pointer(event.position, Some(true), cx);
                     }
                     return;
                 }
+                if event.button == MouseButton::Left
+                    && this.viewport(w).contains(event.position)
+                    && hit_test(&this.tiles, event.position).is_some()
+                    && this.resume_capture(w, cx)
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 this.mouse_button(event.button, event.position, true, w, cx);
             }))
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, w, _| {
-                if !w.is_window_active() {
+                if !w.is_window_active() || this.mouse.paused() {
                     return;
                 }
                 let wheel = input::wheel(event.delta);

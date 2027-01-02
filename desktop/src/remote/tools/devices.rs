@@ -234,8 +234,8 @@ impl Remote {
                 "gamepad-2",
                 tr("手柄", "Gamepad"),
                 tr(
-                    "手柄和振动，失焦或 Esc 停用",
-                    "Gamepad & rumble · Esc or blur stops",
+                    "手柄和振动，失焦自动停用",
+                    "Gamepad & rumble · stops on focus loss",
                 ),
             ),
             Device::Mic => (

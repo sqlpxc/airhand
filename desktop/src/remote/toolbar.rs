@@ -767,7 +767,7 @@ impl Remote {
             } else if self.keyboard.shortcuts_paused() {
                 (
                     tr(
-                        "快捷键已暂停，点击画面恢复",
+                        "键盘接管已暂停，点击画面恢复",
                         "Paused · Click video to resume",
                     ),
                     tr("已暂停", "Paused"),
@@ -783,14 +783,17 @@ impl Remote {
             } else if self.keyboard.shortcut_pending() {
                 (
                     tr(
-                        "等待系统允许接管 · Esc 取消",
-                        "Waiting for permission · Esc cancels",
+                        "等待系统允许接管 · 长按 Ctrl+Alt+Shift 取消",
+                        "Waiting for permission · Hold Ctrl+Alt+Shift to cancel",
                     ),
                     tr("等待中", "Waiting"),
                 )
             } else if self.keyboard.locked() {
                 (
-                    tr("快捷键发往远端 · Esc 暂停", "Forwarding · Esc to pause"),
+                    tr(
+                        "键盘接管中 · 长按 Ctrl+Alt+Shift 暂停",
+                        "Keyboard captured · Hold Ctrl+Alt+Shift to pause",
+                    ),
                     tr("接管中", "Active"),
                 )
             } else {
@@ -952,21 +955,13 @@ impl Remote {
                 })),
         );
         let fullscreen = window.is_fullscreen();
-        let (glyph, title, label) = if fullscreen {
-            (
-                "minimize-2",
-                tr("退出全屏 (F11)", "Exit fullscreen (F11)"),
-                tr("退出全屏", "Exit fullscreen"),
-            )
+        let (glyph, label) = if fullscreen {
+            ("minimize-2", tr("退出全屏", "Exit fullscreen"))
         } else {
-            (
-                "maximize-2",
-                tr("全屏 (F11)", "Fullscreen (F11)"),
-                tr("全屏", "Full screen"),
-            )
+            ("maximize-2", tr("全屏", "Full screen"))
         };
         bar.caption(
-            action(cx, "fullscreen", glyph, title).on_click(cx.listener(|this, _, w, cx| {
+            action(cx, "fullscreen", glyph, label).on_click(cx.listener(|this, _, w, cx| {
                 this.launch.session.auto_fullscreen = false;
                 w.toggle_fullscreen();
                 w.focus(&this.focus, cx);

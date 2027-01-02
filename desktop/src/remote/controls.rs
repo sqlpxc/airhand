@@ -144,6 +144,73 @@ pub(super) fn focused(focus: &FocusHandle, w: &Window) -> bool {
     w.is_window_active() && w.is_visible() && focus.is_focused(w)
 }
 
+pub(super) fn capture_hint(
+    keyboard: &Keyboard,
+    mouse: Option<&mouse::Mouse>,
+    w: &Window,
+) -> Option<Div> {
+    let progress = keyboard.release_progress();
+    let text = if progress.is_some() {
+        w.request_animation_frame();
+        match (
+            keyboard.locked(),
+            mouse.is_some_and(mouse::Mouse::capturing),
+        ) {
+            (true, true) => tr(
+                "长按 Ctrl+Alt+Shift 释放键盘和鼠标",
+                "Hold Ctrl+Alt+Shift to release both",
+            ),
+            (false, true) => tr(
+                "长按 Ctrl+Alt+Shift 释放鼠标",
+                "Hold Ctrl+Alt+Shift to release mouse",
+            ),
+            (true, false) => tr(
+                "长按 Ctrl+Alt+Shift 解除键盘接管",
+                "Hold Ctrl+Alt+Shift to release keyboard",
+            ),
+            (false, false) => return None,
+        }
+    } else if w.is_window_active()
+        && (keyboard.shortcuts_paused() || mouse.is_some_and(mouse::Mouse::paused))
+    {
+        tr(
+            "接管已暂停 · 点击画面恢复",
+            "Capture paused · Click video to resume",
+        )
+    } else {
+        return None;
+    };
+    Some(
+        div()
+            .absolute()
+            .top(px(86.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                column()
+                    .w(px(288.))
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(rgba(0x141821ec))
+                    .text_color(white())
+                    .text_sm()
+                    .child(text)
+                    .when_some(progress, |hint, progress| {
+                        hint.child(
+                            div()
+                                .h(px(3.))
+                                .w_full()
+                                .bg(rgba(0xffffff40))
+                                .child(div().h_full().w(relative(progress)).bg(rgb(0x80bfff))),
+                        )
+                    }),
+            ),
+    )
+}
+
 type Combo = (&'static str, &'static [&'static str]);
 
 pub(super) fn combos(platform: Option<Platform>) -> &'static [Combo] {
@@ -430,11 +497,23 @@ impl Remote {
     fn keyboard_input(
         &mut self,
         w: &Window,
+        cx: &mut Context<Self>,
         handle: impl FnOnce(&mut Keyboard, input::KeyOptions<'_>) -> Vec<InputEvent>,
     ) {
         let options = self.key_options(w, &self.keymaps);
         let events = handle(&mut self.keyboard, options);
         self.input(events);
+        if let Some(mut keys) =
+            self.keyboard
+                .check_release(self.mouse.capturing(), w, cx, Self::shortcut_wake)
+        {
+            // Unlike focus loss, this gesture must leave gamepads and the
+            // session alone. Each capture unwinds only its own held inputs.
+            keys.extend(self.pause_mouse());
+            self.input(keys);
+            self.refresh_cursor(w, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn shortcut_target(&self) -> airhand_profile::ShortcutMode {
@@ -472,10 +551,10 @@ impl Remote {
         if active && self.shortcut_target().allows(w.is_fullscreen()) {
             if self.keyboard.locked() && !self.keyboard.lock_active() {
                 self.keyboard.lost_shortcuts();
-                // A denied compositor request is not a focus loss. Do not
-                // disarm a mouse lock or gamepad alongside an idle keyboard.
+                // Losing the keyboard lease isn't necessarily a focus loss.
                 if self.keyboard.pressed() {
-                    self.release();
+                    let keys = self.keyboard.release_keys();
+                    self.input(keys);
                 }
             } else {
                 self.keyboard.ensure_shortcuts(w, _cx, Self::shortcut_wake);
@@ -494,8 +573,8 @@ impl Remote {
 
     fn shortcut_wake(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.check_keyboard(w, cx);
-        if self.keyboard.locked() {
-            self.keyboard_input(w, Keyboard::shortcuts);
+        if self.picture_owns_keys() && focused(&self.focus, w) {
+            self.keyboard_input(w, cx, Keyboard::shortcuts);
         } else {
             cx.notify();
         }
@@ -521,37 +600,19 @@ impl Remote {
             return;
         }
         let mut local = down && !repeat;
-        let escape = matches!(key.key.as_str(), "escape" | "esc");
-        if escape && down && !repeat {
-            self.mouse.pause_auto();
-        }
+        let escape = !self.keyboard.locked() && matches!(key.key.as_str(), "escape" | "esc");
         if self.annotation.active() {
             if !repeat {
                 self.annotation_key(key, down);
                 cx.notify();
             }
-        } else if escape && (self.access.confirming() || self.dock.panel.is_some()) {
+        } else if escape && self.blocking_panel() {
             if down && !repeat {
-                if self.mouse.capturing() {
-                    self.release();
-                }
                 self.dismiss_panel(w, cx);
             }
         } else if self.key_editor.editing() {
             cx.stop_propagation();
             return;
-        } else if escape
-            && (self.mouse.capturing() || self.tools.gamepads.is_some() || self.keyboard.locked())
-        {
-            if down && !repeat {
-                self.release();
-                self.keyboard.pause_shortcuts();
-                cx.notify();
-            }
-        } else if escape && self.tools.capture_active() {
-            if down && !repeat {
-                self.dismiss_panel(w, cx);
-            }
         } else if down && self.terminal.is_none() && self.keyboard.fullscreen_shortcut(key, repeat)
         {
             self.launch.session.auto_fullscreen = false;
@@ -582,12 +643,12 @@ impl Remote {
         } else if self.picture_owns_keys() {
             local = false;
             self.check_keyboard(w, cx);
-            self.keyboard_input(w, |k, o| k.key_event(key, down, repeat, o));
+            self.keyboard_input(w, cx, |k, o| k.key_event(key, down, repeat, o));
             if !down && self.keyboard.ready_for_shortcuts() {
                 self.check_keyboard(w, cx);
             }
         }
-        // Record after the action: Esc and paste both call release().
+        // Record after the action: dismissing a panel or pasting can reset input.
         if local {
             self.keyboard.consume(key);
         }
@@ -602,7 +663,7 @@ impl Remote {
     ) {
         if self.picture_owns_keys() && focused(&self.focus, w) {
             self.check_keyboard(w, cx);
-            self.keyboard_input(w, |k, o| k.modifiers_changed(event.modifiers, o));
+            self.keyboard_input(w, cx, |k, o| k.modifiers_changed(event.modifiers, o));
             if !event.modifiers.modified() && self.keyboard.ready_for_shortcuts() {
                 self.check_keyboard(w, cx);
             }

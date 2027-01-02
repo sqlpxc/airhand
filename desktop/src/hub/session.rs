@@ -96,18 +96,18 @@ impl Hub {
                     title: tr("系统快捷键", "System shortcuts"),
                     #[cfg(windows)]
                     detail: tr(
-                        "将 Alt+Tab、Win+方向键等发往远端。切出窗口即停止，Esc 暂停，点击画面恢复。",
-                        "Forward Alt+Tab, Win+Arrow and more while focused. Esc pauses; click the picture to resume.",
+                        "接管时按物理键位转发，包括 Win、Esc 和 F11。长按 Ctrl+Alt+Shift 0.8 秒暂停，点击画面恢复。",
+                        "Forward physical keys including Win, Esc and F11. Hold Ctrl+Alt+Shift for 0.8 s to pause; click the picture to resume.",
                     ),
                     #[cfg(target_os = "macos")]
                     detail: tr(
-                        "将 ⌘空格等系统快捷键发往远端，需辅助功能权限。切出窗口即停止，Esc 暂停，点击画面恢复。",
-                        "Forward shortcuts like ⌘ Space while focused. Requires Accessibility. Esc pauses; click the picture to resume.",
+                        "转发 ⌘空格等系统快捷键需辅助功能权限。长按 Ctrl+Alt+Shift 0.8 秒暂停，点击画面恢复。",
+                        "Requires Accessibility for shortcuts like ⌘ Space. Hold Ctrl+Alt+Shift for 0.8 s to pause; click the picture to resume.",
                     ),
                     #[cfg(target_os = "linux")]
                     detail: tr(
-                        "请求将 Alt+Tab、Super 等发往远端，需桌面环境支持。Esc 暂停，点击画面恢复。",
-                        "Ask your desktop to forward Alt+Tab, Super and more. Esc pauses; click the picture to resume.",
+                        "转发 Alt+Tab、Super 等需桌面环境支持。长按 Ctrl+Alt+Shift 0.8 秒暂停，点击画面恢复。",
+                        "Requires desktop support for Alt+Tab, Super and more. Hold Ctrl+Alt+Shift for 0.8 s to pause; click the picture to resume.",
                     ),
                     choices: launch::shortcut_modes(),
                     default: defaults.shortcuts,
@@ -117,8 +117,8 @@ impl Hub {
             panel = panel.child(self.session_row(Setting {
                 title: tr("鼠标模式", "Mouse mode"),
                 detail: tr(
-                    "自动按需锁定，桌面不锁定，游戏在点击画面后锁定。Esc 释放。",
-                    "Auto locks when needed. Desktop never locks. Game locks on click. Esc releases.",
+                    "自动按需锁定，桌面不锁定，游戏在点击画面后锁定。长按 Ctrl+Alt+Shift 0.8 秒释放，点击画面恢复。",
+                    "Auto locks as needed, Desktop never locks, Game locks on click. Hold Ctrl+Alt+Shift for 0.8 s to release; click the picture to resume.",
                 ),
                 choices: [
                     (MouseMode::Auto, tr("自动", "Auto")),
